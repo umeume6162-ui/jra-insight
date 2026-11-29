@@ -136,7 +136,7 @@ def parse_result(document, url, expected_key, retrieved_date):
         if horse_url.scheme != "https" or horse_url.netloc != HOST or horse_url.path != "/JRADB/accessU.html":
             raise ValueError("JRA horse profile link is missing or unsupported")
         horse_query = parse_qs(horse_url.query).get("CNAME", [])
-        id_match = re.fullmatch(r"pw01dud10(\d{10})/[A-Fa-f0-9]{2}", horse_query[0]) if len(horse_query) == 1 else None
+        id_match = re.fullmatch(r"pw01dud[01]0(\d{10})/[A-Fa-f0-9]{2}", horse_query[0]) if len(horse_query) == 1 else None
         age = re.fullmatch(r"(牡|牝|せん|セ)(\d+)", value(cell("age")))
         frame = re.match(r"枠([1-8])", cell("waku").xpath("string(./img/@alt)"))
         if not age or not frame or not id_match or horse_number in seen_numbers or id_match[1] in seen_ids:
