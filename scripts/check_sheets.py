@@ -201,7 +201,8 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
     return {"verified_saved_races": 1, "runner_rows": plan["runner_rows"], "writes": 0}
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False):
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False,
+         mobile_url=None):
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
     from requests import RequestException
@@ -262,7 +263,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return
     if source_url:
         from jra_result import candidate_from_url
-        candidate = candidate_from_url(source_url, expected_key, races[0], runners[0])
+        candidate = candidate_from_url(source_url, expected_key, races[0], runners[0], mobile_url)
     elif candidate_path:
         with open(candidate_path, encoding="utf-8") as handle:
             candidate = json.load(handle)
@@ -1073,6 +1074,34 @@ def audit_prediction_result_file(path):
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def test_jra_mobile_result_identity():
+    from datetime import date
+    from jra_result import mobile_runner_ids, validate_mobile_result_url
+
+    token = "05202605061220261123"
+    url = f"https://app.jra.jp/JRADB/accessS.html?CNAME=sw01sde01{token}/32"
+    page = ('<h2 class="subTitle">2026年11月23日(月曜) 5回東京6日</h2>'
+            '<span class="titleRaceNo">12R</span><div class="kekkaTbl"><table><tr>'
+            '<td class="tyakuTd">4</td><td class="ubanTd">12</td><td>'
+            '<a href="/JRADB/accessU.html?CNAME=sj01ude102023106836/C2">'
+            '<span class="bamei">アドマイヤウルトラ</span></a></td></tr></table></div>')
+    validate_mobile_result_url(url, token)
+    assert mobile_runner_ids(page, url, date(2026, 11, 23), "5", "東京", "6", 12) == {
+        12: ("アドマイヤウルトラ", "4", "2023106836")
+    }
+    for bad in (url.replace("app.jra.jp", "example.org"), url.replace("0612", "0611")):
+        try:
+            validate_mobile_result_url(bad, token)
+        except ValueError:
+            continue
+        raise AssertionError("Unexpected mobile result URL was accepted")
+    try:
+        mobile_runner_ids(page, url, date(2026, 11, 23), "5", "東京", "6", 11)
+    except ValueError:
+        return 4
+    raise AssertionError("A mismatched mobile page was accepted")
+
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["--self-test"]:
@@ -1089,6 +1118,7 @@ if __name__ == "__main__":
         print("prediction race coverage cases:", test_prediction_race_coverage())
         print("source adapter cases:", test_jra_past_form_audit())
         print("official profile identity cases:", test_jra_profile_id())
+        print("official mobile result identity cases:", test_jra_mobile_result_identity())
     elif len(sys.argv) == 3 and sys.argv[1] == "--audit-past-form-public":
         audit_past_form_file(sys.argv[2], public_summary=True)
     elif len(sys.argv) == 3 and sys.argv[1] == "--audit-past-form":
@@ -1099,8 +1129,8 @@ if __name__ == "__main__":
         audit_prediction_result_file(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--candidate":
         main(sys.argv[2])
-    elif len(sys.argv) == 4 and sys.argv[1] == "--official-result":
-        main(source_url=sys.argv[2], expected_key=sys.argv[3])
+    elif len(sys.argv) in (4, 5) and sys.argv[1] == "--official-result":
+        main(source_url=sys.argv[2], expected_key=sys.argv[3], mobile_url=sys.argv[4] if len(sys.argv) == 5 else None)
     elif len(sys.argv) == 4 and sys.argv[1] == "--save-official-result":
         main(source_url=sys.argv[2], expected_key=sys.argv[3], write=True)
     elif sys.argv[1:] == ["--verify-saved-result"]:
@@ -1110,5 +1140,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID | --save-official-result URL RACE_ID | --verify-saved-result | --verify-intake-replay]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID | --verify-saved-result | --verify-intake-replay]")
 

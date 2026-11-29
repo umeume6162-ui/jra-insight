@@ -10,6 +10,7 @@ from lxml import html
 
 
 HOST = "www.jra.go.jp"
+MOBILE_HOST = "app.jra.jp"
 AGENT = "JRA-INSIGHT-Research/1.0"
 TRACKS = dict(zip(
     ("札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"),
@@ -31,9 +32,12 @@ def result_url(url):
 
 
 def retrieve_result(url):
-    import requests
-
     result_url(url)
+    return retrieve_page(url, HOST)
+
+
+def retrieve_page(url, host):
+    import requests
 
     def read(session, target, limit):
         with session.get(target, allow_redirects=False, timeout=(10, 20), stream=True) as response:
@@ -49,7 +53,7 @@ def retrieve_result(url):
     with requests.Session() as session:
         session.headers["User-Agent"] = AGENT
         robots = RobotFileParser()
-        policy = read(session, f"https://{HOST}/robots.txt", 128_000).decode("utf-8-sig")
+        policy = read(session, f"https://{host}/robots.txt", 128_000).decode("utf-8-sig")
         if not re.search(r"(?im)^user-agent\s*:", policy):
             raise ValueError("JRA robots rules could not be verified")
         robots.parse(policy.splitlines())
@@ -79,6 +83,48 @@ def value(element):
     return " ".join(element.text_content().split())
 
 
+def validate_mobile_result_url(url, race_token):
+    parts = urlsplit(url)
+    query = parse_qs(parts.query)
+    if (parts.scheme != "https" or parts.netloc != MOBILE_HOST or parts.fragment
+            or parts.path != "/JRADB/accessS.html" or set(query) != {"CNAME"}
+            or len(query["CNAME"]) != 1
+            or not re.fullmatch(r"sw01sde[01][0-9]" + re.escape(race_token) + r"/[A-Fa-f0-9]{2}", query["CNAME"][0])):
+        raise ValueError("Expected an official JRA mobile URL for the same race")
+
+
+def mobile_runner_ids(document, url, day, meeting, venue, meeting_day, race_number):
+    root = html.fromstring(document)
+    header = value(one(nodes(root, "h2", "subTitle")))
+    event = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日[（(][^）)]+[）)]\s+(\d+)回(\D+)(\d+)日", header)
+    race_label = value(one(nodes(root, "span", "titleRaceNo")))
+    if (not event or date(*map(int, event.group(1, 2, 3))) != day
+            or (event[4], event[5], event[6]) != (meeting, venue, meeting_day)
+            or race_label != f"{race_number}R"):
+        raise ValueError("JRA mobile page race identity does not match")
+
+    table = one(nodes(root, "div", "kekkaTbl"))
+    runners = {}
+    for number_cell in nodes(table, "td", "ubanTd"):
+        row = number_cell.getparent()
+        number = int(value(number_cell))
+        finish = value(one(nodes(row, "td", "tyakuTd")))
+        name = one(nodes(row, "span", "bamei"))
+        address = urljoin(url, name.getparent().get("href", ""))
+        parts = urlsplit(address)
+        query = parse_qs(parts.query)
+        link = query.get("CNAME", [])
+        match = re.fullmatch(r"sj01ude[01]0(\d{10})/[A-Fa-f0-9]{2}", link[0]) if len(link) == 1 else None
+        if number in runners:
+            raise ValueError("Duplicate JRA mobile runner number")
+        if (parts.scheme == "https" and parts.netloc == MOBILE_HOST and not parts.fragment
+                and parts.path == "/JRADB/accessU.html" and set(query) == {"CNAME"} and match):
+            runners[number] = (value(name), finish, match[1])
+        else:
+            runners[number] = (value(name), finish, "")
+    return runners
+
+
 def parse_horse_weight(weight_text):
     """Keep a published weight and distinguish a missing previous weight from zero change."""
     weight_text = re.sub(r"\s+", "", weight_text)
@@ -91,7 +137,7 @@ def parse_horse_weight(weight_text):
     return match[1], "" if first_start else match[2] or "", first_start
 
 
-def parse_result(document, url, expected_key, retrieved_date):
+def parse_result(document, url, expected_key, retrieved_date, mobile_url=None):
     token = result_url(url)[9:-3]
     root = html.fromstring(document)
     result = one(nodes(root, "div", "race_result_unit"))
@@ -112,6 +158,8 @@ def parse_result(document, url, expected_key, retrieved_date):
     official_key = f"{track_code:02d}{event.year:04d}{int(day[4]):02d}{int(day[6]):02d}{race_number:02d}{event:%Y%m%d}"
     if key != expected_key or token != official_key or not 1 <= race_number <= 12:
         raise ValueError("JRA URL, page and requested race do not match")
+    if mobile_url:
+        validate_mobile_result_url(mobile_url, token)
 
     course = re.fullmatch(r"コース：([\d,]+)メートル（(.+)）", header_value("course"))
     if not course:
@@ -126,24 +174,39 @@ def parse_result(document, url, expected_key, retrieved_date):
     runners = []
     seen_numbers = set()
     seen_ids = set()
+    mobile_ids = None
     for row in result.xpath("./table/tbody/tr"):
         def cell(cls):
             return one(nodes(row, "td", cls))
 
         horse_number = int(value(cell("num")))
-        name_link = one(cell("horse").xpath("./a"))
-        horse_url = urlsplit(urljoin(url, name_link.get("href", "")))
-        if horse_url.scheme != "https" or horse_url.netloc != HOST or horse_url.path != "/JRADB/accessU.html":
-            raise ValueError("JRA horse profile link is missing or unsupported")
-        horse_query = parse_qs(horse_url.query).get("CNAME", [])
-        id_match = re.fullmatch(r"pw01dud[01]0(\d{10})/[A-Fa-f0-9]{2}", horse_query[0]) if len(horse_query) == 1 else None
+        name_links = cell("horse").xpath("./a")
+        finish = value(cell("place"))
+        mobile_proof = ""
+        if not name_links and mobile_url:
+            name = value(cell("horse"))
+            if mobile_ids is None:
+                mobile_document = retrieve_page(mobile_url, MOBILE_HOST)
+                mobile_ids = mobile_runner_ids(mobile_document, mobile_url, event, day[4], day[5], day[6], race_number)
+            mobile_name, mobile_finish, horse_id = mobile_ids.get(horse_number, ("", "", ""))
+            if not horse_id or (mobile_name, mobile_finish) != (name, finish):
+                raise ValueError("JRA mobile runner number, name, finish or profile did not match")
+            mobile_proof = f"・馬ID補完元 {mobile_url}"
+        else:
+            name_link = one(name_links)
+            name = value(name_link)
+            horse_url = urlsplit(urljoin(url, name_link.get("href", "")))
+            if horse_url.scheme != "https" or horse_url.netloc != HOST or horse_url.path != "/JRADB/accessU.html":
+                raise ValueError("JRA horse profile link is missing or unsupported")
+            horse_query = parse_qs(horse_url.query).get("CNAME", [])
+            id_match = re.fullmatch(r"pw01dud[01]0(\d{10})/[A-Fa-f0-9]{2}", horse_query[0]) if len(horse_query) == 1 else None
+            horse_id = id_match[1] if id_match else ""
         age = re.fullmatch(r"(牡|牝|せん|セ)(\d+)", value(cell("age")))
         frame = re.match(r"枠([1-8])", cell("waku").xpath("string(./img/@alt)"))
-        if not age or not frame or not id_match or horse_number in seen_numbers or id_match[1] in seen_ids:
+        if not age or not frame or not horse_id or horse_number in seen_numbers or horse_id in seen_ids:
             raise ValueError("JRA result has a missing or duplicate runner identity")
         seen_numbers.add(horse_number)
-        seen_ids.add(id_match[1])
-        finish = value(cell("place"))
+        seen_ids.add(horse_id)
         if finish == "同着":
             raise ValueError("JRA dead heat needs an explicit numeric placing")
         corner = {}
@@ -154,15 +217,15 @@ def parse_result(document, url, expected_key, retrieved_date):
             corner[label[1]] = value(position)
         body_weight, weight_change, first_start = parse_horse_weight(value(cell("h_weight")))
         runners.append({
-            "レースID": key, "馬ID": id_match[1], "馬番": str(horse_number), "枠番": frame[1],
-            "馬名": value(name_link), "年齢": age[2], "性別": "せん" if age[1] == "セ" else age[1],
+            "レースID": key, "馬ID": horse_id, "馬番": str(horse_number), "枠番": frame[1],
+            "馬名": name, "年齢": age[2], "性別": "せん" if age[1] == "セ" else age[1],
             "斤量": value(cell("weight")), "騎手": value(cell("jockey")), "調教師": value(cell("trainer")),
             "着順": finish, "走破時計": value(cell("time")), "着差": value(cell("margin")),
             **{f"{i}角": corner.get(str(i), "") for i in range(1, 5)},
             "上がり3F": value(cell("f_time")), "人気": value(cell("pop")),
             "馬体重": body_weight, "増減": weight_change,
             "取得日": retrieved_date, "出典URL": url,
-            "検証状態": "JRA公式結果・掲載馬ID" + ("・馬体重増減は初出走" if first_start else ""),
+            "検証状態": "JRA公式結果・掲載馬ID" + ("・馬体重増減は初出走" if first_start else "") + mobile_proof,
         })
 
     if not 1 <= len(runners) <= 18 or seen_numbers != set(range(1, len(runners) + 1)):
@@ -199,9 +262,9 @@ def parse_result(document, url, expected_key, retrieved_date):
     return race, runners
 
 
-def candidate_from_url(url, key, race_header, runner_header):
+def candidate_from_url(url, key, race_header, runner_header, mobile_url=None):
     acquired = datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
-    race, runners = parse_result(retrieve_result(url), url, key, acquired)
+    race, runners = parse_result(retrieve_result(url), url, key, acquired, mobile_url)
     return {
         "race": [race.get(field, "") for field in race_header],
         "runners": [[row.get(field, "") for field in runner_header] for row in runners],

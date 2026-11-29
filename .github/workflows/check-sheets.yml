@@ -10,6 +10,10 @@ on:
         description: 'Expected race key (YYYY-MM-DD-TRACK-RR)'
         type: string
         required: false
+      mobile_result_url:
+        description: 'Optional official JRA mobile result URL for missing profile links in dry-run'
+        type: string
+        required: false
       save_result:
         description: 'Save one complete official result and re-read both ledgers'
         type: boolean
@@ -77,9 +81,13 @@ jobs:
               echo "Result writes require main"
               exit 1
             fi
+            if [ -n "$JRA_MOBILE_RESULT_URL" ]; then
+              echo "The mobile result URL is available for dry-runs only"
+              exit 1
+            fi
             python scripts/check_sheets.py --save-official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE"
-          elif [ -n "$JRA_RESULT_URL" ] || [ -n "$JRA_EXPECTED_RACE" ]; then
-            python scripts/check_sheets.py --official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE"
+          elif [ -n "$JRA_RESULT_URL" ] || [ -n "$JRA_EXPECTED_RACE" ] || [ -n "$JRA_MOBILE_RESULT_URL" ]; then
+            python scripts/check_sheets.py --official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE" "$JRA_MOBILE_RESULT_URL"
           else
             python scripts/check_sheets.py
           fi
@@ -89,4 +97,5 @@ jobs:
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           JRA_RESULT_URL: ${{ inputs.result_url }}
           JRA_EXPECTED_RACE: ${{ inputs.race_id }}
+          JRA_MOBILE_RESULT_URL: ${{ inputs.mobile_result_url }}
           JRA_SAVE_RESULT: ${{ inputs.save_result }}
