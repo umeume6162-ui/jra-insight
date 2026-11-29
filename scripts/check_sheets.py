@@ -236,7 +236,21 @@ def probe_writer(read, session, base):
     }} for tab in tabs]
     response = session.post(base + ":batchUpdate", json={"requests": requests}, timeout=30)
     if response.status_code != 200:
-        raise SystemExit(f"Sheets writer probe failed: HTTP {response.status_code}")
+        # API messages may include private resource identifiers. Emit only recognized
+        # machine-readable classifications and never the response body.
+        reasons = {
+            "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "ORG_RESTRICTION_VIOLATION",
+            "SERVICE_DISABLED", "RATE_LIMIT_EXCEEDED", "forbidden", "insufficientPermissions",
+        }
+        try:
+            error = response.json().get("error", {})
+        except ValueError:
+            error = {}
+        codes = [error.get("status"), *(x.get("reason") for key in ("errors", "details")
+                                          for x in (error.get(key) or []) if isinstance(x, dict))]
+        detail = ", ".join(sorted({code for code in codes if isinstance(code, str) and code in reasons}))
+        raise SystemExit(f"Sheets writer probe failed: HTTP {response.status_code}"
+                         + (f" ({detail})" if detail else ""))
     replies = response.json().get("replies", [])
     check_headers()
     if len(replies) != len(tabs) or any("findReplace" not in reply for reply in replies):
