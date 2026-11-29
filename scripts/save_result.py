@@ -30,10 +30,10 @@ def records_for(ledger, race_key):
     return [row for row in ledger[1:] if cell(row, index) == race_key]
 
 
-def matches(header, actual, expected):
+def matches(header, actual, expected, *, replay=False):
     def row_values(row):
         return tuple(normalized(field, cell(row, index)) for index, field in enumerate(header)
-                     if field not in MATCH_EXCEPTIONS)
+                     if not replay or field not in MATCH_EXCEPTIONS)
 
     if "馬番" in header:
         by_number = header.index("馬番")
@@ -86,7 +86,8 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
     key = cell(race, races[0].index("レースID"))
     old_race, old_horses = records_for(races, key), records_for(runners, key)
     if old_race or old_horses:
-        if not matches(races[0], old_race, [race]) or not matches(runners[0], old_horses, horses):
+        if (not matches(races[0], old_race, [race], replay=True)
+                or not matches(runners[0], old_horses, horses, replay=True)):
             raise ValueError("Existing race differs from the official result or is incomplete")
         return {**plan, "verified_race_rows": 1, "verified_runner_rows": len(horses), "already_saved": True}
 

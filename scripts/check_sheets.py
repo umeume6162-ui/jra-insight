@@ -129,6 +129,13 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("Missing provenance or identity accepted")
+    from save_result import matches
+    observed_header = ["馬番", "取得日", "検証状態"]
+    old = [[1, "2026-01-01", "保存済み"]]
+    assert matches(observed_header, old, [["1", "2026-01-01", "保存済み"]])
+    assert not matches(observed_header, old, [[1, "2026-01-02", "保存済み"]])
+    assert not matches(observed_header, old, [[1, "2026-01-01", "未確認"]])
+    assert matches(observed_header, old, [[1, "2026-01-02", "再取得"]], replay=True)
     from jra_result import parse_horse_weight
     assert parse_horse_weight("454 (初出走)") == ("454", "", True)
     assert parse_horse_weight("454(0)") == ("454", "0", False)
