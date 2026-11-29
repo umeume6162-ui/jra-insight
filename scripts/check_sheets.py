@@ -273,9 +273,12 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     session = AuthorizedSession(credentials)
     base = "https://sheets.googleapis.com/v4/spreadsheets/" + os.environ["JRA_SHEET_ID"]
     def read(a1):
-        response = session.get(base + "/values/" + quote(a1, safe=""),
-                               params={"valueRenderOption": "UNFORMATTED_VALUE"} if write or verify_replay else None,
-                               timeout=30)
+        try:
+            response = session.get(base + "/values/" + quote(a1, safe=""),
+                                   params={"valueRenderOption": "UNFORMATTED_VALUE"} if write or verify_replay else None,
+                                   timeout=30)
+        except RequestException:
+            raise SystemExit("Sheets read response unavailable") from None
         if response.status_code != 200:
             raise SystemExit(f"Sheets read failed: HTTP {response.status_code}")
         return response.json().get("values", [])
@@ -292,7 +295,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     races, runners = read_ledgers()
     if write:
         from jra_result import candidate_from_url
-        from save_result import RACE_TAB, RUNNERS_TAB, save_result
+        from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
 
         candidate = candidate_from_url(
             source_url, expected_key, races[0], runners[0], mobile_result_url=mobile_result_url,
@@ -312,9 +315,11 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
             try:
                 response = session.post(base + ":batchUpdate", json={"requests": requests}, timeout=30)
             except RequestException:
-                raise SystemExit("Sheets write response missing. Re-read both ledgers before retrying.") from None
+                raise WriteOutcomeUnknown from None
+            if response.status_code in (408, 429) or response.status_code >= 500:
+                raise WriteOutcomeUnknown
             if response.status_code != 200:
-                raise SystemExit(f"Sheets write returned HTTP {response.status_code}. Re-read both ledgers before retrying.")
+                raise SystemExit(f"Sheets write rejected: HTTP {response.status_code}")
 
         print(json.dumps(save_result(candidate, read_ledgers, sheet_ids, append), sort_keys=True))
         return
@@ -1199,10 +1204,69 @@ def test_mobile_result_fallback():
     return 10
 
 
+def test_save_result_recovery():
+    from unittest.mock import Mock
+    from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
+
+    race_header = ["レースID", "頭数", "取得日", "出典URL", "検証状態"]
+    runner_header = ["レースID", "馬ID", "馬番", "馬名", "着順", "取得日", "出典URL"]
+    source = "https://example.test/result"
+    race = ["race", 2, "2026-11-29", source, "掲載全頭確認・公式馬ID"]
+    horses = [["race", f"202310000{i}", i, f"馬{i}", i, race[2], source] for i in (1, 2)]
+    candidate = {"race": race, "runners": horses}
+    sheet_ids = {RACE_TAB: 1, RUNNERS_TAB: 2}
+    empty = ([race_header], [runner_header])
+    saved = ([race_header, race], [runner_header, *horses])
+
+    for response in (None, WriteOutcomeUnknown()):
+        read = Mock(side_effect=[empty, saved])
+        append = Mock(side_effect=response)
+        result = save_result(candidate, read, sheet_ids, append)
+        assert result["writes"] == 3 and result["verified_runner_rows"] == 2
+        assert result["confirmed_after_unknown_response"] == (response is not None)
+        assert read.call_count == 2
+        append.assert_called_once()
+
+    different = [*horses[0]]
+    different[5] = "2026-11-28"
+    for reread in (empty, ([race_header, race], [runner_header, horses[0]]),
+                   ([race_header, race], [runner_header, different, horses[1]]),
+                   SystemExit("Sheets read response unavailable")):
+        read = Mock(side_effect=[empty, reread])
+        append = Mock(side_effect=WriteOutcomeUnknown)
+        try:
+            save_result(candidate, read, sheet_ids, append)
+        except SystemExit as error:
+            assert "outcome remains unknown" in str(error)
+        else:
+            raise AssertionError("An unverified write was accepted")
+        assert read.call_count == 2
+        append.assert_called_once()
+
+    read = Mock(return_value=empty)
+    append = Mock(side_effect=SystemExit("Sheets write rejected: HTTP 403"))
+    try:
+        save_result(candidate, read, sheet_ids, append)
+    except SystemExit as error:
+        assert "403" in str(error)
+    else:
+        raise AssertionError("A permission failure was accepted")
+    read.assert_called_once()
+    append.assert_called_once()
+
+    read = Mock(return_value=saved)
+    append = Mock()
+    replay = save_result(candidate, read, sheet_ids, append)
+    assert replay["already_saved"] and replay["writes"] == 0
+    append.assert_not_called()
+    return 8
+
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+        print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
         print("prediction result cases:", test_audit_prediction_result())
         print("prediction batch cases:", test_audit_prediction_result_batch())

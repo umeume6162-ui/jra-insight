@@ -15,6 +15,10 @@ NUMERIC_FIELDS = {
 MATCH_EXCEPTIONS = {"取得日", "検証状態"}
 
 
+class WriteOutcomeUnknown(Exception):
+    """The server may have applied the append despite the failed response."""
+
+
 def cell(row, index):
     return str(row[index]).strip() if index < len(row) and row[index] is not None else ""
 
@@ -91,16 +95,28 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
             raise ValueError("Existing race differs from the official result or is incomplete")
         return {**plan, "verified_race_rows": 1, "verified_runner_rows": len(horses), "already_saved": True}
 
-    append([
+    requests = [
         append_request(sheet_ids[RACE_TAB], races[0], [race]),
         append_request(sheet_ids[RUNNERS_TAB], runners[0], horses),
-    ])
-    saved_races, saved_runners = read_ledgers()
-    if saved_races[0] != races[0] or saved_runners[0] != runners[0]:
-        raise ValueError("Ledger headers changed during post-write verification")
-    if not matches(races[0], records_for(saved_races, key), [race]):
-        raise ValueError("Post-write race verification failed")
-    if not matches(runners[0], records_for(saved_runners, key), horses):
-        raise ValueError("Post-write runner verification failed")
+    ]
+    unknown = False
+    try:
+        append(requests)
+    except WriteOutcomeUnknown:
+        unknown = True
+    try:
+        saved_races, saved_runners = read_ledgers()
+        if saved_races[:1] != races[:1] or saved_runners[:1] != runners[:1]:
+            raise ValueError("Ledger headers changed during post-write verification")
+        if not matches(races[0], records_for(saved_races, key), [race]):
+            raise ValueError("Post-write race verification failed")
+        if not matches(runners[0], records_for(saved_runners, key), horses):
+            raise ValueError("Post-write runner verification failed")
+    except (ValueError, SystemExit):
+        if unknown:
+            raise SystemExit("Sheets write outcome remains unknown after re-reading both ledgers. "
+                             "Inspect both ledgers before retrying.") from None
+        raise
     return {**plan, "writes": 1 + len(horses), "verified_race_rows": 1,
-            "verified_runner_rows": len(horses), "already_saved": False}
+            "verified_runner_rows": len(horses), "already_saved": False,
+            "confirmed_after_unknown_response": unknown}
