@@ -1111,7 +1111,7 @@ def test_mobile_result_fallback():
       <table><caption>レース結果 12レース</caption><tbody>
       <tr><td class="ubanTd">1<img alt="ブリンカー"></td><td class="tyakuTd">1</td>
       <td class="umaTd"><a href="/JRADB/accessU.html?CNAME=sj01ude102023106836/C2">
-      <span class="bamei">照合テスト</span></a></td></tr></tbody></table>
+      <span class="bamei">照合テスト</span></a><span>1:35.6 / 32.9</span></td></tr></tbody></table>
     """
 
     def parse(document=pc, source=mobile_url):
@@ -1129,6 +1129,8 @@ def test_mobile_result_fallback():
     for document, source in ((mobile, None), (mobile, mobile_url.replace("20261123", "20261122")),
                              (mobile.replace("照合テスト", "同名外"), mobile_url),
                              (mobile.replace('tyakuTd">1', 'tyakuTd">2'), mobile_url),
+                             (mobile.replace("1:35.6", "1:35.5"), mobile_url),
+                             (mobile.replace("1:35.6", ""), mobile_url),
                              (mobile.replace("5回東京6日", "5回東京5日"), mobile_url),
                              (mobile.replace("102023106836/C2", "invalid"), mobile_url)):
         with patch("jra_result.retrieve_result", return_value=document):
@@ -1137,7 +1139,7 @@ def test_mobile_result_fallback():
             except ValueError:
                 continue
             raise AssertionError("An unverified mobile runner was accepted")
-    return 8
+    return 10
 
 
 if __name__ == "__main__":

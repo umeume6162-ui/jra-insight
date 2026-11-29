@@ -111,7 +111,7 @@ def profile_id(url, anchor, *, mobile=False):
     return match[1]
 
 
-def mobile_result_ids(document, url, token, day, race_number):
+def mobile_result_runners(document, url, token, day, race_number):
     if result_url(url, mobile=True)[9:-3] != token:
         raise ValueError("JRA mobile result URL refers to a different race")
     root = html.fromstring(document)
@@ -130,11 +130,14 @@ def mobile_result_ids(document, url, token, day, race_number):
         number = int(value(number_cell))
         name = value(one(nodes(name_cell, "span", "bamei")))
         finish = value(one(nodes(row, "td", "tyakuTd")))
+        clocks = [match[1] for span in name_cell.xpath("./span")
+                  if (match := re.match(r"(\d+:\d{2}\.\d)(?:\s|$)", value(span)))]
+        clock = one(clocks) if clocks else ""
         anchors = name_cell.xpath("./a[span[contains(concat(' ',normalize-space(@class),' '),' bamei ')]]")
         if number in runners:
             raise ValueError("JRA mobile result has duplicate runner numbers")
         horse_id = profile_id(url, one(anchors), mobile=True) if anchors else ""
-        runners[number] = (name, finish, horse_id)
+        runners[number] = (name, finish, horse_id, clock)
     return runners
 
 
@@ -216,19 +219,22 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
             raise ValueError("JRA result has a missing runner profile link")
         if result_url(mobile_result_url, mobile=True)[9:-3] != token:
             raise ValueError("JRA mobile result URL refers to a different race")
-        mobile_ids = mobile_result_ids(
+        mobile_runners = mobile_result_runners(
             retrieve_result(mobile_result_url, mobile=True), mobile_result_url, token,
             header_value("date"), race_number,
         )
-        if mobile_ids.keys() != seen_numbers:
+        if mobile_runners.keys() != seen_numbers:
             raise ValueError("JRA PC and mobile runner numbers differ")
         mobile_source_note = f"・JRA公式モバイル照合 {mobile_result_url}"
         for runner in runners:
-            name, finish, mobile_id = mobile_ids[int(runner["馬番"])]
+            name, finish, mobile_id, clock = mobile_runners[int(runner["馬番"])]
             if (re.sub(r"\s+", "", name) != re.sub(r"\s+", "", runner["馬名"])
                     or finish != runner["着順"]
                     or (mobile_id and runner["馬ID"] and mobile_id != runner["馬ID"])):
                 raise ValueError("JRA PC and mobile runner identities differ")
+            pc_clock = runner["走破時計"]
+            if re.fullmatch(r"\d+:\d{2}\.\d", pc_clock) and clock != pc_clock:
+                raise ValueError(f"JRA PC and mobile finishing times differ for horse {runner['馬番']}")
             if not runner["馬ID"]:
                 runner["馬ID"] = mobile_id
                 runner["検証状態"] += mobile_source_note
