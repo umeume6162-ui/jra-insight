@@ -6,6 +6,10 @@ on:
         description: 'Official JRA result URL for an optional intake dry-run'
         type: string
         required: false
+      mobile_result_url:
+        description: 'Optional official JRA mobile result URL for the same race'
+        type: string
+        required: false
       race_id:
         description: 'Expected race key (YYYY-MM-DD-TRACK-RR)'
         type: string
@@ -77,9 +81,9 @@ jobs:
               echo "Result writes require main"
               exit 1
             fi
-            python scripts/check_sheets.py --save-official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE"
-          elif [ -n "$JRA_RESULT_URL" ] || [ -n "$JRA_EXPECTED_RACE" ]; then
-            python scripts/check_sheets.py --official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE"
+            python scripts/check_sheets.py --save-official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE" "$JRA_MOBILE_RESULT_URL"
+          elif [ -n "$JRA_RESULT_URL" ] || [ -n "$JRA_EXPECTED_RACE" ] || [ -n "$JRA_MOBILE_RESULT_URL" ]; then
+            python scripts/check_sheets.py --official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE" "$JRA_MOBILE_RESULT_URL"
           else
             python scripts/check_sheets.py
           fi
@@ -87,6 +91,7 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          JRA_MOBILE_RESULT_URL: ${{ inputs.mobile_result_url }}
           JRA_RESULT_URL: ${{ inputs.result_url }}
           JRA_EXPECTED_RACE: ${{ inputs.race_id }}
           JRA_SAVE_RESULT: ${{ inputs.save_result }}

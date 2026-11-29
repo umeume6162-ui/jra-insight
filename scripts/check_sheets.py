@@ -174,7 +174,10 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
     else:
         raise ValueError("No complete saved JRA result with official horse IDs and a supported URL")
 
-    candidate = fetch_candidate(url, key, race_header, runner_header)
+    status = cell(row, race_header.index("検証状態")) if "検証状態" in race_header else ""
+    _, marker, mobile_url = status.rpartition("・JRA公式モバイル照合 ")
+    source_options = {"mobile_result_url": mobile_url} if marker else {}
+    candidate = fetch_candidate(url, key, race_header, runner_header, **source_options)
     plan = plan_intake([race_header], [runner_header], candidate["race"], candidate["runners"])
     race_fields = [race_header.index(field) for field in ("レースID", "頭数", "勝ち時計")]
     if any(cell(row, index) != cell(candidate["race"], index) for index in race_fields):
@@ -201,7 +204,7 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
     return {"verified_saved_races": 1, "runner_rows": plan["runner_rows"], "writes": 0}
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False):
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None):
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
     from requests import RequestException
@@ -234,7 +237,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         from jra_result import candidate_from_url
         from save_result import RACE_TAB, RUNNERS_TAB, save_result
 
-        candidate = candidate_from_url(source_url, expected_key, races[0], runners[0])
+        candidate = candidate_from_url(
+            source_url, expected_key, races[0], runners[0], mobile_result_url=mobile_result_url,
+        )
         race = dict(zip(races[0], candidate["race"]))
         if race["開催日"] >= race["取得日"]:
             raise ValueError("Writes are limited to dates before the current JRA day")
@@ -262,7 +267,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return
     if source_url:
         from jra_result import candidate_from_url
-        candidate = candidate_from_url(source_url, expected_key, races[0], runners[0])
+        candidate = candidate_from_url(
+            source_url, expected_key, races[0], runners[0], mobile_result_url=mobile_result_url,
+        )
     elif candidate_path:
         with open(candidate_path, encoding="utf-8") as handle:
             candidate = json.load(handle)
@@ -1073,10 +1080,71 @@ def audit_prediction_result_file(path):
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def test_mobile_result_fallback():
+    from unittest.mock import patch
+    from jra_result import parse_result
+
+    race_key = "2026-11-23-TOKYO-12"
+    token = "05202605061220261123"
+    pc_url = f"https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde00{token}/A5"
+    mobile_url = f"https://app.jra.jp/JRADB/accessS.html?CNAME=sw01sde01{token}/32"
+    cells = {
+        "num": "1", "horse": "照合テスト", "age": "牡3", "waku": '<img alt="枠1">',
+        "weight": "57.0", "jockey": "騎手", "trainer": "調教師",
+        "place": "1", "time": "1:35.6", "margin": "", "corner": "",
+        "h_weight": "510(0)", "f_time": "32.9", "pop": "1",
+    }
+    row = "".join(f'<td class="{cls}">{value}</td>' for cls, value in cells.items())
+    pc = f"""
+      <html><body><div class="race_result_unit"><div class="race_header">
+      <div class="date">2026年11月23日（月曜） 5回東京6日</div>
+      <div class="race_number"><img alt="12レース"></div>
+      <div class="course">コース：1600メートル（芝・左）</div>
+      <div class="baba"><ul><li class="weather"><span class="txt">晴</span></li>
+      <li><span class="cap">芝</span><span class="txt">良</span></li></ul></div>
+      <div class="rule">指定</div><div class="race_name">テスト競走</div>
+      <div class="category">3歳以上</div><div class="class">1勝クラス</div>
+      </div><table><tbody><tr>{row}</tr></tbody></table></div></body></html>
+    """
+    mobile = """
+      <h2 class="subTitle">2026年11月23日(月曜) 5回東京6日</h2>
+      <table><caption>レース結果 12レース</caption><tbody>
+      <tr><td class="ubanTd">1<img alt="ブリンカー"></td><td class="tyakuTd">1</td>
+      <td class="umaTd"><a href="/JRADB/accessU.html?CNAME=sj01ude102023106836/C2">
+      <span class="bamei">照合テスト</span></a></td></tr></tbody></table>
+    """
+
+    def parse(document=pc, source=mobile_url):
+        return parse_result(document, pc_url, race_key, "2026-11-29", mobile_result_url=source)
+
+    with patch("jra_result.retrieve_result", return_value=mobile) as fetch:
+        race, runners = parse()
+        assert race["1着馬ID"] == runners[0]["馬ID"] == "2023106836"
+        assert mobile_url in runners[0]["検証状態"] and mobile_url in race["検証状態"]
+        fetch.assert_called_once_with(mobile_url, mobile=True)
+        good_pc = pc.replace("照合テスト", '<a href="/JRADB/accessU.html?CNAME=pw01dud102023106836/C2">照合テスト</a>')
+        assert parse(good_pc)[1][0]["馬ID"] == "2023106836"
+        assert fetch.call_count == 1
+
+    for document, source in ((mobile, None), (mobile, mobile_url.replace("20261123", "20261122")),
+                             (mobile.replace("照合テスト", "同名外"), mobile_url),
+                             (mobile.replace('tyakuTd">1', 'tyakuTd">2'), mobile_url),
+                             (mobile.replace("5回東京6日", "5回東京5日"), mobile_url),
+                             (mobile.replace("102023106836/C2", "invalid"), mobile_url)):
+        with patch("jra_result.retrieve_result", return_value=document):
+            try:
+                parse(source=source)
+            except ValueError:
+                continue
+            raise AssertionError("An unverified mobile runner was accepted")
+    return 8
+
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+        print("official mobile result fallback cases:", test_mobile_result_fallback())
         print("prediction result cases:", test_audit_prediction_result())
         print("prediction batch cases:", test_audit_prediction_result_batch())
         print("prediction ledger cases:", test_audit_prediction_ledger_export())
@@ -1099,10 +1167,10 @@ if __name__ == "__main__":
         audit_prediction_result_file(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "--candidate":
         main(sys.argv[2])
-    elif len(sys.argv) == 4 and sys.argv[1] == "--official-result":
-        main(source_url=sys.argv[2], expected_key=sys.argv[3])
-    elif len(sys.argv) == 4 and sys.argv[1] == "--save-official-result":
-        main(source_url=sys.argv[2], expected_key=sys.argv[3], write=True)
+    elif len(sys.argv) in (4, 5) and sys.argv[1] in ("--official-result", "--save-official-result"):
+        main(source_url=sys.argv[2], expected_key=sys.argv[3],
+             write=sys.argv[1] == "--save-official-result",
+             mobile_result_url=sys.argv[4] if len(sys.argv) == 5 else None)
     elif sys.argv[1:] == ["--verify-saved-result"]:
         main(verify_saved=True)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
@@ -1110,5 +1178,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID | --save-official-result URL RACE_ID | --verify-saved-result | --verify-intake-replay]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --verify-saved-result | --verify-intake-replay]")
 
