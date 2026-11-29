@@ -75,6 +75,14 @@ jobs:
           JRA_VERIFY_REPLAY: ${{ contains(github.event.head_commit.message, '[verify-jra-replay]') }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+      - name: Verify Sheets writer authorization without changing ledger values
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          contains(github.event.head_commit.message, '[verify-jra-writer]')
+        run: python scripts/check_sheets.py --verify-sheets-writer
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
       - run: |
           if [ "$JRA_SAVE_RESULT" = true ]; then
             if [ "$GITHUB_REF" != refs/heads/main ]; then

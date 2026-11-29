@@ -211,7 +211,40 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
     return {"verified_saved_races": 1, "runner_rows": plan["runner_rows"], "writes": 0}
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None):
+def probe_writer(read, session, base):
+    """Exercise write authorization for both ledger headers without changing their values."""
+    tabs = ("全レース台帳", "全出走馬成績")
+    header = "レースID"
+    metadata = session.get(base, params={"fields": "sheets.properties(sheetId,title)"}, timeout=30)
+    if metadata.status_code != 200:
+        raise SystemExit(f"Sheets metadata read failed: HTTP {metadata.status_code}")
+    sheet_ids = {p["title"]: p["sheetId"] for item in metadata.json()["sheets"]
+                 if (p := item["properties"])["title"] in tabs}
+    if set(sheet_ids) != set(tabs) or len(set(sheet_ids.values())) != len(tabs):
+        raise ValueError("Writer probe ledger mapping mismatch")
+
+    def check_headers():
+        if any(read(f"'{tab}'!A1:A1") != [[header]] for tab in tabs):
+            raise ValueError("Writer probe ledger header mismatch")
+
+    check_headers()
+    requests = [{"findReplace": {
+        "find": header, "replacement": header, "matchEntireCell": True, "matchCase": True,
+        "includeFormulas": False,
+        "range": {"sheetId": sheet_ids[tab], "startRowIndex": 0, "endRowIndex": 1,
+                  "startColumnIndex": 0, "endColumnIndex": 1},
+    }} for tab in tabs]
+    response = session.post(base + ":batchUpdate", json={"requests": requests}, timeout=30)
+    if response.status_code != 200:
+        raise SystemExit(f"Sheets writer probe failed: HTTP {response.status_code}")
+    replies = response.json().get("replies", [])
+    check_headers()
+    if len(replies) != len(tabs) or any("findReplace" not in reply for reply in replies):
+        raise ValueError("Unexpected Sheets writer probe reply")
+    return {"writer_api_authorized": True, "headers_reread": len(tabs), "race_rows_written": 0}
+
+
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False):
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
     from requests import RequestException
@@ -222,7 +255,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     scope = "https://www.googleapis.com/auth/spreadsheets"
     credentials = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
-        scopes=[scope if write else scope + ".readonly"])
+        scopes=[scope if write or verify_writer else scope + ".readonly"])
     session = AuthorizedSession(credentials)
     base = "https://sheets.googleapis.com/v4/spreadsheets/" + os.environ["JRA_SHEET_ID"]
     def read(a1):
@@ -233,6 +266,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
             raise SystemExit(f"Sheets read failed: HTTP {response.status_code}")
         return response.json().get("values", [])
     validate_spec(read("'現行仕様'!A1:B13"))
+    if verify_writer:
+        print(json.dumps(probe_writer(read, session, base), sort_keys=True))
+        return
     for tab in ("全レース台帳", "全出走馬成績"):
         if read(f"'{tab}'!A1:A1") != [["レースID"]]:
             raise SystemExit("Ledger header check failed")
@@ -1184,8 +1220,10 @@ if __name__ == "__main__":
         main(verify_saved=True)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
         main(verify_saved=True, verify_replay=True)
+    elif sys.argv[1:] == ["--verify-sheets-writer"]:
+        main(verify_writer=True)
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --verify-saved-result | --verify-intake-replay]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
 
