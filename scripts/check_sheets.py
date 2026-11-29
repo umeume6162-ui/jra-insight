@@ -284,6 +284,11 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return response.json().get("values", [])
     validate_spec(read("'現行仕様'!A1:B13"))
     if verify_writer:
+        # Fingerprint only the principal, never the credential JSON or token.
+        # The owner can compare against a locally hashed sharing-list address.
+        import hashlib
+        principal = credentials.service_account_email.strip().lower()
+        print("Writer principal SHA256: " + hashlib.sha256(principal.encode("utf-8")).hexdigest(), flush=True)
         print(json.dumps(probe_writer(read, session, base), sort_keys=True))
         return
     for tab in ("全レース台帳", "全出走馬成績"):
