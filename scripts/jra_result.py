@@ -43,7 +43,10 @@ def retrieve_result(url, *, mobile=False):
     def read(session, target, limit):
         with session.get(target, allow_redirects=False, timeout=(10, 20), stream=True) as response:
             if response.status_code != 200:
-                raise ValueError(f"JRA response HTTP {response.status_code}")
+                stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
+                raise ValueError(
+                    f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
+                )
             data = bytearray()
             for chunk in response.iter_content(8192):
                 data.extend(chunk)
