@@ -27,6 +27,7 @@ on:
       - 'prediction-audit.html'
   pull_request:
     paths:
+      - 'README.md'
       - 'scripts/check_sheets.py'
       - 'scripts/jra_result.py'
       - 'scripts/save_result.py'
