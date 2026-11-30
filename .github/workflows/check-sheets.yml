@@ -101,7 +101,7 @@ jobs:
           from datetime import date, datetime
           from zoneinfo import ZoneInfo
 
-          from jra_result import result_url
+          from jra_result import validate_result_pair
 
           prefix = "JRA-Save-Result:"
           lines = [line for line in os.environ["JRA_COMMIT_MESSAGE"].splitlines()
@@ -116,9 +116,7 @@ jobs:
               raise SystemExit("Invalid JRA race ID")
           if date.fromisoformat(race_id[:10]) >= datetime.now(ZoneInfo("Asia/Tokyo")).date():
               raise SystemExit("Only a past JST race date can be saved by a main push")
-          token = result_url(url)[9:-3]
-          if mobile and result_url(mobile[0], mobile=True)[9:-3] != token:
-              raise SystemExit("Official PC and mobile result URLs must identify the same race")
+          validate_result_pair(url, mobile[0] if mobile else None)
           subprocess.run(
               [sys.executable, "scripts/check_sheets.py", "--save-official-result", url, race_id, *mobile],
               check=True,

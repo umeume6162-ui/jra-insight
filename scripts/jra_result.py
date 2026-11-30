@@ -34,6 +34,18 @@ def result_url(url, *, mobile=False):
     return query["CNAME"][0]
 
 
+def result_race_token(url, *, mobile=False):
+    """Return the validated race identifier, excluding the route and checksum."""
+    return result_url(url, mobile=mobile)[9:-3]
+
+
+def validate_result_pair(url, mobile_url=None):
+    token = result_race_token(url)
+    if mobile_url and result_race_token(mobile_url, mobile=True) != token:
+        raise ValueError("JRA mobile result URL refers to a different race")
+    return token
+
+
 def retrieve_result(url, *, mobile=False):
     import requests
 
@@ -115,7 +127,7 @@ def profile_id(url, anchor, *, mobile=False):
 
 
 def mobile_result_runners(document, url, token, day, race_number):
-    if result_url(url, mobile=True)[9:-3] != token:
+    if result_race_token(url, mobile=True) != token:
         raise ValueError("JRA mobile result URL refers to a different race")
     root = html.fromstring(document)
     header = value(one(nodes(root, "h2", "subTitle")))
@@ -145,7 +157,7 @@ def mobile_result_runners(document, url, token, day, race_number):
 
 
 def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_url=None):
-    token = result_url(url)[9:-3]
+    token = validate_result_pair(url, mobile_result_url)
     root = html.fromstring(document)
     result = one(nodes(root, "div", "race_result_unit"))
     header = one(nodes(result, "div", "race_header"))
@@ -220,8 +232,6 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     if any(not runner["馬ID"] for runner in runners):
         if not mobile_result_url:
             raise ValueError("JRA result has a missing runner profile link")
-        if result_url(mobile_result_url, mobile=True)[9:-3] != token:
-            raise ValueError("JRA mobile result URL refers to a different race")
         mobile_runners = mobile_result_runners(
             retrieve_result(mobile_result_url, mobile=True), mobile_result_url, token,
             header_value("date"), race_number,
