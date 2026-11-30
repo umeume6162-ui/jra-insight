@@ -289,6 +289,7 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
 
 
 def candidate_from_url(url, key, race_header, runner_header, *, mobile_result_url=None):
+    validate_result_pair(url, mobile_result_url)
     acquired = datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
     race, runners = parse_result(
         retrieve_result(url), url, key, acquired, mobile_result_url=mobile_result_url,
