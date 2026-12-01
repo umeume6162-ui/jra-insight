@@ -54,6 +54,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          import re
           import subprocess
           page = Path("prediction-audit.html").read_text(encoding="utf-8")
           scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
