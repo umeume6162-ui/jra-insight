@@ -54,7 +54,6 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          import re
           import subprocess
           page = Path("prediction-audit.html").read_text(encoding="utf-8")
           scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
@@ -99,10 +98,8 @@ jobs:
           import re
           import subprocess
           import sys
-          from datetime import date, datetime
-          from zoneinfo import ZoneInfo
 
-          from jra_result import validate_result_pair
+          from jra_result import validate_past_result_write, validate_result_pair
 
           prefix = "JRA-Save-Result:"
           lines = [line for line in os.environ["JRA_COMMIT_MESSAGE"].splitlines()
@@ -113,10 +110,7 @@ jobs:
           if len(fields) not in (2, 3):
               raise SystemExit("Use JRA-Save-Result: RACE_ID RESULT_URL [MOBILE_URL]")
           race_id, url, *mobile = fields
-          if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-(0[1-9]|1[0-2])", race_id):
-              raise SystemExit("Invalid JRA race ID")
-          if date.fromisoformat(race_id[:10]) >= datetime.now(ZoneInfo("Asia/Tokyo")).date():
-              raise SystemExit("Only a past JST race date can be saved by a main push")
+          validate_past_result_write(race_id)
           validate_result_pair(url, mobile[0] if mobile else None)
           subprocess.run(
               [sys.executable, "scripts/check_sheets.py", "--save-official-result", url, race_id, *mobile],
@@ -129,6 +123,13 @@ jobs:
               echo "Result writes require main"
               exit 1
             fi
+            PYTHONPATH=scripts python - <<'PYTHON'
+          import os
+
+          from jra_result import validate_past_result_write
+
+          validate_past_result_write(os.environ["JRA_EXPECTED_RACE"])
+          PYTHON
             python scripts/check_sheets.py --save-official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE" "$JRA_MOBILE_RESULT_URL"
           elif [ -n "$JRA_RESULT_URL" ] || [ -n "$JRA_EXPECTED_RACE" ] || [ -n "$JRA_MOBILE_RESULT_URL" ]; then
             python scripts/check_sheets.py --official-result "$JRA_RESULT_URL" "$JRA_EXPECTED_RACE" "$JRA_MOBILE_RESULT_URL"
