@@ -21,6 +21,16 @@ TRACKS = dict(zip(
 NONSTARTERS = ("取消", "除外", "出走取消", "競走除外")
 
 
+def validate_past_result_write(race_id, *, today=None):
+    """Require one complete race ID from a past JST date before writing."""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-(0[1-9]|1[0-2])", race_id):
+        raise ValueError("Invalid JRA race ID")
+    if today is None:
+        today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    if date.fromisoformat(race_id[:10]) >= today:
+        raise ValueError("Only a past JST race date can be saved")
+
+
 def result_url(url, *, mobile=False):
     host = MOBILE_HOST if mobile else HOST
     prefix = "sw01sde" if mobile else "pw01sde"
