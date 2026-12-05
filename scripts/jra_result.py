@@ -63,18 +63,35 @@ def retrieve_result(url, *, mobile=False):
     host = MOBILE_HOST if mobile else HOST
 
     def read(session, target, limit):
-        with session.get(target, allow_redirects=False, timeout=(10, 20), stream=True) as response:
-            if response.status_code != 200:
-                stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
-                raise ValueError(
-                    f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
-                )
-            data = bytearray()
-            for chunk in response.iter_content(8192):
-                data.extend(chunk)
-                if len(data) > limit:
-                    raise ValueError("JRA response exceeds byte limit")
-            return bytes(data)
+        from time import sleep
+
+        stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
+        # Retry only transient result-page failures. A failed robots check is
+        # always terminal; do not retry access restrictions or redirects.
+        attempts = 1 if stage == "robots policy" else 3
+        for attempt in range(attempts):
+            try:
+                with session.get(target, allow_redirects=False, timeout=(10, 20), stream=True) as response:
+                    if response.status_code != 200:
+                        if (response.status_code not in (500, 502, 503, 504)
+                                or attempt + 1 == attempts
+                                or response.headers.get("Retry-After")):
+                            raise ValueError(
+                                f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
+                            )
+                    else:
+                        data = bytearray()
+                        for chunk in response.iter_content(8192):
+                            data.extend(chunk)
+                            if len(data) > limit:
+                                raise ValueError("JRA response exceeds byte limit")
+                        return bytes(data)
+            except (requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                if attempt + 1 == attempts:
+                    raise ValueError(
+                        f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                    ) from exc
+            sleep(2 ** (attempt + 1))
 
     with requests.Session() as session:
         session.headers["User-Agent"] = AGENT
