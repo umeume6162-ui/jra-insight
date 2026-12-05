@@ -150,6 +150,57 @@ def self_test():
         pass
     else:
         raise AssertionError("Unsupported horse weight accepted")
+    # Synthetic HTTP responses: no network or ledger writes.
+    from unittest.mock import MagicMock, patch
+    import requests
+    from jra_result import retrieve_result
+
+    test_url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202605070520261128/53"
+
+    def response(status, body=b"", headers=None):
+        obj = MagicMock()
+        obj.status_code = status
+        obj.headers = headers or {}
+        obj.iter_content.return_value = iter([body])
+        obj.__enter__.return_value = obj
+        return obj
+
+    def exercise(sequence, expected_calls, expected_delays, *, succeeds=False):
+        with patch("requests.Session") as factory, patch("time.sleep") as delay:
+            session = factory.return_value.__enter__.return_value
+            session.get.side_effect = sequence
+            if succeeds:
+                assert retrieve_result(test_url) == "fixture"
+            else:
+                try:
+                    retrieve_result(test_url)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Unsafe or exhausted retrieval accepted")
+            assert session.get.call_count == expected_calls
+            assert [c.args[0] for c in delay.call_args_list] == expected_delays
+
+    def policy():
+        return response(200, b"User-agent: *\nAllow: /\n")
+
+    exercise([policy(), response(503), response(200, b"fixture")], 3, [2], succeeds=True)
+    exercise([policy(), requests.exceptions.Timeout(), response(502), response(200, b"fixture")],
+             4, [2, 4], succeeds=True)
+    exercise([policy(), response(500), response(504), response(503)], 4, [2, 4])
+    exercise([policy(), requests.exceptions.Timeout(), requests.exceptions.Timeout(),
+              requests.exceptions.Timeout()], 4, [2, 4])
+    exercise([policy(), requests.exceptions.ChunkedEncodingError(), response(200, b"fixture")],
+             3, [2], succeeds=True)
+    for status in (301, 403, 404, 429):
+        exercise([policy(), response(status)], 2, [])
+    exercise([policy(), response(503, headers={"Retry-After": "120"})], 2, [])
+    for status in (403, 429, 503):
+        exercise([response(status)], 1, [])
+    exercise([requests.exceptions.Timeout()], 1, [])
+    exercise([response(200, b"User-agent: *\nDisallow: /\n")], 1, [])
+    exercise([policy(), response(200, b"x" * 2_000_001)], 2, [])
+    print("Bounded result retrieval tests passed")
     print("Offline schema tests passed")
 
 def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
