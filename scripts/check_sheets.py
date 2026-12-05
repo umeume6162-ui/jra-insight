@@ -179,7 +179,7 @@ def self_test():
             assert [c.args[0] for c in delay.call_args_list] == expected_delays
 
     def policy():
-        return response(200, b"User-agent: *\\nAllow: /\\n")
+        return response(200, b"User-agent: *\nAllow: /\n")
 
     exercise([policy(), response(503), response(200, b"fixture")], 3, [2], succeeds=True)
     exercise([policy(), requests.exceptions.Timeout(), response(502), response(200, b"fixture")],
@@ -195,7 +195,7 @@ def self_test():
     for status in (403, 429, 503):
         exercise([response(status)], 1, [])
     exercise([requests.exceptions.Timeout()], 1, [])
-    exercise([response(200, b"User-agent: *\\nDisallow: /\\n")], 1, [])
+    exercise([response(200, b"User-agent: *\nDisallow: /\n")], 1, [])
     exercise([policy(), response(200, b"x" * 2_000_001)], 2, [])
     print("Bounded result retrieval tests passed")
     print("Offline schema tests passed")
