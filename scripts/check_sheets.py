@@ -2,6 +2,9 @@
 import json
 import os
 import re
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 
 SPEC_ITEMS = ("目的", "取得", "レース", "出走馬", "コース", "人物・血統", "品質", "優先順", "研究", "自動運用", "開発", "報告")
@@ -259,13 +262,24 @@ def probe_writer(read, session, base):
 
 
 def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False):
+    if write:
+        from jra_result import validate_past_result_write
+
+        if not (source_url and expected_key):
+            raise ValueError("Writing requires an official result URL and the expected race ID")
+        validate_past_result_write(expected_key)
+
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
     from requests import RequestException
     if not all(os.environ.get(x) for x in ("GOOGLE_SERVICE_ACCOUNT_JSON", "JRA_SHEET_ID")):
         raise SystemExit("Required repository secrets missing")
-    if write and not (source_url and expected_key):
-        raise ValueError("Writing requires an official result URL and the expected race ID")
+
+    def report(stage, status, **details):
+        if source_url:
+            print(json.dumps({"stage": stage, "status": status,
+                              "race_id": expected_key, **details}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
     scope = "https://www.googleapis.com/auth/spreadsheets"
     credentials = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
@@ -282,7 +296,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         if response.status_code != 200:
             raise SystemExit(f"Sheets read failed: HTTP {response.status_code}")
         return response.json().get("values", [])
+    report("specification", "started")
     validate_spec(read("'現行仕様'!A1:B13"))
+    report("specification", "verified")
     if verify_writer:
         # Fingerprint only the principal, never the credential JSON or token.
         # The owner can compare against a locally hashed sharing-list address.
@@ -291,6 +307,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         print("Writer principal SHA256: " + hashlib.sha256(principal.encode("utf-8")).hexdigest(), flush=True)
         print(json.dumps(probe_writer(read, session, base), sort_keys=True))
         return
+    report("ledgers", "started")
     for tab in ("全レース台帳", "全出走馬成績"):
         if read(f"'{tab}'!A1:A1") != [["レースID"]]:
             raise SystemExit("Ledger header check failed")
@@ -298,13 +315,24 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return read("'全レース台帳'!A:Z"), read("'全出走馬成績'!A:AA")
 
     races, runners = read_ledgers()
-    if write:
-        from jra_result import candidate_from_url
-        from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
+    report("ledgers", "verified")
 
+    def read_official_candidate():
+        from jra_result import candidate_from_url
+
+        report("official_source", "started", source_url=source_url)
         candidate = candidate_from_url(
             source_url, expected_key, races[0], runners[0], mobile_result_url=mobile_result_url,
         )
+        report("official_source", "verified", source_url=source_url,
+               verified_runner_rows=len(candidate["runners"]),
+               observation_completed_at=datetime.now(ZoneInfo("Asia/Tokyo")).isoformat())
+        return candidate
+
+    if write:
+        from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
+
+        candidate = read_official_candidate()
         race = dict(zip(races[0], candidate["race"]))
         if race["開催日"] >= race["取得日"]:
             raise ValueError("Writes are limited to dates before the current JRA day")
@@ -326,17 +354,18 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
             if response.status_code != 200:
                 raise SystemExit(f"Sheets write rejected: HTTP {response.status_code}")
 
-        print(json.dumps(save_result(candidate, read_ledgers, sheet_ids, append), sort_keys=True))
+        report("save_and_reread", "started", tabs=[RACE_TAB, RUNNERS_TAB])
+        receipt = save_result(candidate, read_ledgers, sheet_ids, append)
+        report("save_and_reread", "verified", tabs=[RACE_TAB, RUNNERS_TAB], **receipt)
+        print(json.dumps(receipt, sort_keys=True))
         return
     if verify_saved:
         from jra_result import candidate_from_url
         print(json.dumps(verify_saved_result(races, runners, candidate_from_url, verify_replay), sort_keys=True))
         return
     if source_url:
-        from jra_result import candidate_from_url
-        candidate = candidate_from_url(
-            source_url, expected_key, races[0], runners[0], mobile_result_url=mobile_result_url,
-        )
+        candidate = read_official_candidate()
+        report("save_and_reread", "not_attempted")
     elif candidate_path:
         with open(candidate_path, encoding="utf-8") as handle:
             candidate = json.load(handle)
@@ -1268,7 +1297,6 @@ def test_save_result_recovery():
 
 
 if __name__ == "__main__":
-    import sys
     if sys.argv[1:] == ["--self-test"]:
         self_test()
         print("Sheets write recovery cases:", test_save_result_recovery())
