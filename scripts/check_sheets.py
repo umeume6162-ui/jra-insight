@@ -356,7 +356,12 @@ def probe_published_results(day, races, runners):
     for table in (races, runners):
         key_column = table[0].index("レースID")
         present.update(str(row[key_column]).strip() for row in table[1:] if len(row) > key_column)
-    pending = [key for key in sorted(results, key=lambda key: (key[-2:], key)) if key not in present]
+    # Spread the bounded probe across venues and early, middle and late card slots.
+    def probe_order(key):
+        race = int(key[-2:])
+        return (race - 1) % 4, race, key
+
+    pending = [key for key in sorted(results, key=probe_order) if key not in present]
     print(json.dumps({"stage": "ledger_key_check", "existing_or_partial": len(results) - len(pending),
                       "unregistered": len(pending)}), flush=True)
     if not pending:
