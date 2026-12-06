@@ -1,7 +1,13 @@
 name: JRA result intake and Sheets check
 on:
+  schedule:
+    - cron: '17 10 * * *'
   workflow_dispatch:
     inputs:
+      probe_published_results:
+        description: 'Check current JST result listings and one complete candidate without saving'
+        type: boolean
+        default: false
       result_url:
         description: 'Official JRA result URL for an optional intake dry-run'
         type: string
@@ -61,6 +67,17 @@ jobs:
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
           PY
+      - name: Retrieve and check a published result without saving
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' ||
+           (github.event_name == 'workflow_dispatch' && inputs.probe_published_results && !inputs.save_result))
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: |
+          set -o pipefail
+          python scripts/check_sheets.py --probe-published-results 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Reconcile one saved result with JRA
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -138,7 +155,7 @@ jobs:
           else
             python scripts/check_sheets.py
           fi
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && (!inputs.probe_published_results || inputs.save_result)
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}

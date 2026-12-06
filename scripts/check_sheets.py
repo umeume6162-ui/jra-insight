@@ -203,6 +203,34 @@ def self_test():
     print("Bounded result retrieval tests passed")
     print("Offline schema tests passed")
 
+
+def test_result_listing():
+    from datetime import date
+    from unittest.mock import patch
+
+    from jra_result import published_result_urls
+
+    index = '''<a onclick="return doAction('/JRADB/accessS.html', 'pw01srl00092026050220261206/57');">会場</a>'''
+    source = "/JRADB/accessS.html?CNAME=pw01sde0109202605020520261206/CC"
+    other_meeting = "/JRADB/accessS.html?CNAME=pw01sde0106202605020520261206/EE"
+    listing = f'<a href="{source}">5R</a><a href="{source}">5R</a><a href="{other_meeting}">5R</a>'
+    with patch("jra_result.retrieve_document", side_effect=[index, listing]) as retrieve:
+        assert published_result_urls(date(2026, 12, 6)) == {"2026-12-06-HANSHIN-05": "https://www.jra.go.jp" + source}
+        assert [call.kwargs["result_list_code"] for call in retrieve.call_args_list] == [
+            "pw01sli00/AF", "pw01srl00092026050220261206/57",
+        ]
+    with patch("jra_result.retrieve_document", return_value=index) as retrieve:
+        assert published_result_urls(date(2026, 12, 4)) == {}
+        retrieve.assert_called_once()
+    with patch("jra_result.retrieve_document", side_effect=[index, "<p>Unexpected page</p>"]):
+        try:
+            published_result_urls(date(2026, 12, 6))
+        except ValueError as exc:
+            assert "no published result links" in str(exc)
+        else:
+            raise AssertionError("Meeting without result links was treated as no work")
+
+
 def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
     """Compare an already saved result with a fresh read of its official source."""
     from jra_result import result_url
@@ -312,7 +340,54 @@ def probe_writer(read, session, base):
     return {"writer_api_authorized": True, "headers_reread": len(tabs), "race_rows_written": 0}
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False):
+def probe_published_results(day, races, runners):
+    """Prove one unsaved result can be retrieved and checked against both ledgers."""
+    from jra_result import SourceRetrievalError, candidate_from_url, published_result_urls
+
+    print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
+    results = published_result_urls(day)
+    print(json.dumps({"stage": "official_index", "date": day.isoformat(),
+                      "published_results": len(results)}), flush=True)
+    if not results:
+        print("No result meetings listed for the requested JST date; writes: 0")
+        return
+
+    present = set()
+    for table in (races, runners):
+        key_column = table[0].index("レースID")
+        present.update(str(row[key_column]).strip() for row in table[1:] if len(row) > key_column)
+    # Spread the bounded probe across venues and early, middle and late card slots.
+    def probe_order(key):
+        race = int(key[-2:])
+        return (race - 1) % 4, race, key
+
+    pending = [key for key in sorted(results, key=probe_order) if key not in present]
+    print(json.dumps({"stage": "ledger_key_check", "existing_or_partial": len(results) - len(pending),
+                      "unregistered": len(pending)}), flush=True)
+    if not pending:
+        print("No unregistered result key; existing and partial keys were skipped; writes: 0")
+        return
+
+    for key in pending[:12]:
+        url = results[key]
+        print(json.dumps({"stage": "official_result", "status": "started", "race_id": key,
+                          "source_url": url}), flush=True)
+        try:
+            candidate = candidate_from_url(url, key, races[0], runners[0])
+            plan = plan_intake(races, runners, candidate["race"], candidate["runners"])
+        except SourceRetrievalError:
+            raise
+        except ValueError as exc:
+            print(json.dumps({"status": "held", "race_id": key, "reason": str(exc)}), flush=True)
+            continue
+        print(json.dumps({"status": "candidate_verified", "race_id": key, "source_url": url,
+                          "checked_at": datetime.now(ZoneInfo("Asia/Tokyo")).isoformat(),
+                          **plan}), flush=True)
+        return
+    raise SystemExit("No complete candidate in the attempted JRA results; writes: 0")
+
+
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False):
     if write:
         from jra_result import validate_past_result_write
 
@@ -327,7 +402,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         raise SystemExit("Required repository secrets missing")
 
     def report(stage, status, **details):
-        if source_url:
+        if source_url or scheduled_probe:
             print(json.dumps({"stage": stage, "status": status,
                               "race_id": expected_key, **details}, ensure_ascii=False),
                   file=sys.stderr, flush=True)
@@ -367,6 +442,10 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
     races, runners = read_ledgers()
     report("ledgers", "verified")
+
+    if scheduled_probe:
+        probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners)
+        return
 
     def read_official_candidate():
         from jra_result import candidate_from_url
@@ -1350,6 +1429,7 @@ def test_save_result_recovery():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+        test_result_listing()
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
         print("prediction result cases:", test_audit_prediction_result())
@@ -1380,6 +1460,8 @@ if __name__ == "__main__":
              mobile_result_url=sys.argv[4] if len(sys.argv) == 5 else None)
     elif sys.argv[1:] == ["--verify-saved-result"]:
         main(verify_saved=True)
+    elif sys.argv[1:] == ["--probe-published-results"]:
+        main(scheduled_probe=True)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
         main(verify_saved=True, verify_replay=True)
     elif sys.argv[1:] == ["--verify-sheets-writer"]:
@@ -1387,5 +1469,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
 
