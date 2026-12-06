@@ -21,6 +21,10 @@ TRACKS = dict(zip(
 NONSTARTERS = ("取消", "除外", "出走取消", "競走除外")
 
 
+class SourceRetrievalError(ValueError):
+    """The official source could not be read under its access policy."""
+
+
 def validate_past_result_write(race_id, *, today=None):
     """Require one complete race ID from a past JST date before writing."""
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-(0[1-9]|1[0-2])", race_id):
@@ -57,26 +61,35 @@ def validate_result_pair(url, mobile_url=None):
 
 
 def retrieve_result(url, *, mobile=False):
+    result_url(url, mobile=mobile)
+    return retrieve_document(url)
+
+
+def retrieve_document(url, *, result_list_code=None):
     import requests
 
-    result_url(url, mobile=mobile)
-    host = MOBILE_HOST if mobile else HOST
+    host = urlsplit(url).netloc
 
     def read(session, target, limit):
         from time import sleep
 
         stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
+        fetch = session.get
+        fields = {}
+        if stage != "robots policy" and result_list_code is not None:
+            fetch = session.post
+            fields = {"data": {"CNAME": result_list_code}}
         # Retry only transient result-page failures. A failed robots check is
         # always terminal; do not retry access restrictions or redirects.
         attempts = 1 if stage == "robots policy" else 3
         for attempt in range(attempts):
             try:
-                with session.get(target, allow_redirects=False, timeout=(10, 20), stream=True) as response:
+                with fetch(target, allow_redirects=False, timeout=(10, 20), stream=True, **fields) as response:
                     if response.status_code != 200:
                         if (response.status_code not in (500, 502, 503, 504)
                                 or attempt + 1 == attempts
                                 or response.headers.get("Retry-After")):
-                            raise ValueError(
+                            raise SourceRetrievalError(
                                 f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
                             )
                     else:
@@ -84,11 +97,11 @@ def retrieve_result(url, *, mobile=False):
                         for chunk in response.iter_content(8192):
                             data.extend(chunk)
                             if len(data) > limit:
-                                raise ValueError("JRA response exceeds byte limit")
+                                raise SourceRetrievalError("JRA response exceeds byte limit")
                         return bytes(data)
             except (requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 if attempt + 1 == attempts:
-                    raise ValueError(
+                    raise SourceRetrievalError(
                         f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
                     ) from exc
             sleep(2 ** (attempt + 1))
@@ -98,15 +111,54 @@ def retrieve_result(url, *, mobile=False):
         robots = RobotFileParser()
         policy = read(session, f"https://{host}/robots.txt", 128_000).decode("utf-8-sig")
         if not re.search(r"(?im)^user-agent\s*:", policy):
-            raise ValueError("JRA robots rules could not be verified")
+            raise SourceRetrievalError("JRA robots rules could not be verified")
         robots.parse(policy.splitlines())
         if not robots.can_fetch(AGENT, url):
-            raise ValueError("JRA robots rules disallow result retrieval")
+            raise SourceRetrievalError("JRA robots rules disallow result retrieval")
         raw = read(session, url, 2_000_000)
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return raw.decode("cp932")
+
+
+def published_result_urls(day):
+    """Follow JRA's public result-list forms and links for the requested JST date."""
+    endpoint = f"https://{HOST}/JRADB/accessS.html"
+    index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF"))
+    meetings = {}
+    for action in index.xpath("//a[contains(@onclick, 'pw01srl')]/@onclick"):
+        match = re.fullmatch(
+            r"return doAction\('/JRADB/accessS\.html',\s*'(pw01srl\d{2}(\d{10})(\d{8})/[A-Fa-f0-9]{2})'\);",
+            action.strip(),
+        )
+        if match:
+            code, meeting, race_day = match.groups()
+            meetings.setdefault((race_day, meeting), code)
+    if not meetings:
+        raise ValueError("JRA result index contains no recognized meeting links")
+
+    results = {}
+    for (race_day, meeting), code in meetings.items():
+        if race_day != day.strftime("%Y%m%d"):
+            continue
+        page = html.fromstring(retrieve_document(endpoint, result_list_code=code))
+        meeting_results = {}
+        for link in page.xpath("//a[starts-with(@href, '/JRADB/accessS.html?CNAME=pw01sde')]/@href"):
+            url = urljoin(endpoint, link)
+            token = result_race_token(url)
+            if token[:10] != meeting or token[-8:] != race_day:
+                continue
+            track = int(token[:2])
+            race = token[10:12]
+            if not 1 <= track <= len(TRACKS) or not 1 <= int(race) <= 12:
+                raise ValueError("JRA result link has an invalid track code or race number")
+            key = f"{day.isoformat()}-{tuple(TRACKS.values())[track - 1]}-{race}"
+            meeting_results.setdefault(key, url)
+        if not meeting_results:
+            raise ValueError(f"JRA meeting {meeting} has no published result links for {day}")
+        results.update(meeting_results)
+    return results
 
 
 def nodes(element, tag, cls):
