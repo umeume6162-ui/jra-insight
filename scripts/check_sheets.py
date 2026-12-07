@@ -375,7 +375,10 @@ def probe_published_results(day, races, runners):
         try:
             candidate = candidate_from_url(url, key, races[0], runners[0])
             plan = plan_intake(races, runners, candidate["race"], candidate["runners"])
-        except SourceRetrievalError:
+        except SourceRetrievalError as exc:
+            print(json.dumps({"stage": "official_result", "status": "source_blocked",
+                              "race_id": key, "source_url": url,
+                              "reason": str(exc), "writes": 0}), flush=True)
             raise
         except ValueError as exc:
             print(json.dumps({"status": "held", "race_id": key, "reason": str(exc)}), flush=True)
