@@ -379,6 +379,10 @@ def probe_published_results(day, races, runners):
             print(json.dumps({"stage": "official_result", "status": "source_blocked",
                               "race_id": key, "source_url": url,
                               "reason": str(exc), "writes": 0}), flush=True)
+            # Only a confirmed missing result page is race-specific. All access
+            # policy failures and other retrieval errors remain terminal.
+            if re.fullmatch(r"JRA www\.jra\.go\.jp result page HTTP (404|410); retrieval stopped", str(exc)):
+                continue
             raise
         except ValueError as exc:
             print(json.dumps({"status": "held", "race_id": key, "reason": str(exc)}), flush=True)
