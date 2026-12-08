@@ -340,6 +340,35 @@ def probe_writer(read, session, base):
     return {"writer_api_authorized": True, "headers_reread": len(tabs), "race_rows_written": 0}
 
 
+def test_missing_result_probe():
+    from unittest.mock import patch
+    from datetime import date
+    from jra_result import SourceRetrievalError
+
+    keys = ["2026-11-28-TOKYO-01", "2026-11-28-TOKYO-05"]
+    urls = dict(zip(keys, ["first", "second"]))
+    ledger = [["レースID"]]
+    for host, stage, status, should_continue in [
+        ("www.jra.go.jp", "result page", 404, True),
+        ("www.jra.go.jp", "result page", 410, True),
+        ("www.jra.go.jp", "result page", 403, False),
+        ("www.jra.go.jp", "result page", 429, False),
+        ("www.jra.go.jp", "robots policy", 404, False),
+        ("app.jra.jp", "result page", 404, False),
+    ]:
+        error = SourceRetrievalError(f"JRA {host} {stage} HTTP {status}; retrieval stopped")
+        with patch("jra_result.published_result_urls", return_value=urls), patch(
+            "jra_result.candidate_from_url", side_effect=[error, {"race": [], "runners": []}]
+        ) as retrieve, patch(__name__ + ".plan_intake", return_value={}):
+            try:
+                probe_published_results(date(2026, 11, 28), ledger, ledger)
+            except SourceRetrievalError:
+                assert not should_continue
+            else:
+                assert should_continue
+            assert retrieve.call_count == (2 if should_continue else 1)
+
+
 def probe_published_results(day, races, runners):
     """Prove one unsaved result can be retrieved and checked against both ledgers."""
     from jra_result import SourceRetrievalError, candidate_from_url, published_result_urls
@@ -1437,6 +1466,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
         test_result_listing()
+        test_missing_result_probe()
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
         print("prediction result cases:", test_audit_prediction_result())
