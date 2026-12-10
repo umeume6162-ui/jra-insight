@@ -102,7 +102,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
       # Main commits can opt in to one past race when workflow dispatch is unavailable.
-      # Replay re-reads the selected past race and runner rows.
+      # The explicit intake checks the expected past race and re-reads both ledgers; replay must not append duplicates.
       - name: Save one explicitly selected past JRA result
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
