@@ -3,11 +3,11 @@ JRA競馬データ収集・AI研究システム
 
 [競馬の予想前データ](https://umeume6162-ui.github.io/keirin-insight/jra-coverage.html)で保存済み検査の公開集計を確認できます。
 
-## 重要変更のPR運用
+## 現行仕様
 
-重要変更（取得・解析コード、Actions、正式保存・照合ガード、主要サイト機能、GAS移行、不要コード削除、重要仕様）は最新mainと既存PRを確認し、作業ブランチからPRを作成する。目的・差分・検査・本番影響・未完了・復旧方法を記録し、既存CIと本番書込条件を検査する。受入条件を満たした後に統合し、統合後CI・Pages公開データ・画面動作を個別に確認し記録する。定常取得・照合・正式保存・承認済み定常公開は既存経路を使用する。PR検査から原本を書き込まない。強制ブランチ保護は導入しない。
+データ取得・正式保存・重要変更のPR運用は、Googleスプレッドシート正本の「現行仕様」タブを参照してください。
 
-正式な運用条件はGoogleスプレッドシート正本の「現行仕様」タブに従います。
+[HORSE RACING INSIGHT 正本](https://docs.google.com/spreadsheets/d/1pOure7IU_kS9EL1wmg4yDQaJGBw40YBagO3yfsxpcq4/edit)
 
 ## 取得安定化
 
