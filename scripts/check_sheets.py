@@ -1387,6 +1387,20 @@ def test_mobile_result_fallback():
         good_pc = pc.replace("照合テスト", '<a href="/JRADB/accessU.html?CNAME=pw01dud102023106836/C2">照合テスト</a>')
         assert parse(good_pc)[1][0]["馬ID"] == "2023106836"
         assert fetch.call_count == 1
+        nested_pc = good_pc.replace('<td class="horse"><a', '<td class="horse"><div class="horse"><a').replace(
+            '照合テスト</a></td>', '照合テスト</a><div class="icon blinker"><img alt="ブリンカー着用"></div></div></td>')
+        assert parse(nested_pc, source=None)[1][0]["馬ID"] == "2023106836"
+        assert fetch.call_count == 1
+        for invalid_pc in (
+            nested_pc.replace('照合テスト</a>', '照合テスト</a><a href="/JRADB/accessU.html?CNAME=pw01dud102023106837/C2">別馬</a>'),
+            nested_pc.replace('pw01dud102023106836/C2', 'invalid'),
+        ):
+            try:
+                parse(invalid_pc, source=None)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("An ambiguous or invalid nested horse profile was accepted")
 
     for document, source in ((mobile, None), (mobile, mobile_url.replace("20261123", "20261122")),
                              (mobile.replace("照合テスト", "同名外"), mobile_url),
@@ -1401,7 +1415,7 @@ def test_mobile_result_fallback():
             except ValueError:
                 continue
             raise AssertionError("An unverified mobile runner was accepted")
-    return 10
+    return 13
 
 
 def test_save_result_recovery():
