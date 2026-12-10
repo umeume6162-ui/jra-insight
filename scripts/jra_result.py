@@ -275,7 +275,9 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
 
         horse_number = int(value(cell("num")))
         horse = cell("horse")
-        links = horse.xpath("./a")
+        # Blinkers and similar official display icons wrap the horse link in div.horse.
+        # Accept exactly one link in either documented layout; profile_id still validates it.
+        links = horse.xpath('./a | ./div[contains(concat(" ", normalize-space(@class), " "), " horse ")]/a')
         name = value(one(links)) if links else value(horse)
         horse_id = profile_id(url, one(links)) if links else ""
         age = re.fullmatch(r"(牡|牝|せん|セ)(\d+)", value(cell("age")))
