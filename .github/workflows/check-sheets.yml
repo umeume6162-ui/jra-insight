@@ -67,11 +67,24 @@ jobs:
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
           PY
+      - name: Reject mixed read-only migration probe and other intake modes
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          contains(github.event.head_commit.message, '[probe-jra-readonly]') &&
+          (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+           contains(github.event.head_commit.message, '[verify-jra-writer]') ||
+           contains(github.event.head_commit.message, '[verify-jra-source]') ||
+           contains(github.event.head_commit.message, '[verify-jra-replay]'))
+        run: |
+          echo "::error::Read-only migration probe must run alone; no ledger writes"
+          exit 1
       - name: Retrieve and check a published result without saving
         if: >-
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' ||
-           (github.event_name == 'workflow_dispatch' && inputs.probe_published_results && !inputs.save_result))
+           (github.event_name == 'workflow_dispatch' && inputs.probe_published_results && !inputs.save_result) ||
+           (github.event_name == 'push' && github.actor == 'umeume6162-ui' &&
+            contains(github.event.head_commit.message, '[probe-jra-readonly]')))
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
@@ -164,8 +177,3 @@ jobs:
           JRA_EXPECTED_RACE: ${{ inputs.race_id }}
           JRA_SAVE_RESULT: ${{ inputs.save_result }}
 
-# Existing one-race intake requested for 2026-12-05 Nakayama 6R.
-
-    # GAS migration replay: existing read-only verification on trusted main push.
-
-# Independent one-past-race acceptance: 2026-12-05 Nakayama 7R.
