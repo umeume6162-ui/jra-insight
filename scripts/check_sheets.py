@@ -255,6 +255,19 @@ def test_result_listing():
                 retrieve.assert_not_called()
             else:
                 raise AssertionError("Invalid lookback accepted")
+    from jra_result import iter_published_result_days
+    previous_listing = listing.replace("20261206", "20261205")
+    with patch("jra_result.retrieve_document", side_effect=[previous_meeting + index + future_meeting, listing, previous_listing]) as retrieve:
+        days = list(iter_published_result_days(date(2026, 12, 12), check_previous_day=True,
+                                               max_lookback_days=7, max_dates=2))
+        assert [next(iter(result))[:10] for result in days] == ["2026-12-06", "2026-12-05"]
+        assert retrieve.call_count == 3
+    with patch("jra_result.retrieve_document", side_effect=[previous_meeting + index, listing]) as retrieve:
+        days = iter_published_result_days(date(2026, 12, 12), check_previous_day=True,
+                                          max_lookback_days=7, max_dates=2)
+        assert next(days) == expected
+        days.close()
+        assert retrieve.call_count == 2
     with patch("jra_result.retrieve_document", side_effect=[index, "<p>Unexpected page</p>"]):
         try:
             published_result_urls(date(2026, 12, 6))
@@ -390,7 +403,7 @@ def test_missing_result_probe():
         ("app.jra.jp", "result page", 404, False),
     ]:
         error = SourceRetrievalError(f"JRA {host} {stage} HTTP {status}; retrieval stopped")
-        with patch("jra_result.published_result_urls", return_value=urls), patch(
+        with patch("jra_result.iter_published_result_days", return_value=iter([urls])), patch(
             "jra_result.candidate_from_url", side_effect=[error, {"race": [], "runners": []}]
         ) as retrieve, patch(__name__ + ".plan_intake", return_value={}), patch(
             __name__ + ".preview_save_readiness", return_value={"writes": 0}
@@ -402,6 +415,28 @@ def test_missing_result_probe():
             else:
                 assert should_continue
             assert retrieve.call_count == (2 if should_continue else 1)
+
+
+def test_probe_next_date():
+    from datetime import date
+    from unittest.mock import patch
+    newest = "2026-12-06-HANSHIN-01"
+    older = "2026-12-05-HANSHIN-01"
+    ledger = [["レースID"], [newest]]
+    empty = [["レースID"]]
+    with patch("jra_result.iter_published_result_days", return_value=iter([{newest: "new"}, {older: "old"}])) as days, patch(
+        "jra_result.candidate_from_url", return_value={"race": [], "runners": []}
+    ) as retrieve, patch(__name__ + ".plan_intake", return_value={}), patch(
+        __name__ + ".preview_save_readiness", return_value={"writes": 0}
+    ):
+        probe_published_results(date(2026, 12, 12), ledger, empty)
+        retrieve.assert_called_once_with("old", older, ledger[0], empty[0])
+        assert days.call_args.kwargs["max_dates"] == 2
+    with patch("jra_result.iter_published_result_days", return_value=iter([{newest: "new"}, {older: "old"}])), patch(
+        "jra_result.candidate_from_url"
+    ) as retrieve:
+        probe_published_results(date(2026, 12, 12), ledger, [["レースID"], [older]])
+        retrieve.assert_not_called()
 
 
 def preview_save_readiness(day, races, runners, candidate):
@@ -459,31 +494,38 @@ def test_preview_save_readiness():
 
 def probe_published_results(day, races, runners):
     """Prove one unsaved result can be retrieved and checked against both ledgers."""
-    from jra_result import SourceRetrievalError, candidate_from_url, published_result_urls
+    from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
     print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
-    results = published_result_urls(day, check_previous_day=True, max_lookback_days=7)
-    result_day = next(iter(results))[:10] if results else None
-    print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
-                      "published_results": len(results)}), flush=True)
-    if not results:
-        print("No result meetings listed for the requested JST date or preceding 7 days; writes: 0")
-        return
-
     present = set()
     for table in (races, runners):
         key_column = table[0].index("レースID")
         present.update(str(row[key_column]).strip() for row in table[1:] if len(row) > key_column)
-    # Spread the bounded probe across venues and early, middle and late card slots.
+
     def probe_order(key):
         race = int(key[-2:])
         return (race - 1) % 4, race, key
 
-    pending = [key for key in sorted(results, key=probe_order) if key not in present]
-    print(json.dumps({"stage": "ledger_key_check", "existing_or_partial": len(results) - len(pending),
-                      "unregistered": len(pending)}), flush=True)
+    pending = []
+    results = {}
+    inspected = 0
+    # Read at most two explicitly indexed dates, stopping as soon as one has
+    # an unregistered key. Partial keys remain held, never overwritten.
+    for results in iter_published_result_days(day, check_previous_day=True,
+                                               max_lookback_days=7, max_dates=2):
+        inspected += 1
+        result_day = next(iter(results))[:10]
+        print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
+                          "published_results": len(results)}), flush=True)
+        pending = [key for key in sorted(results, key=probe_order) if key not in present]
+        print(json.dumps({"stage": "ledger_key_check", "date": result_day,
+                          "existing_or_partial": len(results) - len(pending),
+                          "unregistered": len(pending)}), flush=True)
+        if pending:
+            break
     if not pending:
-        print("No unregistered result key; existing and partial keys were skipped; writes: 0")
+        print(json.dumps({"status": "no_unregistered_key" if inspected else "no_indexed_date",
+                          "inspected_dates": inspected, "writes": 0}), flush=True)
         return
 
     for key in pending[:12]:
@@ -1571,6 +1613,7 @@ if __name__ == "__main__":
         self_test()
         test_result_listing()
         test_missing_result_probe()
+        test_probe_next_date()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
