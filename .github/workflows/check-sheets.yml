@@ -165,3 +165,5 @@ jobs:
           JRA_SAVE_RESULT: ${{ inputs.save_result }}
 
 # Existing one-race intake requested for 2026-12-05 Nakayama 6R.
+
+    # GAS migration replay: existing read-only verification on trusted main push.
