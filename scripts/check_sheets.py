@@ -370,7 +370,9 @@ def test_missing_result_probe():
         error = SourceRetrievalError(f"JRA {host} {stage} HTTP {status}; retrieval stopped")
         with patch("jra_result.published_result_urls", return_value=urls), patch(
             "jra_result.candidate_from_url", side_effect=[error, {"race": [], "runners": []}]
-        ) as retrieve, patch(__name__ + ".plan_intake", return_value={}):
+        ) as retrieve, patch(__name__ + ".plan_intake", return_value={}), patch(
+            __name__ + ".preview_save_readiness", return_value={"writes": 0}
+        ):
             try:
                 probe_published_results(date(2026, 11, 28), ledger, ledger)
             except SourceRetrievalError:
@@ -378,6 +380,59 @@ def test_missing_result_probe():
             else:
                 assert should_continue
             assert retrieve.call_count == (2 if should_continue else 1)
+
+
+def preview_save_readiness(day, races, runners, candidate):
+    """Exercise the real save preflight with a deliberately non-writing sink."""
+    from jra_result import validate_past_result_write
+    from save_result import RACE_TAB, RUNNERS_TAB, save_result
+
+    class PreviewWriteBoundary(Exception):
+        pass
+
+    key = str(candidate["race"][races[0].index("レースID")]).strip()
+    try:
+        validate_past_result_write(key, today=day)
+    except ValueError as exc:
+        return {"save_readiness": "held_date", "save_reason": str(exc),
+                "writes": 0}
+
+    def stop_before_write(_requests):
+        raise PreviewWriteBoundary()
+
+    try:
+        receipt = save_result(candidate, lambda: (races, runners),
+                              {RACE_TAB: 1, RUNNERS_TAB: 2}, stop_before_write)
+    except PreviewWriteBoundary:
+        return {"save_readiness": "preflight_pass", "writes": 0}
+    except ValueError as exc:
+        return {"save_readiness": "held_validation", "save_reason": str(exc),
+                "writes": 0}
+    if receipt.get("already_saved") and receipt.get("writes") == 0:
+        return {"save_readiness": "already_saved", "writes": 0}
+    raise AssertionError("Unexpected read-only preflight outcome")
+
+
+def test_preview_save_readiness():
+    from datetime import date
+
+    day = date(2026, 12, 12)
+    key = "2026-12-05-NAKAYAMA-06"
+    rh = ["レースID", "頭数", "取得日", "出典URL", "検証状態"]
+    hh = ["レースID", "馬ID", "馬番", "馬名", "着順", "取得日", "出典URL"]
+    url = "https://example.test/result"
+    race = [key, 2, "2026-12-12", url, "候補"]
+    horses = [[key, f"202410000{i}", i, f"馬{i}", i, race[2], url] for i in (1, 2)]
+    candidate = {"race": race, "runners": horses}
+    assert preview_save_readiness(day, [rh], [hh], candidate) == {
+        "save_readiness": "preflight_pass", "writes": 0}
+    assert preview_save_readiness(day, [rh, race], [hh, *horses], candidate)["save_readiness"] == "already_saved"
+    assert preview_save_readiness(day, [rh, race], [hh, horses[0]], candidate)["save_readiness"] == "held_validation"
+    duplicate = [horses[0], [horses[1][0], horses[0][1], *horses[1][2:]]]
+    assert preview_save_readiness(day, [rh], [hh], {"race": race, "runners": duplicate})["save_readiness"] == "held_validation"
+    assert preview_save_readiness(date(2026, 12, 5), [rh], [hh], candidate)["save_readiness"] == "held_date"
+    assert preview_save_readiness(date(2026, 12, 4), [rh], [hh], candidate)["save_readiness"] == "held_date"
+    return 6
 
 
 def probe_published_results(day, races, runners):
@@ -428,9 +483,10 @@ def probe_published_results(day, races, runners):
         except ValueError as exc:
             print(json.dumps({"status": "held", "race_id": key, "reason": str(exc)}), flush=True)
             continue
+        readiness = preview_save_readiness(day, races, runners, candidate)
         print(json.dumps({"status": "candidate_verified", "race_id": key, "source_url": url,
                           "checked_at": datetime.now(ZoneInfo("Asia/Tokyo")).isoformat(),
-                          **plan}), flush=True)
+                          **plan, **readiness}), flush=True)
         return
     raise SystemExit("No complete candidate in the attempted JRA results; writes: 0")
 
@@ -1493,6 +1549,7 @@ if __name__ == "__main__":
         self_test()
         test_result_listing()
         test_missing_result_probe()
+        print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
         print("prediction result cases:", test_audit_prediction_result())
