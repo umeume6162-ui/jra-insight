@@ -70,11 +70,14 @@ jobs:
       - name: Reject mixed read-only migration probe and other intake modes
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          contains(github.event.head_commit.message, '[probe-jra-readonly]') &&
+          (contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+           contains(github.event.head_commit.message, '[probe-jra-past-readonly]')) &&
           (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
            contains(github.event.head_commit.message, '[verify-jra-writer]') ||
            contains(github.event.head_commit.message, '[verify-jra-source]') ||
-           contains(github.event.head_commit.message, '[verify-jra-replay]'))
+           contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           (contains(github.event.head_commit.message, '[probe-jra-readonly]') &&
+            contains(github.event.head_commit.message, '[probe-jra-past-readonly]')))
         run: |
           echo "::error::Read-only migration probe must run alone; no ledger writes"
           exit 1
@@ -91,6 +94,17 @@ jobs:
         run: |
           set -o pipefail
           python scripts/check_sheets.py --probe-published-results 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify past-only save candidate without writing
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.actor == 'umeume6162-ui' &&
+          contains(github.event.head_commit.message, '[probe-jra-past-readonly]')
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: |
+          set -o pipefail
+          python scripts/check_sheets.py --probe-past-save-ready 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Reconcile one saved result with JRA
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
