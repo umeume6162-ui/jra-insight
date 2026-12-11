@@ -439,6 +439,31 @@ def test_probe_next_date():
         retrieve.assert_not_called()
 
 
+def test_past_save_selection():
+    from datetime import date
+    from unittest.mock import patch
+    day = date(2026, 12, 12)
+    first, second = "2026-12-06-HANSHIN-01", "2026-12-06-HANSHIN-05"
+    ledger = [["レースID"]]
+    with patch("jra_result.iter_published_result_days", return_value=iter([{first:"first",second:"second"}])) as days, patch(
+        "jra_result.candidate_from_url", return_value={"race":[],"runners":[]}
+    ) as fetch, patch(__name__+".plan_intake", return_value={}), patch(
+        __name__+".preview_save_readiness", side_effect=[{"save_readiness":"held_validation","writes":0},{"save_readiness":"preflight_pass","writes":0}]
+    ):
+        assert probe_published_results(day, ledger, ledger, past_only=True) == (second, "second")
+        days.assert_called_once_with(date(2026,12,11),check_previous_day=True,max_lookback_days=6,max_dates=2)
+        assert fetch.call_count == 2
+    with patch("jra_result.iter_published_result_days", return_value=iter([{"2026-12-12-HANSHIN-01":"today"}])), patch(
+        "jra_result.candidate_from_url"
+    ) as fetch:
+        try:
+            probe_published_results(day,ledger,ledger,past_only=True)
+        except ValueError:
+            fetch.assert_not_called()
+        else:
+            raise AssertionError("Same-day result accepted in past-only selection")
+
+
 def preview_save_readiness(day, races, runners, candidate):
     """Exercise the real save preflight with a deliberately non-writing sink."""
     from jra_result import validate_past_result_write
@@ -492,7 +517,7 @@ def test_preview_save_readiness():
     return 6
 
 
-def probe_published_results(day, races, runners):
+def probe_published_results(day, races, runners, *, past_only=False):
     """Prove one unsaved result can be retrieved and checked against both ledgers."""
     from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
@@ -511,8 +536,10 @@ def probe_published_results(day, races, runners):
     inspected = 0
     # Read at most two explicitly indexed dates, stopping as soon as one has
     # an unregistered key. Partial keys remain held, never overwritten.
-    for results in iter_published_result_days(day, check_previous_day=True,
-                                               max_lookback_days=7, max_dates=2):
+    from datetime import timedelta
+    index_day = day - timedelta(days=1) if past_only else day
+    for results in iter_published_result_days(index_day, check_previous_day=True,
+                                               max_lookback_days=6 if past_only else 7, max_dates=2):
         inspected += 1
         result_day = next(iter(results))[:10]
         print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
@@ -530,6 +557,9 @@ def probe_published_results(day, races, runners):
 
     for key in pending[:12]:
         url = results[key]
+        if past_only:
+            from jra_result import validate_past_result_write
+            validate_past_result_write(key, today=day)
         print(json.dumps({"stage": "official_result", "status": "started", "race_id": key,
                           "source_url": url}), flush=True)
         try:
@@ -551,11 +581,15 @@ def probe_published_results(day, races, runners):
         print(json.dumps({"status": "candidate_verified", "race_id": key, "source_url": url,
                           "checked_at": datetime.now(ZoneInfo("Asia/Tokyo")).isoformat(),
                           **plan, **readiness}), flush=True)
+        if past_only:
+            if readiness.get("save_readiness") == "preflight_pass" and readiness.get("writes") == 0:
+                return (key, url)
+            continue
         return
     raise SystemExit("No complete candidate in the attempted JRA results; writes: 0")
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False):
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False, past_probe=False):
     if write:
         from jra_result import validate_past_result_write
 
@@ -611,8 +645,10 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     races, runners = read_ledgers()
     report("ledgers", "verified")
 
-    if scheduled_probe:
-        probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners)
+    if scheduled_probe or past_probe:
+        selected = probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners, past_only=past_probe)
+        if past_probe and selected:
+            print(json.dumps({"status": "past_save_candidate", "race_id": selected[0], "source_url": selected[1], "writes": 0}), flush=True)
         return
 
     def read_official_candidate():
@@ -1614,6 +1650,7 @@ if __name__ == "__main__":
         test_result_listing()
         test_missing_result_probe()
         test_probe_next_date()
+        test_past_save_selection()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
@@ -1647,6 +1684,8 @@ if __name__ == "__main__":
         main(verify_saved=True)
     elif sys.argv[1:] == ["--probe-published-results"]:
         main(scheduled_probe=True)
+    elif sys.argv[1:] == ["--probe-past-save-ready"]:
+        main(past_probe=True)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
         main(verify_saved=True, verify_replay=True)
     elif sys.argv[1:] == ["--verify-sheets-writer"]:
@@ -1654,5 +1693,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --probe-past-save-ready | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
 
