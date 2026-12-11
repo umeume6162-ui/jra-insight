@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       probe_published_results:
-        description: 'Check current JST result listings and one complete candidate without saving'
+        description: 'Read at most two official result dates within seven JST days and check one unsaved candidate without saving'
         type: boolean
         default: false
       result_url:
