@@ -1,6 +1,6 @@
 """Retrieve and normalize one official JRA result for private intake."""
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unicodedata import normalize
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -122,8 +122,8 @@ def retrieve_document(url, *, result_list_code=None):
         return raw.decode("cp932")
 
 
-def published_result_urls(day):
-    """Follow JRA's public result-list forms and links for the requested JST date."""
+def published_result_urls(day, *, check_previous_day=False):
+    """Read the requested JST date, or the prior day when explicitly enabled and absent."""
     endpoint = f"https://{HOST}/JRADB/accessS.html"
     index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF"))
     meetings = {}
@@ -138,9 +138,13 @@ def published_result_urls(day):
     if not meetings:
         raise ValueError("JRA result index contains no recognized meeting links")
 
+    requested_day = day.strftime("%Y%m%d")
+    if check_previous_day and not any(race_day == requested_day for race_day, _ in meetings):
+        day -= timedelta(days=1)
+    selected_day = day.strftime("%Y%m%d")
     results = {}
     for (race_day, meeting), code in meetings.items():
-        if race_day != day.strftime("%Y%m%d"):
+        if race_day != selected_day:
             continue
         page = html.fromstring(retrieve_document(endpoint, result_list_code=code))
         meeting_results = {}
