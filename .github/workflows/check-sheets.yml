@@ -67,6 +67,19 @@ jobs:
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
           PY
+      - name: Reject mixed connected intake and other modes
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') &&
+          (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+           contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+           contains(github.event.head_commit.message, '[probe-jra-past-readonly]') ||
+           contains(github.event.head_commit.message, '[verify-jra-source]') ||
+           contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           contains(github.event.head_commit.message, '[verify-jra-writer]'))
+        run: |
+          echo 'Connected intake must run alone; no ledger writes'
+          exit 1
       - name: Reject mixed read-only migration probe and other intake modes
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -128,6 +141,30 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+      - name: Accept one explicitly authorized auto-selected past result
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.actor == 'umeume6162-ui' &&
+          contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:')
+        env:
+          JRA_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: |
+          PYTHONPATH=scripts python - <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+          from jra_result import validate_past_result_write
+          prefix = "JRA-Accept-Past-Save:"
+          lines = [line[len(prefix):].split() for line in os.environ["JRA_COMMIT_MESSAGE"].splitlines()
+                   if line.startswith(prefix)]
+          if len(lines) != 1 or len(lines[0]) != 1:
+              raise SystemExit("Exactly one explicitly authorized past race key required")
+          key = lines[0][0]
+          validate_past_result_write(key)
+          subprocess.run([sys.executable, "scripts/check_sheets.py", "--accept-past-save", key], check=True)
+          PYTHON
       # Main commits can opt in to one past race when workflow dispatch is unavailable.
       # A replay re-reads both ledgers and verifies the original rows without appending duplicates.
       - name: Save one explicitly selected past JRA result
