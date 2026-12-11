@@ -649,7 +649,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         selected = probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners, past_only=past_probe)
         if past_probe and selected:
             print(json.dumps({"status": "past_save_candidate", "race_id": selected[0], "source_url": selected[1], "writes": 0}), flush=True)
-        return
+        return selected
 
     def read_official_candidate():
         from jra_result import candidate_from_url
@@ -713,6 +713,45 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     if any(v for k,v in report.items() if k not in ("races", "runner_rows")):
         raise SystemExit("Ledger quality anomalies detected; no writes performed")
     print("Specification and ledger structural checks: OK; no writes performed")
+
+
+def accept_past_save(expected_key, select, persist, *, today=None):
+    """One explicitly authorized race only, with a fresh read-only selection."""
+    from jra_result import validate_past_result_write, validate_result_pair
+    validate_past_result_write(expected_key, today=today)
+    selected = select()
+    if selected is None or selected[0] != expected_key:
+        raise ValueError("Fresh selection did not match the explicitly authorized race; no writes")
+    key, url = selected
+    validate_result_pair(url)
+    return persist(source_url=url, expected_key=key, write=True)
+
+
+def test_connected_past_save():
+    from datetime import date
+    from unittest.mock import Mock
+    day = date(2026, 12, 12)
+    key = "2026-12-05-CHUKYO-09"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
+    select = Mock(return_value=(key, url))
+    persist = Mock()
+    accept_past_save(key, select, persist, today=day)
+    select.assert_called_once_with()
+    persist.assert_called_once_with(source_url=url, expected_key=key, write=True)
+    for expected, candidate in [
+        ("2026-12-12-CHUKYO-09", (key,url)),
+        ("2026-12-13-CHUKYO-09", (key,url)),
+        (key, None), (key, ("2026-12-05-CHUKYO-10",url)),
+        (key, (key,"https://example.test/result")),
+    ]:
+        select = Mock(return_value=candidate)
+        persist = Mock()
+        try:
+            accept_past_save(expected, select, persist, today=day)
+        except ValueError:
+            persist.assert_not_called()
+        else:
+            raise AssertionError("Unsafe connected intake was not rejected")
 
 
 def prediction_time_check(observed_at, predicted_at, start_at):
@@ -1651,6 +1690,7 @@ if __name__ == "__main__":
         test_missing_result_probe()
         test_probe_next_date()
         test_past_save_selection()
+        test_connected_past_save()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
@@ -1686,6 +1726,8 @@ if __name__ == "__main__":
         main(scheduled_probe=True)
     elif sys.argv[1:] == ["--probe-past-save-ready"]:
         main(past_probe=True)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--accept-past-save":
+        accept_past_save(sys.argv[2], lambda: main(past_probe=True), main)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
         main(verify_saved=True, verify_replay=True)
     elif sys.argv[1:] == ["--verify-sheets-writer"]:
@@ -1693,5 +1735,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --probe-past-save-ready | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
 
