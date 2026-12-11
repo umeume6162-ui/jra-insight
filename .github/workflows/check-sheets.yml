@@ -164,4 +164,4 @@ jobs:
           JRA_EXPECTED_RACE: ${{ inputs.race_id }}
           JRA_SAVE_RESULT: ${{ inputs.save_result }}
 
-# Existing one-race intake requested for 2026-12-05 Hanshin 10R.
+# Existing one-race intake requested for 2026-12-05 Hanshin 12R.
