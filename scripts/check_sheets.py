@@ -589,7 +589,63 @@ def probe_published_results(day, races, runners, *, past_only=False):
     raise SystemExit("No complete candidate in the attempted JRA results; writes: 0")
 
 
-def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False, past_probe=False):
+SCHEDULED_WRITE_MARKER = "【定時過去1R書込許可】有効"
+
+def scheduled_write_allowed(spec, now):
+    """Fail closed without an exact live specification flag and time window."""
+    validate_spec(spec)
+    local = now.astimezone(ZoneInfo("Asia/Tokyo"))
+    operation = [str(row[1]) for row in spec[1:] if len(row) >= 2 and row[0] == "自動運用"]
+    return (len(operation) == 1 and operation[0].splitlines().count(SCHEDULED_WRITE_MARKER) == 1
+            and local.hour == 19 and 17 <= local.minute < 30)
+
+
+def run_scheduled_past_intake(spec, now, select, persist, readonly):
+    """One past result at most; never switch to a write after a held candidate."""
+    from jra_result import validate_past_result_write, validate_result_pair
+    if not scheduled_write_allowed(spec, now):
+        print(json.dumps({"status": "scheduled_write_disabled_or_outside_window", "writes": 0}), flush=True)
+        return readonly()
+    selected = select()
+    if selected is None:
+        print(json.dumps({"status": "scheduled_no_eligible_candidate", "writes": 0}), flush=True)
+        return
+    key, url = selected
+    validate_past_result_write(key, today=now.astimezone(ZoneInfo("Asia/Tokyo")).date())
+    validate_result_pair(url)
+    return persist(source_url=url, expected_key=key, write=True, scheduled_write=True)
+
+
+def test_scheduled_past_guard():
+    from unittest.mock import Mock
+    day = datetime(2026, 12, 12, 19, 17, tzinfo=ZoneInfo("Asia/Tokyo"))
+    spec = [["項目", "現行仕様 V1.8"]] + [[item, "test"] for item in SPEC_ITEMS]
+    op = next(row for row in spec if row[0] == "自動運用")
+    key = "2026-12-05-CHUKYO-09"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
+    select, persist, readonly = Mock(return_value=(key,url)), Mock(), Mock()
+    run_scheduled_past_intake(spec, day, select, persist, readonly)
+    readonly.assert_called_once_with()
+    select.assert_not_called()
+    persist.assert_not_called()
+    op[1] = SCHEDULED_WRITE_MARKER
+    for invalid in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
+        assert not scheduled_write_allowed(spec, invalid)
+    assert scheduled_write_allowed(spec, day)
+    run_scheduled_past_intake(spec, day, select, persist, readonly)
+    persist.assert_called_once_with(source_url=url, expected_key=key, write=True, scheduled_write=True)
+    persist.reset_mock()
+    for candidate in (None, ("2026-12-12-CHUKYO-09",url), ("2026-12-13-CHUKYO-09",url), (key,"https://example.test/result")):
+        try:
+            run_scheduled_past_intake(spec, day, Mock(return_value=candidate), persist, readonly)
+        except ValueError:
+            pass
+        persist.assert_not_called()
+    op[1] = SCHEDULED_WRITE_MARKER + "\n" + SCHEDULED_WRITE_MARKER
+    assert not scheduled_write_allowed(spec, day)
+
+
+def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False, past_probe=False, scheduled_intake=False, scheduled_write=False):
     if write:
         from jra_result import validate_past_result_write
 
@@ -604,7 +660,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         raise SystemExit("Required repository secrets missing")
 
     def report(stage, status, **details):
-        if source_url or scheduled_probe:
+        if source_url or scheduled_probe or past_probe or scheduled_intake:
             print(json.dumps({"stage": stage, "status": status,
                               "race_id": expected_key, **details}, ensure_ascii=False),
                   file=sys.stderr, flush=True)
@@ -625,8 +681,11 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
             raise SystemExit(f"Sheets read failed: HTTP {response.status_code}")
         return response.json().get("values", [])
     report("specification", "started")
-    validate_spec(read("'現行仕様'!A1:B13"))
+    specification = read("'現行仕様'!A1:B13")
+    validate_spec(specification)
     report("specification", "verified")
+    if scheduled_write and (not write or not scheduled_write_allowed(specification, datetime.now(ZoneInfo("Asia/Tokyo")))):
+        raise ValueError("Scheduled write authorization absent or outside window")
     if verify_writer:
         # Fingerprint only the principal, never the credential JSON or token.
         # The owner can compare against a locally hashed sharing-list address.
@@ -644,6 +703,12 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
     races, runners = read_ledgers()
     report("ledgers", "verified")
+
+    if scheduled_intake:
+        now = datetime.now(ZoneInfo("Asia/Tokyo"))
+        return run_scheduled_past_intake(specification, now,
+            lambda: probe_published_results(now.date(), races, runners, past_only=True),
+            main, lambda: probe_published_results(now.date(), races, runners))
 
     if scheduled_probe or past_probe:
         selected = probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners, past_only=past_probe)
@@ -679,6 +744,8 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
                      if (p := item["properties"])["title"] in {RACE_TAB, RUNNERS_TAB}}
 
         def append(requests):
+            if scheduled_write and not scheduled_write_allowed(read("'現行仕様'!A1:B13"), datetime.now(ZoneInfo("Asia/Tokyo"))):
+                raise ValueError("Scheduled write authorization revoked or window closed; no append")
             try:
                 response = session.post(base + ":batchUpdate", json={"requests": requests}, timeout=30)
             except RequestException:
@@ -1691,6 +1758,7 @@ if __name__ == "__main__":
         test_probe_next_date()
         test_past_save_selection()
         test_connected_past_save()
+        test_scheduled_past_guard()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
@@ -1724,6 +1792,8 @@ if __name__ == "__main__":
         main(verify_saved=True)
     elif sys.argv[1:] == ["--probe-published-results"]:
         main(scheduled_probe=True)
+    elif sys.argv[1:] == ["--scheduled-past-intake"]:
+        main(scheduled_intake=True)
     elif sys.argv[1:] == ["--probe-past-save-ready"]:
         main(past_probe=True)
     elif len(sys.argv) == 3 and sys.argv[1] == "--accept-past-save":
@@ -1735,5 +1805,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --scheduled-past-intake | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
 
