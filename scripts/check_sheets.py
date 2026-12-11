@@ -233,6 +233,28 @@ def test_result_listing():
     with patch("jra_result.retrieve_document", return_value=index) as retrieve:
         assert published_result_urls(date(2026, 12, 8), check_previous_day=True) == {}
         retrieve.assert_called_once()
+    # Only dates explicitly present in the official index may be selected.
+    future_meeting = index.replace("20261206", "20261213")
+    with patch("jra_result.retrieve_document", side_effect=[previous_meeting + future_meeting + index, listing]) as retrieve:
+        assert published_result_urls(date(2026, 12, 12), check_previous_day=True, max_lookback_days=7) == expected
+        assert retrieve.call_count == 2
+        assert retrieve.call_args.kwargs["result_list_code"] == "pw01srl00092026050220261206/57"
+    with patch("jra_result.retrieve_document", return_value=index) as retrieve:
+        assert published_result_urls(date(2026, 12, 14), check_previous_day=True, max_lookback_days=7) == {}
+        retrieve.assert_called_once()
+    with patch("jra_result.retrieve_document", return_value=future_meeting) as retrieve:
+        assert published_result_urls(date(2026, 12, 12), check_previous_day=True, max_lookback_days=7) == {}
+        retrieve.assert_called_once()
+    with patch("jra_result.retrieve_document", side_effect=[index + previous_meeting, listing]):
+        assert published_result_urls(date(2026, 12, 6), check_previous_day=True, max_lookback_days=7) == expected
+    for invalid in (0, 8, True):
+        with patch("jra_result.retrieve_document") as retrieve:
+            try:
+                published_result_urls(date(2026, 12, 12), check_previous_day=True, max_lookback_days=invalid)
+            except ValueError:
+                retrieve.assert_not_called()
+            else:
+                raise AssertionError("Invalid lookback accepted")
     with patch("jra_result.retrieve_document", side_effect=[index, "<p>Unexpected page</p>"]):
         try:
             published_result_urls(date(2026, 12, 6))
@@ -440,12 +462,12 @@ def probe_published_results(day, races, runners):
     from jra_result import SourceRetrievalError, candidate_from_url, published_result_urls
 
     print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
-    results = published_result_urls(day, check_previous_day=True)
+    results = published_result_urls(day, check_previous_day=True, max_lookback_days=7)
     result_day = next(iter(results))[:10] if results else None
     print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
                       "published_results": len(results)}), flush=True)
     if not results:
-        print("No result meetings listed for the requested JST date or the day before; writes: 0")
+        print("No result meetings listed for the requested JST date or preceding 7 days; writes: 0")
         return
 
     present = set()

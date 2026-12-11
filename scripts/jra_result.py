@@ -122,8 +122,10 @@ def retrieve_document(url, *, result_list_code=None):
         return raw.decode("cp932")
 
 
-def published_result_urls(day, *, check_previous_day=False):
-    """Read the requested JST date, or the prior day when explicitly enabled and absent."""
+def published_result_urls(day, *, check_previous_day=False, max_lookback_days=1):
+    """Read the requested date or latest explicitly bounded date in the official index."""
+    if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
+        raise ValueError("JRA result lookback must be between 1 and 7 days")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
     index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF"))
     meetings = {}
@@ -140,7 +142,11 @@ def published_result_urls(day, *, check_previous_day=False):
 
     requested_day = day.strftime("%Y%m%d")
     if check_previous_day and not any(race_day == requested_day for race_day, _ in meetings):
-        day -= timedelta(days=1)
+        earliest = (day - timedelta(days=max_lookback_days)).strftime("%Y%m%d")
+        eligible = [race_day for race_day, _ in meetings if earliest <= race_day < requested_day]
+        if not eligible:
+            return {}
+        day = datetime.strptime(max(eligible), "%Y%m%d").date()
     selected_day = day.strftime("%Y%m%d")
     results = {}
     for (race_day, meeting), code in meetings.items():
