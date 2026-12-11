@@ -167,3 +167,5 @@ jobs:
 # Existing one-race intake requested for 2026-12-05 Nakayama 6R.
 
     # GAS migration replay: existing read-only verification on trusted main push.
+
+# Independent one-past-race acceptance: 2026-12-05 Nakayama 7R.
