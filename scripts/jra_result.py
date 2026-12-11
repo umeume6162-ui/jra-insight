@@ -122,8 +122,10 @@ def retrieve_document(url, *, result_list_code=None):
         return raw.decode("cp932")
 
 
-def published_result_urls(day, *, check_previous_day=False, max_lookback_days=1):
-    """Read the requested date or latest explicitly bounded date in the official index."""
+def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1):
+    """Yield official-index dates newest first, with a single index read and bounded meetings."""
+    if type(max_dates) is not int or not 1 <= max_dates <= 2:
+        raise ValueError("JRA result date limit must be 1 or 2")
     if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
         raise ValueError("JRA result lookback must be between 1 and 7 days")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
@@ -141,34 +143,38 @@ def published_result_urls(day, *, check_previous_day=False, max_lookback_days=1)
         raise ValueError("JRA result index contains no recognized meeting links")
 
     requested_day = day.strftime("%Y%m%d")
-    if check_previous_day and not any(race_day == requested_day for race_day, _ in meetings):
-        earliest = (day - timedelta(days=max_lookback_days)).strftime("%Y%m%d")
-        eligible = [race_day for race_day, _ in meetings if earliest <= race_day < requested_day]
-        if not eligible:
-            return {}
-        day = datetime.strptime(max(eligible), "%Y%m%d").date()
-    selected_day = day.strftime("%Y%m%d")
-    results = {}
-    for (race_day, meeting), code in meetings.items():
-        if race_day != selected_day:
-            continue
-        page = html.fromstring(retrieve_document(endpoint, result_list_code=code))
-        meeting_results = {}
-        for link in page.xpath("//a[starts-with(@href, '/JRADB/accessS.html?CNAME=pw01sde')]/@href"):
-            url = urljoin(endpoint, link)
-            token = result_race_token(url)
-            if token[:10] != meeting or token[-8:] != race_day:
+    earliest = (day - timedelta(days=max_lookback_days if check_previous_day else 0)).strftime("%Y%m%d")
+    selected_dates = sorted({race_day for race_day, _ in meetings
+                             if earliest <= race_day <= requested_day}, reverse=True)
+    for selected_day in selected_dates[:max_dates]:
+        day = datetime.strptime(selected_day, "%Y%m%d").date()
+        results = {}
+        for (race_day, meeting), code in meetings.items():
+            if race_day != selected_day:
                 continue
-            track = int(token[:2])
-            race = token[10:12]
-            if not 1 <= track <= len(TRACKS) or not 1 <= int(race) <= 12:
-                raise ValueError("JRA result link has an invalid track code or race number")
-            key = f"{day.isoformat()}-{tuple(TRACKS.values())[track - 1]}-{race}"
-            meeting_results.setdefault(key, url)
-        if not meeting_results:
-            raise ValueError(f"JRA meeting {meeting} has no published result links for {day}")
-        results.update(meeting_results)
-    return results
+            page = html.fromstring(retrieve_document(endpoint, result_list_code=code))
+            meeting_results = {}
+            for link in page.xpath("//a[starts-with(@href, '/JRADB/accessS.html?CNAME=pw01sde')]/@href"):
+                url = urljoin(endpoint, link)
+                token = result_race_token(url)
+                if token[:10] != meeting or token[-8:] != race_day:
+                    continue
+                track = int(token[:2])
+                race = token[10:12]
+                if not 1 <= track <= len(TRACKS) or not 1 <= int(race) <= 12:
+                    raise ValueError("JRA result link has an invalid track code or race number")
+                key = f"{day.isoformat()}-{tuple(TRACKS.values())[track - 1]}-{race}"
+                meeting_results.setdefault(key, url)
+            if not meeting_results:
+                raise ValueError(f"JRA meeting {meeting} has no published result links for {day}")
+            results.update(meeting_results)
+        yield results
+
+
+def published_result_urls(day, *, check_previous_day=False, max_lookback_days=1):
+    """Compatibility: return only the latest explicitly bounded date."""
+    return next(iter_published_result_days(day, check_previous_day=check_previous_day,
+                                          max_lookback_days=max_lookback_days), {})
 
 
 def nodes(element, tag, cls):
