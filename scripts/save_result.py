@@ -112,6 +112,15 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
             raise ValueError("Post-write race verification failed")
         if not matches(runners[0], records_for(saved_runners, key), horses):
             raise ValueError("Post-write runner verification failed")
+        # Append-only acceptance: exact old prefixes and the expected whole-ledger
+        # delta must survive the write. Never retry an append on a failed audit.
+        if saved_races[:len(races)] != races or saved_runners[:len(runners)] != runners:
+            raise ValueError("Existing ledger rows changed during post-write verification")
+        after = audit_ledgers(saved_races, saved_runners)
+        if (after["races"] != before["races"] + 1
+                or after["runner_rows"] != before["runner_rows"] + len(horses)
+                or any(value for name, value in after.items() if name not in {"races", "runner_rows"})):
+            raise ValueError("Post-write whole-ledger delta or quality check failed")
     except (ValueError, SystemExit):
         if unknown:
             raise SystemExit("Sheets write outcome remains unknown after re-reading both ledgers. "
