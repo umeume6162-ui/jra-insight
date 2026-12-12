@@ -65,7 +65,7 @@ def retrieve_result(url, *, mobile=False):
     return retrieve_document(url)
 
 
-def retrieve_document(url, *, result_list_code=None):
+def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
     import requests
 
     host = urlsplit(url).netloc
@@ -108,14 +108,32 @@ def retrieve_document(url, *, result_list_code=None):
 
     with requests.Session() as session:
         session.headers["User-Agent"] = AGENT
-        robots = RobotFileParser()
-        policy = read(session, f"https://{host}/robots.txt", 128_000).decode("utf-8-sig")
-        if not re.search(r"(?im)^user-agent\s*:", policy):
-            raise SourceRetrievalError("JRA robots rules could not be verified")
-        robots.parse(policy.splitlines())
+        from time import monotonic
+        # Cache only a successfully verified policy for this exact host and
+        # this bounded listing traversal; never persist across runs or writes.
+        cached = _robots_cache.get(host) if _robots_cache is not None else None
+        if cached is not None and 0 <= monotonic() - cached[0] < 60:
+            robots = cached[1]
+        else:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            robots = RobotFileParser()
+            policy = read(session, f"https://{host}/robots.txt", 128_000).decode("utf-8-sig")
+            if not re.search(r"(?im)^user-agent\s*:", policy):
+                raise SourceRetrievalError("JRA robots rules could not be verified")
+            robots.parse(policy.splitlines())
+            if _robots_cache is not None:
+                _robots_cache[host] = (monotonic(), robots)
         if not robots.can_fetch(AGENT, url):
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
             raise SourceRetrievalError("JRA robots rules disallow result retrieval")
-        raw = read(session, url, 2_000_000)
+        try:
+            raw = read(session, url, 2_000_000)
+        except Exception:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            raise
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -129,7 +147,9 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
     if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
         raise ValueError("JRA result lookback must be between 1 and 7 days")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
-    index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF"))
+    robots_cache = {}
+    index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF",
+                                            _robots_cache=robots_cache))
     meetings = {}
     for action in index.xpath("//a[contains(@onclick, 'pw01srl')]/@onclick"):
         match = re.fullmatch(
@@ -152,7 +172,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
         for (race_day, meeting), code in meetings.items():
             if race_day != selected_day:
                 continue
-            page = html.fromstring(retrieve_document(endpoint, result_list_code=code))
+            page = html.fromstring(retrieve_document(endpoint, result_list_code=code,
+                                                    _robots_cache=robots_cache))
             meeting_results = {}
             for link in page.xpath("//a[starts-with(@href, '/JRADB/accessS.html?CNAME=pw01sde')]/@href"):
                 url = urljoin(endpoint, link)
