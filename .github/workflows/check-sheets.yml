@@ -125,6 +125,20 @@ jobs:
         run: |
           set -o pipefail
           python scripts/check_sheets.py --probe-past-save-ready 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Reject replay combined with write or other verification
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           contains(github.event.head_commit.message, 'JRA-Replay-Race:')) &&
+          (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+           contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') ||
+           contains(github.event.head_commit.message, '[verify-jra-writer]') ||
+           contains(github.event.head_commit.message, '[verify-jra-source]') ||
+           contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+           contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))
+        run: |
+          echo 'Replay must run alone; no ledger writes'
+          exit 1
       - name: Reconcile one saved result with JRA
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -132,12 +146,27 @@ jobs:
           contains(github.event.head_commit.message, '[verify-jra-replay]'))
         run: |
           if [ "$JRA_VERIFY_REPLAY" = true ]; then
-            python scripts/check_sheets.py --verify-intake-replay
+            PYTHONPATH=scripts python - <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+          from jra_result import validate_past_result_write
+          prefix = "JRA-Replay-Race:"
+          lines = [line[len(prefix):].split() for line in os.environ["JRA_COMMIT_MESSAGE"].splitlines() if line.startswith(prefix)]
+          if len(lines) > 1 or (lines and len(lines[0]) != 1):
+              raise SystemExit("Replay requires at most one explicit race ID")
+          args = []
+          if lines:
+              validate_past_result_write(lines[0][0])
+              args = lines[0]
+          subprocess.run([sys.executable, "scripts/check_sheets.py", "--verify-intake-replay", *args], check=True)
+          PYTHON
           else
             python scripts/check_sheets.py --verify-saved-result
           fi
         env:
           JRA_VERIFY_REPLAY: ${{ contains(github.event.head_commit.message, '[verify-jra-replay]') }}
+          JRA_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
       - name: Verify Sheets writer authorization without changing ledger values
