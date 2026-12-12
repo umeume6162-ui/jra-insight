@@ -48,7 +48,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: jra-sheets-intake
+  # PR checks and non-main pushes cannot enter any live Sheets step.
+  # Keep them out of the production intake queue; all main pushes,
+  # schedules and manual dispatches retain the same production lock.
+  group: ${{ github.event_name == 'pull_request' && format('jra-sheets-ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref != 'refs/heads/main' && format('jra-sheets-ci-branch-{0}', github.ref) || 'jra-sheets-intake') }}
   cancel-in-progress: false
   # Keep pending intake runs instead of replacing them with newer runs.
   queue: max
