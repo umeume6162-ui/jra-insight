@@ -20,7 +20,8 @@ class Decision(str, Enum):
 
 @dataclass(frozen=True)
 class Row:
-    # Adapter-defined canonical key; include race ID and participant number.
+    # The first key component is the full canonical race ID; subsequent
+    # components distinguish participant rows within that race.
     key: tuple[str, ...]
     values: tuple[str, ...]
 
@@ -30,12 +31,12 @@ Snapshot = tuple[tuple[str, tuple[Row, ...]], ...]
 
 
 def snapshot(ledgers: Mapping[str, tuple[Row, ...]]) -> Snapshot:
-    if not ledgers:
-        raise ValueError("missing ledgers")
+    if not isinstance(ledgers, Mapping) or not ledgers:
+        raise ValueError("missing or invalid ledgers")
+    if any(not isinstance(name, str) or not name.strip() for name in ledgers):
+        raise ValueError("invalid ledger name")
     out = []
     for name, rows in sorted(ledgers.items()):
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("invalid ledger name")
         keys = set()
         stable = tuple(rows)
         for row in stable:
@@ -70,21 +71,27 @@ def plan_unit(before: Mapping[str, tuple[Row, ...]],
         return Plan(Decision.PREWRITE_REJECTED, (), (), 0, "invalid_snapshot")
     if tuple(n for n, _ in old) != tuple(n for n, _ in new) or any(not r for _, r in new):
         return Plan(Decision.PREWRITE_REJECTED, old, old, 0, "ledger_scope_or_empty_unit")
-    existing = {name: {row.key: row for row in rows} for name, rows in old}
-    seen = 0
+    race_keys = {row.key[0] for _, rows in new for row in rows}
     total = sum(len(rows) for _, rows in new)
-    for name, rows in new:
-        for row in rows:
-            prior = existing[name].get(row.key)
-            if prior is not None:
-                if prior != row:
-                    return Plan(Decision.PREWRITE_REJECTED, old, old, total, "conflicting_key")
-                seen += 1
+    if len(race_keys) != 1:
+        return Plan(Decision.PREWRITE_REJECTED, old, old, total, "mixed_race_unit")
+    race_key = next(iter(race_keys))
+    additions = dict(new)
+    seen = 0
+    # Only index rows belonging to the target race. An unexpected existing
+    # key in that race must never be mistaken for an unrelated row.
+    for name, rows in old:
+        prior = {row.key: row for row in rows if row.key[0] == race_key}
+        wanted = {row.key: row for row in additions[name]}
+        if prior.keys() - wanted.keys():
+            return Plan(Decision.PREWRITE_REJECTED, old, old, total, "unexpected_existing_key")
+        if any(wanted[key] != row for key, row in prior.items()):
+            return Plan(Decision.PREWRITE_REJECTED, old, old, total, "conflicting_key")
+        seen += len(prior)
     if seen == total:
         return Plan(Decision.VERIFIED_NO_CHANGE, old, old, total, "identical_unit")
     if seen:
         return Plan(Decision.PREWRITE_REJECTED, old, old, total, "partial_unit")
-    additions = dict(new)
     expected = tuple((name, rows + additions[name]) for name, rows in old)
     return Plan(Decision.APPEND_CANDIDATE, old, expected, total, "offline_plan_only")
 
@@ -143,6 +150,19 @@ def self_test():
                     conflict[participant_ledger] = prior[participant_ledger] + (
                         Row(candidate[participant_ledger][0].key, ("different",)),)
                     self.assertEqual(plan_unit(conflict, candidate).reason, "conflicting_key")
+                    extra = Row((race, str(count + 1)), ("unexpected",))
+                    for existing in (prior, partial, complete):
+                        wrong = dict(existing)
+                        wrong[participant_ledger] += (extra,)
+                        self.assertEqual(plan_unit(wrong, candidate).reason,
+                                         "unexpected_existing_key")
+                    mixed = dict(candidate)
+                    mixed[participant_ledger] += (Row(("another-race", "1"), ("mixed",)),)
+                    self.assertEqual(plan_unit(prior, mixed).reason, "mixed_race_unit")
+                    self.assertEqual(plan_unit(prior, [("invalid", ())]).decision,
+                                     Decision.PREWRITE_REJECTED)
+                    self.assertEqual(plan_unit({"valid": (), 1: ()}, candidate).decision,
+                                     Decision.PREWRITE_REJECTED)
                     duplicate = dict(complete)
                     duplicate[participant_ledger] += candidate[participant_ledger][:1]
                     self.assertEqual(plan_unit(duplicate, candidate).decision, Decision.PREWRITE_REJECTED)
