@@ -70,6 +70,11 @@ jobs:
       - run: python -m py_compile scripts/check_sheets.py scripts/jra_result.py scripts/save_result.py
       - name: Test V2 offline common contract (no connected access)
         run: python v2/intake_contract.py --self-test
+      - name: Test V2 sport adapter on supplied synthetic data
+        env:
+          PYTHONPATH: scripts
+        run: |
+          python v2/sport_adapter.py
       - run: python scripts/check_sheets.py --self-test
       - run: python scripts/audit_saved_predictions.py --self-test
       - name: Check prediction audit page JavaScript
