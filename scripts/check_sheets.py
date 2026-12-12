@@ -277,7 +277,7 @@ def test_result_listing():
             raise AssertionError("Meeting without result links was treated as no work")
 
 
-def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
+def verify_saved_result(races, runners, fetch_candidate, verify_replay=False, expected_key=None):
     """Compare an already saved result with a fresh read of its official source."""
     from jra_result import result_url
 
@@ -295,8 +295,16 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
         if cell(row, runner_key):
             saved_by_race.setdefault(cell(row, runner_key), []).append(row)
 
+    if expected_key is not None:
+        from jra_result import validate_past_result_write
+        validate_past_result_write(expected_key)
+        if sum(cell(row, race_key) == expected_key for row in races[1:]) != 1:
+            raise ValueError("Replay requires exactly one saved target race")
+
     for row in reversed(races[1:]):
         key = cell(row, race_key)
+        if expected_key is not None and key != expected_key:
+            continue
         url = cell(row, race_url)
         saved = saved_by_race.get(key, [])
         if not saved or not all(cell(runner, horse_id) for runner in saved):
@@ -335,8 +343,35 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False):
                              {RACE_TAB: 1, RUNNERS_TAB: 2}, reject_write)
         if not replay["already_saved"] or replay["writes"]:
             raise ValueError("Replay did not recognize the complete stored race")
-        return {"verified_saved_races": 1, **replay}
+        return {"verified_saved_races": 1, "race_id": key, **replay}
     return {"verified_saved_races": 1, "runner_rows": plan["runner_rows"], "writes": 0}
+
+
+def test_targeted_replay():
+    from unittest.mock import Mock, patch
+    key = "2026-12-05-CHUKYO-09"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
+    other = "2026-12-05-CHUKYO-10"
+    rh = ["レースID", "頭数", "取得日", "出典URL", "検証状態", "勝ち時計"]
+    hh = ["レースID", "馬ID", "馬番", "馬名", "着順", "取得日", "出典URL"]
+    race = [key, 2, "2026-12-12", url, "掲載全頭確認・公式馬ID", "1:00.0"]
+    horses = [[key, f"202410000{i}", i, f"馬{i}", i, race[2], url] for i in (1, 2)]
+    candidate = {"race": race, "runners": horses}
+    races = [rh, race, [other, *race[1:]]]
+    runners = [hh, *horses, *[[other, *h[1:]] for h in horses]]
+    fetch = Mock(return_value=candidate)
+    with patch("jra_result.validate_past_result_write"), patch(__name__ + ".plan_intake", return_value={"runner_rows": 2}):
+        result = verify_saved_result(races, runners, fetch, True, key)
+        assert result["race_id"] == key and result["already_saved"] and result["writes"] == 0
+        fetch.assert_called_once_with(url, key, rh, hh)
+        for ledger, expected in ((races, "2026-12-05-CHUKYO-08"), ([rh, race, race], key)):
+            fetch.reset_mock()
+            try:
+                verify_saved_result(ledger, runners, fetch, True, expected)
+            except ValueError:
+                fetch.assert_not_called()
+            else:
+                raise AssertionError("Missing or duplicated replay target accepted")
 
 
 def probe_writer(read, session, base):
@@ -762,7 +797,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return
     if verify_saved:
         from jra_result import candidate_from_url
-        print(json.dumps(verify_saved_result(races, runners, candidate_from_url, verify_replay), sort_keys=True))
+        print(json.dumps(verify_saved_result(races, runners, candidate_from_url, verify_replay, expected_key), sort_keys=True))
         return
     if source_url:
         candidate = read_official_candidate()
@@ -1759,6 +1794,7 @@ if __name__ == "__main__":
         test_past_save_selection()
         test_connected_past_save()
         test_scheduled_past_guard()
+        test_targeted_replay()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
         print("official mobile result fallback cases:", test_mobile_result_fallback())
@@ -1800,10 +1836,12 @@ if __name__ == "__main__":
         accept_past_save(sys.argv[2], lambda: main(past_probe=True), main)
     elif sys.argv[1:] == ["--verify-intake-replay"]:
         main(verify_saved=True, verify_replay=True)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--verify-intake-replay":
+        main(verify_saved=True, verify_replay=True, expected_key=sys.argv[2])
     elif sys.argv[1:] == ["--verify-sheets-writer"]:
         main(verify_writer=True)
     elif len(sys.argv) == 1:
         main()
     else:
-        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --scheduled-past-intake | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay | --verify-sheets-writer]")
+        raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --scheduled-past-intake | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay [RACE_ID] | --verify-sheets-writer]")
 
