@@ -1190,6 +1190,7 @@ def jra_past_form_audit(race_id, race_day, roster, expected_count, form_rows, pr
 
     observations = {}
     form_counts = {}
+    numeric_finish_counts = {}
     conflicting_days = {}
     form_evidence = {}
     for identity in roster:
@@ -1210,6 +1211,12 @@ def jra_past_form_audit(race_id, race_day, roster, expected_count, form_rows, pr
                                           if len(finishes) > 1)
         eligible_days = {day for day, finishes in finishes_by_day.items() if len(finishes) == 1}
         form_counts[number] = len(eligible_days)
+        # A numeric finish on a distinct eligible day is a conservative lower bound
+        # on completed starts; withdrawals and ambiguous outcomes do not fill five-run coverage.
+        numeric_finish_counts[number] = sum(
+            bool(re.fullmatch(r"[1-9][0-9]*", next(iter(finishes_by_day[day]))))
+            for day in eligible_days
+        )
         form_evidence[number] = {"ledgerRows": matched_rows[horse_id],
                                  "eligibleDays": len(eligible_days), "heldRows": dict(holds)}
         eligible = [(day, stamp) for day, stamp, _ in snapshots if day in eligible_days
@@ -1233,9 +1240,16 @@ def jra_past_form_audit(race_id, race_day, roster, expected_count, form_rows, pr
                                     if not evidence["ledgerRows"]),
         "reviewHeldForm": sorted(number for number, evidence in form_evidence.items()
                                  if evidence["ledgerRows"] and not evidence["eligibleDays"]),
+        "supplementFiveNumericFinishDays": sorted(number for number, count in numeric_finish_counts.items()
+                                                  if count < 5),
     }
+    # Diagnostic only: do not change the existing prediction state or public schema.
+    # Five distinct eligible numeric-finish days do not prove the latest five consecutive starts.
     return dict(report, rosterCount=expected_count, missingIds=unknown_ids,
-                formCounts=form_counts, conflictingFormDays=conflicting_days,
+                formCounts=form_counts, numericFinishDays=numeric_finish_counts,
+                fiveNumericFinishCoverage={"numerator": sum(count >= 5 for count in numeric_finish_counts.values()),
+                                           "denominator": expected_count},
+                conflictingFormDays=conflicting_days,
                 formEvidence=form_evidence, review=review)
 
 
@@ -1270,10 +1284,21 @@ def test_jra_past_form_audit():
     assert audit([])["review"]["missingLedgerRows"] == [1]
     assert audit([unknown_time])["review"]["reviewHeldForm"] == [1]
     assert partial["review"]["verifyHorseId"] == [2]
+    assert partial["fiveNumericFinishCoverage"] == {"numerator": 0, "denominator": 2}
+    assert audit([row, row])["numericFinishDays"] == {1: 1}
+    assert audit([row])["review"]["supplementFiveNumericFinishDays"] == [1]
+    five = [row[:2] + [f"2026-11-{day:02d}"] + row[3:] for day in range(1, 6)]
+    assert audit(five)["fiveNumericFinishCoverage"] == {"numerator": 1, "denominator": 1}
+    assert audit(five)["review"]["supplementFiveNumericFinishDays"] == []
+    withdrawn = five[-1][:3] + ["取消"] + five[-1][4:]
+    assert audit(five[:-1] + [withdrawn])["numericFinishDays"] == {1: 4}
+    late = five[-1][:5] + ["2026-11-29 15:01 JST"]
+    assert audit(five[:-1] + [late])["numericFinishDays"] == {1: 4}
+    assert audit(five + [conflict])["numericFinishDays"] == {1: 4}
     duplicate = [roster[0], dict(roster[0], entrant_id=None)]
     assert jra_past_form_audit(race_id, "2026-11-29", duplicate, 2, [headers, row],
                                "2026-11-29 15:00 JST", "2026-11-29 15:40 JST")["state"] == "HOLD_IDENTITY_MISMATCH"
-    return 16
+    return 24
 
 
 def jra_profile_id(profile_url, card_name, profile_name):
