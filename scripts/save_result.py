@@ -19,6 +19,16 @@ class WriteOutcomeUnknown(Exception):
     """The server may have applied the append despite the failed response."""
 
 
+class PostWriteVerificationUnconfirmed(SystemExit):
+    """Append was attempted, but the complete ledger acceptance is unconfirmed."""
+
+    def __init__(self, response_unknown, error_type):
+        self.response_unknown = response_unknown
+        self.error_type = error_type
+        super().__init__("Sheets write outcome remains unknown after re-reading both ledgers. "
+                         "Inspect both ledgers before retrying.")
+
+
 def cell(row, index):
     return str(row[index]).strip() if index < len(row) and row[index] is not None else ""
 
@@ -121,11 +131,10 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
                 or after["runner_rows"] != before["runner_rows"] + len(horses)
                 or any(value for name, value in after.items() if name not in {"races", "runner_rows"})):
             raise ValueError("Post-write whole-ledger delta or quality check failed")
-    except (ValueError, SystemExit):
-        if unknown:
-            raise SystemExit("Sheets write outcome remains unknown after re-reading both ledgers. "
-                             "Inspect both ledgers before retrying.") from None
-        raise
+    except (Exception, SystemExit) as exc:
+        # Even a successful HTTP response is not verified persistence.
+        # This scope starts only after the append attempt. Never retry here.
+        raise PostWriteVerificationUnconfirmed(unknown, type(exc).__name__) from None
     return {**plan, "writes": 1 + len(horses), "verified_race_rows": 1,
             "verified_runner_rows": len(horses), "already_saved": False,
             "confirmed_after_unknown_response": unknown}
