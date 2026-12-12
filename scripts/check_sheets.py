@@ -1810,12 +1810,35 @@ def test_save_result_recovery():
     read.assert_called_once()
     append.assert_called_once()
 
+    older_race = ["older", 1, race[2], source, race[4]]
+    older_horse = ["older", "2023100010", 1, "既存馬", 1, race[2], source]
+    existing = ([race_header, older_race], [runner_header, older_horse])
+    appended = ([race_header, older_race, race], [runner_header, older_horse, *horses])
+    read = Mock(side_effect=[existing, appended])
+    assert save_result(candidate, read, sheet_ids, Mock())["writes"] == 3
+    changed_horse = [*older_horse]
+    changed_horse[3] = "変更された馬"
+    for unsafe in (
+        ([race_header, older_race, race], [runner_header, changed_horse, *horses]),
+        ([race_header, older_race, race], [runner_header, older_horse, *horses, older_horse]),
+        ([race_header, older_race, race, ["other", 1, race[2], source, race[4]]],
+         [runner_header, older_horse, *horses, ["other", "2023100011", 1, "別馬", 1, race[2], source]]),
+    ):
+        read = Mock(side_effect=[existing, unsafe])
+        append = Mock()
+        try:
+            save_result(candidate, read, sheet_ids, append)
+        except ValueError:
+            append.assert_called_once()
+        else:
+            raise AssertionError("An unexpected whole-ledger change was accepted")
+
     read = Mock(return_value=saved)
     append = Mock()
     replay = save_result(candidate, read, sheet_ids, append)
     assert replay["already_saved"] and replay["writes"] == 0
     append.assert_not_called()
-    return 8
+    return 12
 
 
 if __name__ == "__main__":
