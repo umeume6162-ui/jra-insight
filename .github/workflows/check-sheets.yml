@@ -50,6 +50,8 @@ permissions:
 concurrency:
   group: jra-sheets-intake
   cancel-in-progress: false
+  # Keep pending intake runs instead of replacing them with newer runs.
+  queue: max
 jobs:
   check:
     runs-on: ubuntu-latest
