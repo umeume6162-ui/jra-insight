@@ -452,6 +452,41 @@ def test_missing_result_probe():
             assert retrieve.call_count == (2 if should_continue else 1)
 
 
+def test_index_source_block():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+    from jra_result import SourceRetrievalError
+    from datetime import date
+
+    ledger = [["レースID"]]
+    for stage, status, reason in (
+        ("robots policy", 403, "ROBOTS_POLICY_UNAVAILABLE"),
+        ("result page", 429, "RESULT_PAGE_UNAVAILABLE"),
+    ):
+        blocked = SourceRetrievalError(f"JRA www.jra.go.jp {stage} HTTP {status}; retrieval stopped")
+        for past_only in (False, True):
+            log = StringIO()
+            with patch("jra_result.iter_published_result_days", side_effect=blocked) as index, patch(
+                "jra_result.candidate_from_url"
+            ) as retrieve, redirect_stdout(log):
+                try:
+                    probe_published_results(date(2026, 12, 12), ledger, ledger, past_only=past_only)
+                except SourceRetrievalError:
+                    pass
+                else:
+                    raise AssertionError("Blocked index incorrectly treated as success")
+                index.assert_called_once()
+                retrieve.assert_not_called()
+            event = json.loads(log.getvalue().splitlines()[-1])
+            assert event["status"] == "source_blocked"
+            assert event["stage"] == "official_index"
+            assert event["reason_code"] == reason
+            assert event["http_status"] == status
+            assert event["writes"] == event["inspected_dates"] == 0
+    print("SELF_TEST_OK: blocked official index remains failed, with zero writes")
+
+
 def test_probe_next_date():
     from datetime import date
     from unittest.mock import patch
@@ -577,8 +612,29 @@ def probe_published_results(day, races, runners, *, past_only=False):
     # an unregistered key. Partial keys remain held, never overwritten.
     from datetime import timedelta
     index_day = day - timedelta(days=1) if past_only else day
-    for results in iter_published_result_days(index_day, check_previous_day=True,
-                                               max_lookback_days=6 if past_only else 7, max_dates=2):
+    def checked_index():
+        try:
+            yield from iter_published_result_days(index_day, check_previous_day=True,
+                                                  max_lookback_days=6 if past_only else 7, max_dates=2)
+        except SourceRetrievalError as exc:
+            # The official index/meeting retrieval can fail before any
+            # candidate is selected. Record a bounded, explicit failure
+            # without retrying, bypassing policy or claiming no races.
+            match = re.fullmatch(
+                r"JRA (www\.jra\.go\.jp|app\.jra\.jp) (robots policy|result page) HTTP (\d{3}); retrieval stopped",
+                str(exc))
+            reason = "SOURCE_RETRIEVAL_BLOCKED"
+            details = {}
+            if match:
+                host, stage, status = match.groups()
+                reason = "ROBOTS_POLICY_UNAVAILABLE" if stage == "robots policy" else "RESULT_PAGE_UNAVAILABLE"
+                details = {"host": host, "http_status": int(status)}
+            print(json.dumps({"stage": "official_index", "status": "source_blocked",
+                              "requested_date": day.isoformat(),
+                              "inspected_dates": inspected,
+                              "reason_code": reason, **details, "writes": 0}), flush=True)
+            raise
+    for results in checked_index():
         inspected += 1
         result_day = next(iter(results))[:10]
         print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
@@ -1892,6 +1948,7 @@ if __name__ == "__main__":
         self_test()
         test_result_listing()
         test_missing_result_probe()
+        test_index_source_block()
         test_probe_next_date()
         test_past_save_selection()
         test_connected_past_save()
