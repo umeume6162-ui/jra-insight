@@ -8,6 +8,30 @@
       "missingIdCount": 6,
       "missingFormCount": 11,
       "heldFormCount": 0
+    },
+    "2026-12-13-HANSHIN-11": {
+      "state": "CANDIDATE_ONLY",
+      "asOf": "2026-12-13T08:50:55+09:00",
+      "expectedCount": 18,
+      "missingIdCount": 0,
+      "missingFormCount": 0,
+      "heldFormCount": 0
+    },
+    "2026-12-13-NAKAYAMA-11": {
+      "state": "HOLD_INCOMPLETE_FEATURES",
+      "asOf": "2026-12-13T08:48:46+09:00",
+      "expectedCount": 16,
+      "missingIdCount": 0,
+      "missingFormCount": 0,
+      "heldFormCount": 16
+    },
+    "2026-12-13-CHUKYO-11": {
+      "state": "HOLD_INCOMPLETE_FEATURES",
+      "asOf": "2026-12-13T08:48:46+09:00",
+      "expectedCount": 11,
+      "missingIdCount": 0,
+      "missingFormCount": 0,
+      "heldFormCount": 11
     }
   }
 }
