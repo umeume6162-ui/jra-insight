@@ -630,20 +630,32 @@ def probe_published_results(day, races, runners, *, past_only=False):
 
 SCHEDULED_WRITE_MARKER = "【定時過去1R書込許可】有効"
 
-def scheduled_write_allowed(spec, now):
-    """Fail closed without an exact live specification flag and time window."""
+def scheduled_write_gate(spec, now):
     validate_spec(spec)
     local = now.astimezone(ZoneInfo("Asia/Tokyo"))
     operation = [str(row[1]) for row in spec[1:] if len(row) >= 2 and row[0] == "自動運用"]
-    return (len(operation) == 1 and operation[0].splitlines().count(SCHEDULED_WRITE_MARKER) == 1
-            and local.hour == 19 and 17 <= local.minute < 30)
+    permission_enabled = len(operation) == 1 and operation[0].splitlines().count(SCHEDULED_WRITE_MARKER) == 1
+    in_write_window = local.hour == 19 and 17 <= local.minute < 30
+    return permission_enabled, in_write_window
+
+
+def scheduled_write_allowed(spec, now):
+    """Fail closed without an exact live specification flag and time window."""
+    return all(scheduled_write_gate(spec, now))
 
 
 def run_scheduled_past_intake(spec, now, select, persist, readonly):
     """One past result at most; never switch to a write after a held candidate."""
     from jra_result import validate_past_result_write, validate_result_pair
-    if not scheduled_write_allowed(spec, now):
-        print(json.dumps({"status": "scheduled_write_disabled_or_outside_window", "writes": 0}), flush=True)
+    permission_enabled, in_write_window = scheduled_write_gate(spec, now)
+    if not (permission_enabled and in_write_window):
+        print(json.dumps({
+            "status": "scheduled_write_disabled_or_outside_window",
+            "permission_enabled": permission_enabled,
+            "in_write_window": in_write_window,
+            "checked_at": now.astimezone(ZoneInfo("Asia/Tokyo")).isoformat(),
+            "writes": 0,
+        }), flush=True)
         return readonly()
     selected = select()
     if selected is None:
@@ -656,6 +668,8 @@ def run_scheduled_past_intake(spec, now, select, persist, readonly):
 
 
 def test_scheduled_past_guard():
+    from contextlib import redirect_stdout
+    from io import StringIO
     from unittest.mock import Mock
     day = datetime(2026, 12, 12, 19, 17, tzinfo=ZoneInfo("Asia/Tokyo"))
     spec = [["項目", "現行仕様 V1.8"]] + [[item, "test"] for item in SPEC_ITEMS]
@@ -663,11 +677,29 @@ def test_scheduled_past_guard():
     key = "2026-12-05-CHUKYO-09"
     url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
     select, persist, readonly = Mock(return_value=(key,url)), Mock(), Mock()
-    run_scheduled_past_intake(spec, day, select, persist, readonly)
+    log = StringIO()
+    with redirect_stdout(log):
+        run_scheduled_past_intake(spec, day, select, persist, readonly)
+    assert json.loads(log.getvalue()) == {
+        "status": "scheduled_write_disabled_or_outside_window",
+        "permission_enabled": False, "in_write_window": True,
+        "checked_at": day.isoformat(), "writes": 0,
+    }
     readonly.assert_called_once_with()
     select.assert_not_called()
     persist.assert_not_called()
     op[1] = SCHEDULED_WRITE_MARKER
+    late = day.replace(hour=20)
+    log = StringIO()
+    with redirect_stdout(log):
+        run_scheduled_past_intake(spec, late, select, persist, readonly)
+    assert json.loads(log.getvalue()) == {
+        "status": "scheduled_write_disabled_or_outside_window",
+        "permission_enabled": True, "in_write_window": False,
+        "checked_at": late.isoformat(), "writes": 0,
+    }
+    select.assert_not_called()
+    persist.assert_not_called()
     for invalid in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
         assert not scheduled_write_allowed(spec, invalid)
     assert scheduled_write_allowed(spec, day)
