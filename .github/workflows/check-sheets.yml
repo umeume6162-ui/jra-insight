@@ -20,6 +20,10 @@ on:
         description: 'Expected race key (YYYY-MM-DD-TRACK-RR)'
         type: string
         required: false
+      replay_race_id:
+        description: 'Read-only replay of one already saved past race (owner/main only); leave all other inputs empty'
+        type: string
+        required: false
       save_result:
         description: 'Save one complete official result and re-read both ledgers'
         type: boolean
@@ -133,6 +137,35 @@ jobs:
         run: |
           echo "::error::Read-only migration probe must run alone; no ledger writes"
           exit 1
+      - name: Reject mixed or unauthorized manual replay
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.replay_race_id != '' &&
+          (github.ref != 'refs/heads/main' || github.actor != 'umeume6162-ui' ||
+           inputs.save_result || inputs.probe_published_results ||
+           inputs.result_url != '' || inputs.mobile_result_url != '' || inputs.race_id != '')
+        run: |
+          echo 'Manual replay requires owner/main and no other inputs; no ledger writes'
+          exit 1
+      - name: Manually replay one saved past result without writing
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.actor == 'umeume6162-ui' && inputs.replay_race_id != '' &&
+          !inputs.save_result && !inputs.probe_published_results &&
+          inputs.result_url == '' && inputs.mobile_result_url == '' && inputs.race_id == ''
+        env:
+          JRA_REPLAY_RACE_ID: ${{ inputs.replay_race_id }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: |
+          PYTHONPATH=scripts python - <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+          from jra_result import validate_past_result_write
+          key = os.environ["JRA_REPLAY_RACE_ID"]
+          validate_past_result_write(key)
+          subprocess.run([sys.executable, "scripts/check_sheets.py", "--verify-intake-replay", key], check=True)
+          PYTHON
       - name: Scheduled past intake with live specification gate
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
         env:
@@ -144,7 +177,7 @@ jobs:
       - name: Retrieve and check a published result without saving
         if: >-
           github.ref == 'refs/heads/main' &&
-          ((github.event_name == 'workflow_dispatch' && inputs.probe_published_results && !inputs.save_result) ||
+          ((github.event_name == 'workflow_dispatch' && inputs.replay_race_id == '' && inputs.probe_published_results && !inputs.save_result) ||
            (github.event_name == 'push' && github.actor == 'umeume6162-ui' &&
             contains(github.event.head_commit.message, '[probe-jra-readonly]')))
         env:
@@ -295,7 +328,7 @@ jobs:
           else
             python scripts/check_sheets.py
           fi
-        if: github.event_name == 'workflow_dispatch' && (!inputs.probe_published_results || inputs.save_result)
+        if: github.event_name == 'workflow_dispatch' && inputs.replay_race_id == '' && (!inputs.probe_published_results || inputs.save_result)
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
