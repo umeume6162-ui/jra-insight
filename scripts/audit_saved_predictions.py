@@ -1,5 +1,6 @@
 """Read-only reconciliation of already published JRA predictions; never promote new rows."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -128,10 +129,26 @@ def self_test():
         pass
     else:
         raise AssertionError("duplicate ID accepted")
-    print("SAVED_PREDICTION_SOURCE_AUDIT_SELF_TEST_PASS 10")
+    assert verify_blob(b"", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    try:
+        verify_blob(b"x", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched Pages blob accepted")
+    print("SAVED_PREDICTION_SOURCE_AUDIT_SELF_TEST_PASS 12")
 
 
-def live():
+def verify_blob(body, expected):
+    if not re.fullmatch(r'[0-9a-f]{40}', expected or ''):
+        raise ValueError('expected Git blob SHA required')
+    digest = hashlib.sha1(b'blob ' + str(len(body)).encode('ascii') + b'\x00' + body).hexdigest()
+    if digest != expected:
+        raise ValueError('Pages blob mismatch: ' + digest)
+    return digest
+
+
+def live(expected_blob):
     import requests
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
@@ -149,9 +166,11 @@ def live():
     response = requests.get(PUBLIC, timeout=30, allow_redirects=False)
     if response.status_code != 200:
         raise ValueError("Pages HTTP " + str(response.status_code))
+    digest = verify_blob(response.content, expected_blob)
     report = audit(read("'レース予想'!A:S"), response.json())
+    report["public_git_blob"] = digest
     print(json.dumps(report, ensure_ascii=False))
-    if report["hold_public_mismatch"]:
+    if report["hold_public_mismatch"] or not report["matched_versions"]:
         raise SystemExit(1)
 
 
@@ -160,5 +179,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--self-test",action="store_true")
     mode.add_argument("--live-readonly",action="store_true")
+    parser.add_argument("--expected-blob")
     args = parser.parse_args()
-    self_test() if args.self_test else live()
+    if args.live_readonly and not args.expected_blob:
+        parser.error("--expected-blob required in live mode")
+    self_test() if args.self_test else live(args.expected_blob)
