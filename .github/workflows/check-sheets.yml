@@ -241,6 +241,7 @@ jobs:
           subprocess.run([sys.executable, "scripts/check_sheets.py", "--accept-past-save", key], check=True)
           PYTHON
       # Main commits can opt in to one past race when workflow dispatch is unavailable.
+      # The selected race is checked against both ledgers before any append.
       # A replay re-reads both ledgers and verifies the original rows without appending duplicates.
       - name: Save one explicitly selected past JRA result
         if: >-
