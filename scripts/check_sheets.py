@@ -1149,6 +1149,13 @@ def jra_past_form_audit(race_id, race_day, roster, expected_count, form_rows, pr
     unknown_ids = [row["entrant_number"] for row in roster
                    if not isinstance(row.get("entrant_id"), str)
                    or not re.fullmatch(r"[0-9]{10}", row["entrant_id"])]
+    known_ids = [row["entrant_id"] for row in roster
+                 if row["entrant_number"] not in unknown_ids]
+    # Reject duplicate known horse IDs before deriving any coverage metrics.
+    # An unknown ID elsewhere must not mask a known identity collision.
+    if len(known_ids) != len(set(known_ids)):
+        return {"state": "HOLD_IDENTITY_MISMATCH", "entrants": {},
+                "trainingAllowed": False, "publicationAllowed": False}
     fields = ("馬ID", "対象レースID", "近走日", "着順", "出典URL", "取得日時")
     if not form_rows or any(form_rows[0].count(field) != 1 for field in fields):
         raise ValueError("Past-form ledger schema missing or ambiguous")
@@ -1298,7 +1305,14 @@ def test_jra_past_form_audit():
     duplicate = [roster[0], dict(roster[0], entrant_id=None)]
     assert jra_past_form_audit(race_id, "2026-11-29", duplicate, 2, [headers, row],
                                "2026-11-29 15:00 JST", "2026-11-29 15:40 JST")["state"] == "HOLD_IDENTITY_MISMATCH"
-    return 24
+    duplicate_id = [roster[0], dict(roster[0], entrant_number=2)]
+    for entries in (duplicate_id, [*duplicate_id, dict(roster[0], entrant_number=3, entrant_id=None)]):
+        report = jra_past_form_audit(race_id, "2026-11-29", entries, len(entries), [headers, *five],
+                                     "2026-11-29 15:00 JST", "2026-11-29 15:40 JST")
+        assert report["state"] == "HOLD_IDENTITY_MISMATCH"
+        assert not report["trainingAllowed"] and not report["publicationAllowed"]
+        assert "fiveNumericFinishCoverage" not in report and not report["entrants"]
+    return 26
 
 
 def jra_profile_id(profile_url, card_name, profile_name):
