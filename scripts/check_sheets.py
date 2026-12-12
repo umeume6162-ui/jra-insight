@@ -822,7 +822,11 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
 
 def accept_past_save(expected_key, select, persist, *, today=None):
-    """One explicitly authorized race only, with a fresh read-only selection."""
+    """One explicitly authorized race only, with a fresh read-only selection.
+
+    The caller names the candidate selected by the preceding preflight; a fresh
+    selection must still match before the existing guarded writer is invoked.
+    """
     from jra_result import validate_past_result_write, validate_result_pair
     validate_past_result_write(expected_key, today=today)
     selected = select()
