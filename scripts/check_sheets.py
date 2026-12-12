@@ -200,6 +200,81 @@ def self_test():
     exercise([requests.exceptions.Timeout()], 1, [])
     exercise([response(200, b"User-agent: *\nDisallow: /\n")], 1, [])
     exercise([policy(), response(200, b"x" * 2_000_001)], 2, [])
+    # Listing-only policy cache: re-check permission for every URL; no
+    # successful response, stale policy, or denial is carried across runs.
+    from jra_result import retrieve_document, SourceRetrievalError
+    endpoint = "https://www.jra.go.jp/JRADB/accessS.html"
+    def listing(cache, target=endpoint):
+        return retrieve_document(target, result_list_code="fixture", _robots_cache=cache)
+    with patch("requests.Session") as factory, patch("time.monotonic", return_value=100):
+        session = factory.return_value.__enter__.return_value
+        session.get.side_effect = [policy(), policy()]
+        session.post.side_effect = [response(200, b"one"), response(200, b"two"),
+                                    response(200, b"three")]
+        cache = {}
+        assert listing(cache) == "one"
+        assert listing(cache) == "two"
+        assert session.get.call_count == 1
+        assert listing({}) == "three"
+        assert session.get.call_count == 2
+    with patch("requests.Session") as factory, patch("time.monotonic") as clock:
+        session = factory.return_value.__enter__.return_value
+        session.get.side_effect = [policy(), response(403)]
+        session.post.return_value = response(200, b"one")
+        cache = {}
+        clock.return_value = 100
+        assert listing(cache) == "one"
+        clock.return_value = 160
+        try:
+            listing(cache)
+        except SourceRetrievalError:
+            pass
+        else:
+            raise AssertionError("Expired robots policy reused after 403")
+        assert session.get.call_count == 2 and session.post.call_count == 1
+        assert not cache
+    with patch("requests.Session") as factory, patch("time.monotonic", return_value=100):
+        session = factory.return_value.__enter__.return_value
+        session.get.return_value = response(200, b"User-agent: *\nDisallow: /blocked\n")
+        session.post.return_value = response(200, b"one")
+        cache = {}
+        assert listing(cache) == "one"
+        try:
+            listing(cache, "https://www.jra.go.jp/blocked")
+        except SourceRetrievalError:
+            pass
+        else:
+            raise AssertionError("Cached policy ignored target restriction")
+        assert session.get.call_count == session.post.call_count == 1
+        assert not cache
+    with patch("requests.Session") as factory, patch("time.monotonic", return_value=100):
+        session = factory.return_value.__enter__.return_value
+        session.get.side_effect = [policy(), response(403)]
+        session.post.return_value = response(200, b"one")
+        cache = {}
+        assert listing(cache) == "one"
+        try:
+            listing(cache, "https://app.jra.jp/JRADB/accessS.html")
+        except SourceRetrievalError:
+            pass
+        else:
+            raise AssertionError("PC policy reused for mobile host")
+        assert session.get.call_count == 2 and session.post.call_count == 1
+    with patch("requests.Session") as factory, patch("time.monotonic", return_value=100):
+        session = factory.return_value.__enter__.return_value
+        session.get.return_value = policy()
+        session.post.side_effect = [response(200, b"one"), response(429)]
+        cache = {}
+        assert listing(cache) == "one"
+        try:
+            listing(cache)
+        except SourceRetrievalError:
+            pass
+        else:
+            raise AssertionError("Rate limit accepted")
+        assert session.get.call_count == 1 and session.post.call_count == 2
+        assert not cache
+    print("SELF_TEST_OK: bounded listing robots cache, expiration, host separation, denial")
     print("Bounded result retrieval tests passed")
     print("Offline schema tests passed")
 
@@ -219,6 +294,7 @@ def test_result_listing():
         assert [call.kwargs["result_list_code"] for call in retrieve.call_args_list] == [
             "pw01sli00/AF", "pw01srl00092026050220261206/57",
         ]
+        assert retrieve.call_args_list[0].kwargs["_robots_cache"] is retrieve.call_args_list[1].kwargs["_robots_cache"]
     with patch("jra_result.retrieve_document", return_value=index) as retrieve:
         assert published_result_urls(date(2026, 12, 4)) == {}
         retrieve.assert_called_once()
