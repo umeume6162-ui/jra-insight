@@ -553,7 +553,11 @@ def test_preview_save_readiness():
 
 
 def probe_published_results(day, races, runners, *, past_only=False):
-    """Prove one unsaved result can be retrieved and checked against both ledgers."""
+    """Prove one unsaved result can be retrieved and checked against both ledgers.
+
+    A past-only preflight is read-only and does not authorize the scheduled writer.
+    Recheck its selected key before any separate, guarded intake.
+    """
     from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
     print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
