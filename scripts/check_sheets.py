@@ -932,7 +932,8 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return candidate
 
     if write:
-        from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
+        from save_result import (RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown,
+                                 PostWriteVerificationUnconfirmed, save_result)
 
         candidate = read_official_candidate()
         race = dict(zip(races[0], candidate["race"]))
@@ -959,7 +960,16 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
                 raise SystemExit(f"Sheets write rejected: HTTP {response.status_code}")
 
         report("save_and_reread", "started", tabs=[RACE_TAB, RUNNERS_TAB])
-        receipt = save_result(candidate, read_ledgers, sheet_ids, append)
+        try:
+            receipt = save_result(candidate, read_ledgers, sheet_ids, append)
+        except PostWriteVerificationUnconfirmed as exc:
+            report("save_and_reread", "write_outcome_unconfirmed",
+                   tabs=[RACE_TAB, RUNNERS_TAB], append_attempted=True,
+                   verified_writes=0, actual_writes_unknown=True,
+                   response_unknown=exc.response_unknown,
+                   verification_error_type=exc.error_type,
+                   retry_requires_ledger_inspection=True)
+            raise
         report("save_and_reread", "verified", tabs=[RACE_TAB, RUNNERS_TAB], **receipt)
         print(json.dumps(receipt, sort_keys=True))
         return
@@ -1940,7 +1950,8 @@ def test_mobile_result_fallback():
 
 def test_save_result_recovery():
     from unittest.mock import Mock
-    from save_result import RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown, save_result
+    from save_result import (RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown,
+                             PostWriteVerificationUnconfirmed, save_result)
 
     race_header = ["レースID", "頭数", "取得日", "出典URL", "検証状態"]
     runner_header = ["レースID", "馬ID", "馬番", "馬名", "着順", "取得日", "出典URL"]
@@ -1963,19 +1974,23 @@ def test_save_result_recovery():
 
     different = [*horses[0]]
     different[5] = "2026-11-28"
-    for reread in (empty, ([race_header, race], [runner_header, horses[0]]),
-                   ([race_header, race], [runner_header, different, horses[1]]),
-                   SystemExit("Sheets read response unavailable")):
-        read = Mock(side_effect=[empty, reread])
-        append = Mock(side_effect=WriteOutcomeUnknown)
-        try:
-            save_result(candidate, read, sheet_ids, append)
-        except SystemExit as error:
-            assert "outcome remains unknown" in str(error)
-        else:
-            raise AssertionError("An unverified write was accepted")
-        assert read.call_count == 2
-        append.assert_called_once()
+    for response in (None, WriteOutcomeUnknown()):
+        for reread in (empty, ([race_header, race], [runner_header, horses[0]]),
+                       ([race_header, race], [runner_header, different, horses[1]]),
+                       SystemExit("Sheets read response unavailable"),
+                       TypeError("Unexpected verification response")):
+            read = Mock(side_effect=[empty, reread])
+            append = Mock(side_effect=response)
+            try:
+                save_result(candidate, read, sheet_ids, append)
+            except PostWriteVerificationUnconfirmed as error:
+                assert "outcome remains unknown" in str(error)
+                assert error.response_unknown == (response is not None)
+                assert error.error_type == (type(reread).__name__ if isinstance(reread, BaseException) else "ValueError")
+            else:
+                raise AssertionError("An unverified write was accepted")
+            assert read.call_count == 2
+            append.assert_called_once()
 
     read = Mock(return_value=empty)
     append = Mock(side_effect=SystemExit("Sheets write rejected: HTTP 403"))
@@ -2006,7 +2021,8 @@ def test_save_result_recovery():
         append = Mock()
         try:
             save_result(candidate, read, sheet_ids, append)
-        except ValueError:
+        except PostWriteVerificationUnconfirmed as error:
+            assert not error.response_unknown and error.error_type == "ValueError"
             append.assert_called_once()
         else:
             raise AssertionError("An unexpected whole-ledger change was accepted")
@@ -2016,7 +2032,7 @@ def test_save_result_recovery():
     replay = save_result(candidate, read, sheet_ids, append)
     assert replay["already_saved"] and replay["writes"] == 0
     append.assert_not_called()
-    return 12
+    return 18
 
 
 if __name__ == "__main__":
