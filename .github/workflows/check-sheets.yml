@@ -27,6 +27,7 @@ on:
   push:
     paths:
       - 'scripts/check_sheets.py'
+      - 'scripts/audit_saved_predictions.py'
       - 'scripts/jra_result.py'
       - 'scripts/save_result.py'
       - '.github/workflows/check-sheets.yml'
@@ -35,6 +36,7 @@ on:
     paths:
       - 'README.md'
       - 'scripts/check_sheets.py'
+      - 'scripts/audit_saved_predictions.py'
       - 'scripts/jra_result.py'
       - 'scripts/save_result.py'
       - '.github/workflows/check-sheets.yml'
@@ -56,6 +58,7 @@ jobs:
       - run: pip install google-auth requests lxml
       - run: python -m py_compile scripts/check_sheets.py scripts/jra_result.py scripts/save_result.py
       - run: python scripts/check_sheets.py --self-test
+      - run: python scripts/audit_saved_predictions.py --self-test
       - name: Check prediction audit page JavaScript
         run: |
           python - <<'PY'
@@ -66,6 +69,42 @@ jobs:
           scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
+          PY
+      - name: Reject mixed prediction audit and intake modes
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          contains(github.event.head_commit.message, 'JRA-Prediction-Audit-Blob:') &&
+          (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+           contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') ||
+           contains(github.event.head_commit.message, 'JRA-Replay-Race:') ||
+           contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           contains(github.event.head_commit.message, '[verify-jra-source]') ||
+           contains(github.event.head_commit.message, '[verify-jra-writer]') ||
+           contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+           contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))
+        run: |
+          echo 'Prediction reconciliation must run alone; no writes'
+          exit 1
+      - name: Reconcile deployed predictions with original Sheets (read-only)
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.actor == 'umeume6162-ui' &&
+          contains(github.event.head_commit.message, 'JRA-Prediction-Audit-Blob:')
+        env:
+          JRA_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          prefix = "JRA-Prediction-Audit-Blob:"
+          items = [line[len(prefix):].strip() for line in os.environ["JRA_COMMIT_MESSAGE"].splitlines() if line.startswith(prefix)]
+          if len(items) != 1 or not re.fullmatch(r"[0-9a-f]{40}", items[0]):
+              raise SystemExit("Exactly one expected public Git blob is required")
+          subprocess.run([sys.executable, "scripts/audit_saved_predictions.py", "--live-readonly", "--expected-blob", items[0]], check=True)
           PY
       - name: Reject mixed connected intake and other modes
         if: >-
