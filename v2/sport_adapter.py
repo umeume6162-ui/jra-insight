@@ -8,10 +8,10 @@ from decimal import Decimal
 
 from intake_contract import Row, plan_unit
 from check_sheets import preview_save_readiness
-from save_result import cell, normalized
+from save_result import MATCH_EXCEPTIONS, cell, normalized
 
 
-def ledger_rows(header, rows, participant=False):
+def ledger_rows(header, rows, participant=False, *, replay=False):
     if len(header) != len(set(header)):
         raise ValueError("duplicate header")
     race_index = header.index("レースID")
@@ -29,7 +29,8 @@ def ledger_rows(header, rows, participant=False):
                 raise ValueError("invalid participant number")
             key += (str(int(number)),)
         values = tuple(str(v.normalize()) if isinstance(v, Decimal) else v
-                       for v in (normalized(field, cell(row, i)) for i, field in enumerate(header)))
+                       for v in (normalized(field, cell(row, i)) for i, field in enumerate(header)
+                                 if not replay or field not in MATCH_EXCEPTIONS))
         result.append(Row(key, values))
     return tuple(result)
 
@@ -39,14 +40,21 @@ def compare_candidate(day, races, runners, candidate):
     state = legacy["save_readiness"]
     if state not in ("preflight_pass", "already_saved"):
         return {"legacy": state, "v2": "NOT_RUN", "agreement": None, "writes": 0}
-    before = {"races": ledger_rows(races[0], races[1:]),
-              "runners": ledger_rows(runners[0], runners[1:], True)}
-    proposed = {"races": ledger_rows(races[0], [candidate["race"]]),
-                "runners": ledger_rows(runners[0], candidate["runners"], True)}
-    plan = plan_unit(before, proposed)
+    def compare(replay=False):
+        before = {"races": ledger_rows(races[0], races[1:], replay=replay),
+                  "runners": ledger_rows(runners[0], runners[1:], True, replay=replay)}
+        proposed = {"races": ledger_rows(races[0], [candidate["race"]], replay=replay),
+                    "runners": ledger_rows(runners[0], candidate["runners"], True, replay=replay)}
+        return plan_unit(before, proposed)
+
+    plan = compare()
     expected = "APPEND_CANDIDATE" if state == "preflight_pass" else "VERIFIED_NO_CHANGE"
+    replay_plan = compare(replay=True) if state == "already_saved" else None
     return {"legacy": state, "v2": plan.decision.value,
-            "reason": plan.reason, "agreement": plan.decision.value == expected, "writes": 0}
+            "reason": plan.reason, "agreement": plan.decision.value == expected,
+            "replayComparison": replay_plan.decision.value if replay_plan else None,
+            "replayAgreement": replay_plan.decision.value == expected if replay_plan else None,
+            "writes": 0}
 
 
 def self_test():
@@ -65,12 +73,17 @@ def self_test():
     stale[2] = "2026-12-06"
     diff = compare_candidate(day, [rh, stale], [hh, *horses], candidate)
     assert diff["legacy"] == "already_saved" and diff["agreement"] is False
+    assert diff["replayComparison"] == "VERIFIED_NO_CHANGE" and diff["replayAgreement"] is True
+    changed = [*horses[0]]
+    changed[4] = 2
+    assert compare_candidate(day, [rh, race], [hh, changed, horses[1]],
+                             candidate)["legacy"] == "held_validation"
     assert compare_candidate(day, [rh, race], [hh, horses[0]], candidate)["v2"] == "NOT_RUN"
     invalid = {"race": race, "runners": [horses[0], [*horses[1]]]}
     invalid["runners"][1][1] = horses[0][1]
     assert compare_candidate(day, [rh], [hh], invalid)["legacy"] == "held_validation"
     assert compare_candidate(date(2026, 12, 5), [rh], [hh], candidate)["legacy"] == "held_date"
-    print("V2_JRA_ADAPTER_OK: six synthetic comparisons, replay metadata difference retained")
+    print("V2_JRA_ADAPTER_OK: synthetic comparisons, strict and replay metadata checks separate")
 
 
 if __name__ == "__main__":
