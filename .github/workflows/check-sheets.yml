@@ -138,7 +138,7 @@ jobs:
           # a positive tag explicitly covered by the production-lock predicate.
           checked = 0
           for step in re.split(r"(?m)^      - ", text)[1:]:
-              if "GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}" not in step:
+              if not re.search(r"(?m)^          GOOGLE_SERVICE_ACCOUNT_JSON:", step):
                   continue
               condition = step.split("\n        if: ", 1)[1]
               condition = re.split(r"(?m)^        (?:env|run|shell):", condition, maxsplit=1)[0]
