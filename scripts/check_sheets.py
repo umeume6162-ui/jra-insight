@@ -784,7 +784,18 @@ def run_scheduled_past_intake(spec, now, select, persist, readonly):
     """One past result at most; never switch to a write after a held candidate."""
     from jra_result import validate_past_result_write, validate_result_pair
     permission_enabled, in_write_window = scheduled_write_gate(spec, now)
-    if not (permission_enabled and in_write_window):
+    # P0 migration: a late scheduled run cannot prove a timely write.
+    # Record the gate without acquiring unnecessary new official results.
+    if not in_write_window:
+        print(json.dumps({
+            "status": "scheduled_migration_outside_window_no_source",
+            "permission_enabled": permission_enabled,
+            "in_write_window": False,
+            "checked_at": now.astimezone(ZoneInfo("Asia/Tokyo")).isoformat(),
+            "source_acquisition": "NOT_RUN", "writes": 0,
+        }), flush=True)
+        return
+    if not permission_enabled:
         print(json.dumps({
             "status": "scheduled_write_disabled_or_outside_window",
             "permission_enabled": permission_enabled,
@@ -824,18 +835,23 @@ def test_scheduled_past_guard():
     readonly.assert_called_once_with()
     select.assert_not_called()
     persist.assert_not_called()
-    op[1] = SCHEDULED_WRITE_MARKER
-    late = day.replace(hour=20)
-    log = StringIO()
-    with redirect_stdout(log):
-        run_scheduled_past_intake(spec, late, select, persist, readonly)
-    assert json.loads(log.getvalue()) == {
-        "status": "scheduled_write_disabled_or_outside_window",
-        "permission_enabled": True, "in_write_window": False,
-        "checked_at": late.isoformat(), "writes": 0,
-    }
+    readonly.reset_mock()
+    for marker in ("test", SCHEDULED_WRITE_MARKER):
+        op[1] = marker
+        for late in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
+            log = StringIO()
+            with redirect_stdout(log):
+                run_scheduled_past_intake(spec, late, select, persist, readonly)
+            assert json.loads(log.getvalue()) == {
+                "status": "scheduled_migration_outside_window_no_source",
+                "permission_enabled": marker == SCHEDULED_WRITE_MARKER, "in_write_window": False,
+                "checked_at": late.isoformat(), "source_acquisition": "NOT_RUN", "writes": 0,
+            }
+    readonly.assert_not_called()
     select.assert_not_called()
     persist.assert_not_called()
+    op[1] = SCHEDULED_WRITE_MARKER
+    print("P0_JRA_LATE_SCHEDULE_NO_SOURCE_OK")
     for invalid in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
         assert not scheduled_write_allowed(spec, invalid)
     assert scheduled_write_allowed(spec, day)
