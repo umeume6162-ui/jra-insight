@@ -50,10 +50,23 @@ on:
 permissions:
   contents: read
 concurrency:
-  # PR checks and non-main pushes cannot enter any live Sheets step.
-  # Keep them out of the production intake queue; all main pushes,
-  # schedules and manual dispatches retain the same production lock.
-  group: ${{ github.event_name == 'pull_request' && format('jra-sheets-ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref != 'refs/heads/main' && format('jra-sheets-ci-branch-{0}', github.ref) || 'jra-sheets-intake') }}
+  # No connected operation is permitted from PRs or ordinary code pushes.
+  # All potentially connected main push tags, schedules and manual dispatches
+  # share the original production lock, even for invalid or mixed requests.
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('jra-sheets-ci-pr-{0}', github.event.pull_request.number) ||
+        (github.event_name == 'push' &&
+         (github.ref != 'refs/heads/main' ||
+          (!contains(github.event.head_commit.message, 'JRA-Prediction-Audit-Blob:') &&
+           !contains(github.event.head_commit.message, 'JRA-Save-Result:') &&
+           !contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') &&
+           !contains(github.event.head_commit.message, 'JRA-Replay-Race:') &&
+           !contains(github.event.head_commit.message, '[verify-jra-source]') &&
+           !contains(github.event.head_commit.message, '[verify-jra-replay]') &&
+           !contains(github.event.head_commit.message, '[verify-jra-writer]') &&
+           !contains(github.event.head_commit.message, '[probe-jra-readonly]') &&
+           !contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))) &&
+         format('jra-sheets-ci-branch-{0}', github.ref) || 'jra-sheets-intake') }}
   cancel-in-progress: false
   # Keep pending intake runs instead of replacing them with newer runs.
   queue: max
@@ -108,6 +121,36 @@ jobs:
           scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
+          PY
+      - name: Check offline CI and connected intake queue separation
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          text = Path(".github/workflows/check-sheets.yml").read_text()
+          lock = text.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+          isolated_tags = set(re.findall(r"!contains\(github\.event\.head_commit\.message, '([^']+)'\)", lock))
+          assert "github.event_name == 'push'" in lock
+          assert "github.ref != 'refs/heads/main'" in lock
+          assert "|| 'jra-sheets-intake'" in lock
+          assert "cancel-in-progress: false" in lock
+          # Every credential-bearing step permitting push access must require
+          # a positive tag explicitly covered by the production-lock predicate.
+          checked = 0
+          for step in re.split(r"(?m)^      - ", text)[1:]:
+              if not re.search(r"(?m)^          GOOGLE_SERVICE_ACCOUNT_JSON:", step):
+                  continue
+              condition = step.split("\n        if: ", 1)[1]
+              condition = re.split(r"(?m)^        (?:env|run|shell):", condition, maxsplit=1)[0]
+              if "github.event_name == 'push'" in condition:
+                  required = set(re.findall(r"(?<!\!)contains\(github\.event\.head_commit\.message, '([^']+)'\)", condition))
+                  assert required and required <= isolated_tags, step.splitlines()[0]
+                  assert "github.ref == 'refs/heads/main'" in condition
+                  checked += 1
+              else:
+                  assert "github.event_name == 'schedule'" in condition or "github.event_name == 'workflow_dispatch'" in condition
+          assert checked == 7, checked
+          print("JRA_CONNECTED_QUEUE_SEPARATION_OK", checked, len(isolated_tags))
           PY
       - name: Reject unauthorized or mixed main replay
         if: >-
