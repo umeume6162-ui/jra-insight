@@ -533,6 +533,46 @@ def test_missing_result_probe():
             assert retrieve.call_count == (2 if should_continue else 1)
 
 
+def test_source_transport_and_encoding_guards():
+    from unittest.mock import Mock, patch
+    from requests.exceptions import ConnectionError, SSLError
+    from jra_result import retrieve_document, SourceRetrievalError
+
+    url = "https://www.jra.go.jp/JRADB/accessS.html"
+    def response(content, status=200):
+        item = Mock()
+        item.__enter__ = Mock(return_value=item)
+        item.__exit__ = Mock(return_value=False)
+        item.status_code = status
+        item.headers = {}
+        item.iter_content.return_value = [content]
+        return item
+
+    policy = b"User-agent: *\\nAllow: /\\n"
+    for effects, expected, count in (
+        ([response(b"", 403)], "robots policy HTTP 403", 1),
+        ([ConnectionError("private detail")], "robots policy ConnectionError", 1),
+        ([SSLError("private detail")], "robots policy SSLError", 1),
+        ([response(b"\\xff")], "robots rules could not be verified", 1),
+        ([response(policy), ConnectionError("private detail")], "result page ConnectionError", 2),
+        ([response(policy), response(b"\\x81")], "result page encoding unverified", 2),
+    ):
+        cache = {}
+        with patch("requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.get.side_effect = effects
+            try:
+                retrieve_document(url, _robots_cache=cache)
+            except SourceRetrievalError as exc:
+                assert expected in str(exc) and "private detail" not in str(exc)
+            else:
+                raise AssertionError("Unverified source incorrectly accepted")
+            assert session.get.call_count == count
+            session.post.assert_not_called()
+            assert not cache
+    print("P0_JRA_SOURCE_TRANSPORT_ENCODING_GUARDS_OK")
+
+
 def test_index_source_block():
     from contextlib import redirect_stdout
     from io import StringIO
@@ -2122,6 +2162,7 @@ if __name__ == "__main__":
         test_result_listing()
         test_missing_result_probe()
         test_index_source_block()
+        test_source_transport_and_encoding_guards()
         test_probe_next_date()
         test_past_save_selection()
         test_connected_past_save()
