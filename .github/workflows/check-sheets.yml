@@ -35,6 +35,7 @@ on:
       - 'scripts/audit_saved_predictions.py'
       - 'scripts/jra_result.py'
       - 'scripts/save_result.py'
+      - 'scripts/preview_result_publication.py'
       - '.github/workflows/check-sheets.yml'
       - 'prediction-audit.html'
   pull_request:
@@ -45,6 +46,7 @@ on:
       - 'scripts/audit_saved_predictions.py'
       - 'scripts/jra_result.py'
       - 'scripts/save_result.py'
+      - 'scripts/preview_result_publication.py'
       - '.github/workflows/check-sheets.yml'
       - 'prediction-audit.html'
 permissions:
@@ -111,6 +113,9 @@ jobs:
           python v2/sport_adapter.py
       - run: python scripts/check_sheets.py --self-test
       - run: python scripts/audit_saved_predictions.py --self-test
+      - name: Test JRA result publication preview (synthetic, no connected access)
+        if: github.event_name != 'schedule'
+        run: python scripts/preview_result_publication.py --self-test
       - name: Check prediction audit page JavaScript
         run: |
           python - <<'PY'
