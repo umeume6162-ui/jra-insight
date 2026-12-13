@@ -888,6 +888,49 @@ def run_scheduled_past_intake(spec, now, select, persist, readonly):
     return persist(source_url=url, expected_key=key, write=True, scheduled_write=True)
 
 
+def read_scheduled_ledgers(spec, now, read_ledgers, timing):
+    """After validating the headers, skip full tables outside the P0 window."""
+    _, in_write_window = scheduled_write_gate(spec, now)
+    if not in_write_window:
+        timing("gate_observed", now)
+        print(json.dumps({"status": "scheduled_full_ledger_read_skipped",
+                          "ledger_headers": "VERIFIED", "full_ledgers": "NOT_RUN",
+                          "writes": 0}), flush=True)
+        def forbidden(*args, **kwargs):
+            raise AssertionError("Outside-window callback must not be called")
+        run_scheduled_past_intake(spec, now, forbidden, forbidden, forbidden)
+        return None
+    return read_ledgers()
+
+
+def test_scheduled_ledger_read_gate():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import Mock
+    day = datetime(2026, 12, 12, 19, 17, tzinfo=ZoneInfo("Asia/Tokyo"))
+    spec = [["項目", "現行仕様 V1.8"]] + [[item, "test"] for item in SPEC_ITEMS]
+    op = next(row for row in spec if row[0] == "自動運用")
+    for marker in ("test", SCHEDULED_WRITE_MARKER):
+        op[1] = marker
+        for late in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
+            read, timing = Mock(), Mock()
+            log = StringIO()
+            with redirect_stdout(log):
+                assert read_scheduled_ledgers(spec, late, read, timing) is None
+            read.assert_not_called()
+            timing.assert_called_once_with("gate_observed", late)
+            events = [json.loads(line) for line in log.getvalue().splitlines()]
+            assert events[0]["full_ledgers"] == "NOT_RUN"
+            assert events[1]["source_acquisition"] == "NOT_RUN"
+            assert events[0]["writes"] == events[1]["writes"] == 0
+        for inside in (day, day.replace(minute=29, second=59)):
+            read, timing = Mock(return_value=([], [])), Mock()
+            assert read_scheduled_ledgers(spec, inside, read, timing) == ([], [])
+            read.assert_called_once_with()
+            timing.assert_not_called()
+    print("P0_JRA_LATE_FULL_LEDGER_READ_SKIP_OK")
+
+
 def test_scheduled_past_guard():
     from contextlib import redirect_stdout
     from io import StringIO
@@ -1008,7 +1051,15 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     def read_ledgers():
         return read("'全レース台帳'!A:Z"), read("'全出走馬成績'!A:AA")
 
-    races, runners = read_ledgers()
+    report("ledger_headers", "verified")
+    if scheduled_intake:
+        tables = read_scheduled_ledgers(
+            specification, datetime.now(ZoneInfo("Asia/Tokyo")), read_ledgers, timing)
+        if tables is None:
+            return
+        races, runners = tables
+    else:
+        races, runners = read_ledgers()
     report("ledgers", "verified")
     timing("ledgers_verified")
 
@@ -2167,6 +2218,7 @@ if __name__ == "__main__":
         test_past_save_selection()
         test_connected_past_save()
         test_scheduled_past_guard()
+        test_scheduled_ledger_read_gate()
         test_scheduled_stage_timing()
         test_targeted_replay()
         print("scheduled save preflight cases:", test_preview_save_readiness())
