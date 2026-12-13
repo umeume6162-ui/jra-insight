@@ -69,6 +69,20 @@ def prepare_append_check(races, runners, candidate):
     return verify
 
 
+def save_with_v2(candidate, read_ledgers, sheet_ids, append):
+    """Reuse the guarded writer for an authorized one-race intake.
+
+    Does not grant permission; the caller retains the live specification,
+    time-window, source and append authorization checks.
+    """
+    from save_result import save_result
+    receipt = save_result(candidate, read_ledgers, sheet_ids, append,
+                          append_guard=prepare_append_check)
+    receipt["v2SaveVerification"] = (
+        "NOT_RUN_EXISTING" if receipt["already_saved"] else "VERIFIED_SAVED")
+    return receipt
+
+
 def _compare_validated(races, runners, candidate, state):
     plan = _candidate_plan(races, runners, candidate)
     expected = "APPEND_CANDIDATE" if state == "preflight_pass" else "VERIFIED_NO_CHANGE"
@@ -175,7 +189,8 @@ def self_test():
     complete = ([rh, race], [hh, *horses])
     read = Mock(side_effect=[empty, complete])
     append = Mock()
-    receipt = save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+    receipt = save_with_v2(candidate, read, ids, append)
+    assert receipt["v2SaveVerification"] == "VERIFIED_SAVED"
     assert receipt["writes"] == 3 and read.call_count == 2
     append.assert_called_once()
     guard = Mock(side_effect=ValueError("rejected"))
@@ -189,32 +204,45 @@ def self_test():
     # Legacy accepts runner ordering; V2 requires the planned snapshot order.
     append = Mock()
     try:
-        save_result(candidate, Mock(side_effect=[empty, ([rh, race], [hh, *reversed(horses)])]),
-                    ids, append, append_guard=prepare_append_check)
+        save_with_v2(candidate, Mock(side_effect=[empty, ([rh, race], [hh, *reversed(horses)])]),
+                     ids, append)
     except PostWriteVerificationUnconfirmed:
         append.assert_called_once()
     else:
         raise AssertionError("V2 post-write mismatch accepted")
     append = Mock()
-    assert save_result(candidate, Mock(return_value=complete), ids, append,
-                       append_guard=prepare_append_check)["already_saved"]
+    receipt = save_with_v2(candidate, Mock(return_value=complete), ids, append)
+    assert receipt["already_saved"] and receipt["writes"] == 0
+    assert receipt["v2SaveVerification"] == "NOT_RUN_EXISTING"
     append.assert_not_called()
     # Exercise V2 after an ambiguous HTTP response, without a second append.
     from save_result import WriteOutcomeUnknown
     append = Mock(side_effect=WriteOutcomeUnknown())
     read = Mock(side_effect=[empty, complete])
-    receipt = save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+    receipt = save_with_v2(candidate, read, ids, append)
+    assert receipt["v2SaveVerification"] == "VERIFIED_SAVED"
     assert receipt["confirmed_after_unknown_response"] and receipt["writes"] == 3
     append.assert_called_once()
     append = Mock(side_effect=WriteOutcomeUnknown())
     read = Mock(side_effect=[empty, ([rh, race], [hh, *reversed(horses)])])
     try:
-        save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+        save_with_v2(candidate, read, ids, append)
     except PostWriteVerificationUnconfirmed as error:
         assert error.response_unknown and error.error_type == "ValueError"
         append.assert_called_once()
     else:
         raise AssertionError("Unconfirmed V2 recovery was accepted")
+    # The production helper must not swallow the existing scheduled append gate.
+    append = Mock(side_effect=ValueError("Scheduled write authorization revoked or window closed; no append"))
+    read = Mock(return_value=empty)
+    try:
+        save_with_v2(candidate, read, ids, append)
+    except ValueError as error:
+        assert "authorization revoked" in str(error)
+        assert read.call_count == 1
+        append.assert_called_once()
+    else:
+        raise AssertionError("Revoked scheduled authorization was accepted")
     print("V2_JRA_ADAPTER_OK: guarded mock append, prewrite rejection, unconfirmed reread, no-op replay, ambiguous response recovery")
 
 

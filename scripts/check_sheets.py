@@ -937,7 +937,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
     if write:
         from save_result import (RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown,
-                                 PostWriteVerificationUnconfirmed, save_result)
+                                 PostWriteVerificationUnconfirmed)
 
         candidate = read_official_candidate()
         race = dict(zip(races[0], candidate["race"]))
@@ -965,17 +965,12 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
         report("save_and_reread", "started", tabs=[RACE_TAB, RUNNERS_TAB])
         try:
-            # Explicit single-race write only. The scheduled path stays unchanged.
-            guard = None
-            if not scheduled_write:
-                from pathlib import Path
-                sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
-                from sport_adapter import prepare_append_check
-                guard = prepare_append_check
-            receipt = save_result(candidate, read_ledgers, sheet_ids, append, append_guard=guard)
-            if guard is not None:
-                receipt["v2SaveVerification"] = (
-                    "NOT_RUN_EXISTING" if receipt["already_saved"] else "VERIFIED_SAVED")
+            # Both authorized one-race modes share the same V2 comparison.
+            # The scheduled permission/time gate still runs before append.
+            from pathlib import Path
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
+            from sport_adapter import save_with_v2
+            receipt = save_with_v2(candidate, read_ledgers, sheet_ids, append)
         except PostWriteVerificationUnconfirmed as exc:
             report("save_and_reread", "write_outcome_unconfirmed",
                    tabs=[RACE_TAB, RUNNERS_TAB], append_attempted=True,
