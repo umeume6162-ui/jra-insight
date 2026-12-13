@@ -120,6 +120,59 @@ def before_event(captured: datetime, scheduled: datetime) -> bool:
     return captured < scheduled
 
 
+def compare_saved_reads(first, second, race_key):
+    """Compare two caller-supplied, target-only snapshots without writing.
+
+    This checks only supplied rows, not completeness of the original ledger,
+    independent acquisition, official provenance, or authorization.
+    """
+    report = {"status": "READBACK_INVALID", "scope": "supplied_rows_only",
+              "formalPass": False, "writes": 0}
+    try:
+        if not isinstance(race_key, str) or not race_key.strip():
+            return report
+        a, b = snapshot(first), snapshot(second)
+        if any(not rows or any(row.key[0] != race_key for row in rows)
+               for view in (a, b) for _, rows in view):
+            return report
+        if tuple(name for name, _ in a) != tuple(name for name, _ in b):
+            return report
+    except (ValueError, TypeError):
+        return report
+    report["firstRows"] = sum(len(rows) for _, rows in a)
+    report["secondRows"] = sum(len(rows) for _, rows in b)
+    plan = plan_unit(dict(a), dict(b))
+    report["comparison"] = plan.decision.value
+    report["status"] = "READBACK_MATCH" if a == b else "READBACK_MISMATCH"
+    return report
+
+
+def read_comparison_payload(payload):
+    """Decode a supplied comparison only; no file/network/ledger operations."""
+    if not isinstance(payload, dict) or set(payload) != {"raceKey", "first", "second"}:
+        raise ValueError("invalid comparison envelope")
+
+    def decode(obj):
+        if not isinstance(obj, dict):
+            raise ValueError("invalid snapshot")
+        result = {}
+        for name, rows in obj.items():
+            if not isinstance(rows, list):
+                raise ValueError("invalid ledger rows")
+            converted = []
+            for row in rows:
+                if (not isinstance(row, dict) or set(row) != {"key", "values"}
+                        or not isinstance(row["key"], list)
+                        or not isinstance(row["values"], list)):
+                    raise ValueError("invalid row")
+                converted.append(Row(tuple(row["key"]), tuple(row["values"])))
+            result[name] = tuple(converted)
+        return result
+
+    return compare_saved_reads(decode(payload["first"]), decode(payload["second"]),
+                               payload["raceKey"])
+
+
 def self_test():
     from datetime import timedelta, timezone
     import unittest
@@ -177,6 +230,32 @@ def self_test():
                                      Decision.PREWRITE_REJECTED)
                     self.assertEqual(prior[participant_ledger][0].values, ("preserve",))
 
+        def test_readonly_comparison(self):
+            race = "synthetic-race"
+            row = Row((race, "1"), ("fixture", "1"))
+            first = {"runners": (row,)}
+            self.assertEqual(compare_saved_reads(first, first, race)["status"],
+                             "READBACK_MATCH")
+            changed = {"runners": (Row(row.key, ("different",)),)}
+            self.assertEqual(compare_saved_reads(first, changed, race)["status"],
+                             "READBACK_MISMATCH")
+            for invalid in ({"runners": ()}, {"runners": (row, row)},
+                            {"runners": (Row(("other-race", "1"), ("x",)),)},
+                            {"other": (row,)}):
+                self.assertEqual(compare_saved_reads(first, invalid, race)["status"],
+                                 "READBACK_INVALID")
+            payload = {"raceKey": race, "first": {"runners": [
+                {"key": list(row.key), "values": list(row.values)}]}}
+            payload["second"] = payload["first"]
+            report = read_comparison_payload(payload)
+            self.assertEqual(report["status"], "READBACK_MATCH")
+            self.assertFalse(report["formalPass"])
+            self.assertEqual(report["writes"], 0)
+            self.assertNotIn("fixture", str(report))
+            with self.assertRaises(ValueError):
+                read_comparison_payload({"raceKey": race, "first": {}, "second": [],
+                                         "extra": "invalid"})
+
         def test_time_boundary(self):
             start = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
             self.assertTrue(before_event(start - timedelta(seconds=1), start))
@@ -194,7 +273,22 @@ def self_test():
 
 if __name__ == "__main__":
     import argparse
+    import json
+    import sys
     parser = argparse.ArgumentParser()
-    parser.add_argument("--self-test", action="store_true", required=True)
-    parser.parse_args()
-    self_test()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--compare-snapshots", action="store_true",
+                      help="Read target-only comparison JSON on stdin; print counts only")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+    else:
+        try:
+            report = read_comparison_payload(json.load(sys.stdin))
+        except (ValueError, TypeError, RecursionError):
+            report = {"status": "READBACK_INVALID", "scope": "supplied_rows_only",
+                      "formalPass": False, "writes": 0}
+        print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+        if report["status"] != "READBACK_MATCH":
+            raise SystemExit(1)
