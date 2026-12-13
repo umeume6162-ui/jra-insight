@@ -353,7 +353,7 @@ def test_result_listing():
             raise AssertionError("Meeting without result links was treated as no work")
 
 
-def verify_saved_result(races, runners, fetch_candidate, verify_replay=False, expected_key=None):
+def verify_saved_result(races, runners, fetch_candidate, verify_replay=False, expected_key=None, *, on_verified=None):
     """Compare an already saved result with a fresh read of its official source."""
     from jra_result import result_url
 
@@ -419,6 +419,8 @@ def verify_saved_result(races, runners, fetch_candidate, verify_replay=False, ex
                              {RACE_TAB: 1, RUNNERS_TAB: 2}, reject_write)
         if not replay["already_saved"] or replay["writes"]:
             raise ValueError("Replay did not recognize the complete stored race")
+        if on_verified is not None:
+            on_verified(races, runners, candidate)
         return {"verified_saved_races": 1, "race_id": key, **replay}
     return {"verified_saved_races": 1, "runner_rows": plan["runner_rows"], "writes": 0}
 
@@ -437,7 +439,9 @@ def test_targeted_replay():
     runners = [hh, *horses, *[[other, *h[1:]] for h in horses]]
     fetch = Mock(return_value=candidate)
     with patch("jra_result.validate_past_result_write"), patch(__name__ + ".plan_intake", return_value={"runner_rows": 2}):
-        result = verify_saved_result(races, runners, fetch, True, key)
+        observer = Mock()
+        result = verify_saved_result(races, runners, fetch, True, key, on_verified=observer)
+        observer.assert_called_once_with(races, runners, candidate)
         assert result["race_id"] == key and result["already_saved"] and result["writes"] == 0
         fetch.assert_called_once_with(url, key, rh, hh)
         for ledger, expected in ((races, "2026-12-05-CHUKYO-08"), ([rh, race, race], key)):
@@ -975,7 +979,17 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         return
     if verify_saved:
         from jra_result import candidate_from_url
-        print(json.dumps(verify_saved_result(races, runners, candidate_from_url, verify_replay, expected_key), sort_keys=True))
+        observer = None
+        if verify_replay and expected_key:
+            # Existing exact-race replay only. The old verification succeeds first;
+            # V2 sees the same candidate and cannot fetch or write again.
+            from pathlib import Path
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
+            from sport_adapter import report_verified_replay
+            observer = report_verified_replay
+        print(json.dumps(verify_saved_result(races, runners, candidate_from_url,
+                                           verify_replay, expected_key,
+                                           on_verified=observer), sort_keys=True))
         return
     if source_url:
         candidate = read_official_candidate()
