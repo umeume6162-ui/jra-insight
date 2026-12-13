@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
@@ -766,6 +767,39 @@ def probe_published_results(day, races, runners, *, past_only=False):
 
 SCHEDULED_WRITE_MARKER = "【定時過去1R書込許可】有効"
 
+def scheduled_stage_timing(stage, now, elapsed):
+    """Observation only; never authorize source acquisition or a write."""
+    if stage not in ("python_started", "specification_started", "specification_verified",
+                     "ledgers_started", "ledgers_verified", "gate_observed"):
+        raise ValueError("Unknown scheduled timing stage")
+    local = now.astimezone(ZoneInfo("Asia/Tokyo"))
+    nominal = local.replace(hour=19, minute=17, second=0, microsecond=0)
+    return {"status": "scheduled_stage_timing", "stage": stage,
+            "observed_at": local.isoformat(),
+            "same_day_offset_seconds": int((local - nominal).total_seconds()),
+            "python_elapsed_ms": max(0, round(elapsed * 1000)),
+            "in_write_window": local.hour == 19 and 17 <= local.minute < 30}
+
+
+def test_scheduled_stage_timing():
+    at = datetime(2026, 12, 13, 19, 17, tzinfo=ZoneInfo("Asia/Tokyo"))
+    from datetime import timedelta
+    first = scheduled_stage_timing("python_started", at, 0)
+    last = scheduled_stage_timing("gate_observed", at + timedelta(minutes=13), 780)
+    assert first["in_write_window"] and first["python_elapsed_ms"] == 0
+    assert not last["in_write_window"] and last["same_day_offset_seconds"] == 780
+    assert last["python_elapsed_ms"] == 780000
+    assert scheduled_stage_timing("ledgers_verified", at, 1.234)["python_elapsed_ms"] == 1234
+    assert scheduled_stage_timing("specification_started", at - timedelta(minutes=1), 0)["same_day_offset_seconds"] == -60
+    try:
+        scheduled_stage_timing("unknown", at, 0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Unexpected diagnostic stage accepted")
+    print("P0_JRA_SCHEDULE_STAGE_TIMING_OK")
+
+
 def scheduled_write_gate(spec, now):
     validate_spec(spec)
     local = now.astimezone(ZoneInfo("Asia/Tokyo"))
@@ -869,6 +903,13 @@ def test_scheduled_past_guard():
 
 
 def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False, past_probe=False, scheduled_intake=False, scheduled_write=False):
+    timing_start = time.monotonic()
+    def timing(stage, observed=None):
+        if scheduled_intake:
+            print(json.dumps(scheduled_stage_timing(
+                stage, observed or datetime.now(ZoneInfo("Asia/Tokyo")),
+                time.monotonic() - timing_start), sort_keys=True), flush=True)
+    timing("python_started")
     if write:
         from jra_result import validate_past_result_write
 
@@ -903,10 +944,12 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         if response.status_code != 200:
             raise SystemExit(f"Sheets read failed: HTTP {response.status_code}")
         return response.json().get("values", [])
+    timing("specification_started")
     report("specification", "started")
     specification = read("'現行仕様'!A1:B13")
     validate_spec(specification)
     report("specification", "verified")
+    timing("specification_verified")
     if scheduled_write and (not write or not scheduled_write_allowed(specification, datetime.now(ZoneInfo("Asia/Tokyo")))):
         raise ValueError("Scheduled write authorization absent or outside window")
     if verify_writer:
@@ -917,6 +960,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         print("Writer principal SHA256: " + hashlib.sha256(principal.encode("utf-8")).hexdigest(), flush=True)
         print(json.dumps(probe_writer(read, session, base), sort_keys=True))
         return
+    timing("ledgers_started")
     report("ledgers", "started")
     for tab in ("全レース台帳", "全出走馬成績"):
         if read(f"'{tab}'!A1:A1") != [["レースID"]]:
@@ -926,9 +970,11 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
     races, runners = read_ledgers()
     report("ledgers", "verified")
+    timing("ledgers_verified")
 
     if scheduled_intake:
         now = datetime.now(ZoneInfo("Asia/Tokyo"))
+        timing("gate_observed", now)
         return run_scheduled_past_intake(specification, now,
             lambda: probe_published_results(now.date(), races, runners, past_only=True),
             main, lambda: probe_published_results(now.date(), races, runners))
@@ -2080,6 +2126,7 @@ if __name__ == "__main__":
         test_past_save_selection()
         test_connected_past_save()
         test_scheduled_past_guard()
+        test_scheduled_stage_timing()
         test_targeted_replay()
         print("scheduled save preflight cases:", test_preview_save_readiness())
         print("Sheets write recovery cases:", test_save_result_recovery())
