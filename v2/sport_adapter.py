@@ -199,7 +199,23 @@ def self_test():
     assert save_result(candidate, Mock(return_value=complete), ids, append,
                        append_guard=prepare_append_check)["already_saved"]
     append.assert_not_called()
-    print("V2_JRA_ADAPTER_OK: guarded mock append, prewrite rejection, unconfirmed reread, no-op replay")
+    # Exercise V2 after an ambiguous HTTP response, without a second append.
+    from save_result import WriteOutcomeUnknown
+    append = Mock(side_effect=WriteOutcomeUnknown())
+    read = Mock(side_effect=[empty, complete])
+    receipt = save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+    assert receipt["confirmed_after_unknown_response"] and receipt["writes"] == 3
+    append.assert_called_once()
+    append = Mock(side_effect=WriteOutcomeUnknown())
+    read = Mock(side_effect=[empty, ([rh, race], [hh, *reversed(horses)])])
+    try:
+        save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+    except PostWriteVerificationUnconfirmed as error:
+        assert error.response_unknown and error.error_type == "ValueError"
+        append.assert_called_once()
+    else:
+        raise AssertionError("Unconfirmed V2 recovery was accepted")
+    print("V2_JRA_ADAPTER_OK: guarded mock append, prewrite rejection, unconfirmed reread, no-op replay, ambiguous response recovery")
 
 
 if __name__ == "__main__":
