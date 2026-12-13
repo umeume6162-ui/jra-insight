@@ -104,6 +104,11 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
                     raise SourceRetrievalError(
                         f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
                     ) from exc
+            except requests.exceptions.RequestException as exc:
+                # No additional retries or alternate host for a transport failure.
+                raise SourceRetrievalError(
+                    f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                ) from None
             sleep(2 ** (attempt + 1))
 
     with requests.Session() as session:
@@ -118,7 +123,11 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
             if _robots_cache is not None:
                 _robots_cache.pop(host, None)
             robots = RobotFileParser()
-            policy = read(session, f"https://{host}/robots.txt", 128_000).decode("utf-8-sig")
+            policy_bytes = read(session, f"https://{host}/robots.txt", 128_000)
+            try:
+                policy = policy_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise SourceRetrievalError("JRA robots rules could not be verified") from None
             if not re.search(r"(?im)^user-agent\s*:", policy):
                 raise SourceRetrievalError("JRA robots rules could not be verified")
             robots.parse(policy.splitlines())
@@ -137,7 +146,12 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return raw.decode("cp932")
+        try:
+            return raw.decode("cp932")
+        except UnicodeDecodeError:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            raise SourceRetrievalError(f"JRA {host} result page encoding unverified; retrieval stopped") from None
 
 
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1):
