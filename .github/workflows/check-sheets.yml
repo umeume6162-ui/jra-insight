@@ -88,6 +88,40 @@ jobs:
           assert len(scripts) == 1
           subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
           PY
+      - name: Reject unauthorized or mixed main replay
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           contains(github.event.head_commit.message, 'JRA-Replay-Race:')) &&
+          (github.actor != 'umeume6162-ui' ||
+           !contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+           contains(github.event.head_commit.message, 'JRA-Prediction-Audit-Blob:') ||
+           contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+           contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') ||
+           contains(github.event.head_commit.message, '[verify-jra-writer]') ||
+           contains(github.event.head_commit.message, '[verify-jra-source]') ||
+           contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+           contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))
+        run: |
+          echo 'Replay requires owner/main and must run alone; no ledger writes'
+          exit 1
+      - name: Check owner-only replay guards before connected steps
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          text = Path(".github/workflows/check-sheets.yml").read_text()
+          reject = text.split("      - name: Reject unauthorized or mixed main replay\n", 1)[1].split("\n      - name:", 1)[0]
+          assert "github.actor != 'umeume6162-ui'" in reject
+          assert "!contains(github.event.head_commit.message, '[verify-jra-replay]')" in reject
+          for tag in ("JRA-Save-Result:", "JRA-Accept-Past-Save:", "JRA-Prediction-Audit-Blob:", "[verify-jra-writer]", "[verify-jra-source]", "[probe-jra-readonly]", "[probe-jra-past-readonly]"):
+              assert tag in reject
+          assert "exit 1" in reject
+          assert text.index("      - name: Reject unauthorized or mixed main replay\n") < text.index("      - name: Reconcile deployed predictions with original Sheets")
+          assert text.index("      - name: Reject unauthorized or mixed main replay\n") < text.index("      - name: Retrieve and check a published result without saving")
+          replay = text.split("      - name: Reconcile one saved result with JRA\n", 1)[1].split("\n      - name:", 1)[0]
+          assert "(github.actor == 'umeume6162-ui' &&" in replay
+          print("JRA_REPLAY_OWNER_AND_EXCLUSIVITY_GUARDS_OK")
+          PY
       - name: Reject mixed prediction audit and intake modes
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -211,25 +245,12 @@ jobs:
         run: |
           set -o pipefail
           python scripts/check_sheets.py --probe-past-save-ready 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Reject replay combined with write or other verification
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          (contains(github.event.head_commit.message, '[verify-jra-replay]') ||
-           contains(github.event.head_commit.message, 'JRA-Replay-Race:')) &&
-          (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
-           contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:') ||
-           contains(github.event.head_commit.message, '[verify-jra-writer]') ||
-           contains(github.event.head_commit.message, '[verify-jra-source]') ||
-           contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
-           contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))
-        run: |
-          echo 'Replay must run alone; no ledger writes'
-          exit 1
       - name: Reconcile one saved result with JRA
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           (contains(github.event.head_commit.message, '[verify-jra-source]') ||
-          contains(github.event.head_commit.message, '[verify-jra-replay]'))
+          (github.actor == 'umeume6162-ui' &&
+            contains(github.event.head_commit.message, '[verify-jra-replay]')))
         run: |
           if [ "$JRA_VERIFY_REPLAY" = true ]; then
             PYTHONPATH=scripts python - <<'PYTHON'
