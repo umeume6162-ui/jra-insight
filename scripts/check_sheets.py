@@ -548,14 +548,14 @@ def test_source_transport_and_encoding_guards():
         item.iter_content.return_value = [content]
         return item
 
-    policy = b"User-agent: *\\nAllow: /\\n"
+    policy = bytes.fromhex("557365722d6167656e743a202a0a416c6c6f773a202f0a")
     for effects, expected, count in (
         ([response(b"", 403)], "robots policy HTTP 403", 1),
         ([ConnectionError("private detail")], "robots policy ConnectionError", 1),
         ([SSLError("private detail")], "robots policy SSLError", 1),
-        ([response(b"\\xff")], "robots rules could not be verified", 1),
+        ([response(bytes([255]))], "robots rules could not be verified", 1),
         ([response(policy), ConnectionError("private detail")], "result page ConnectionError", 2),
-        ([response(policy), response(b"\\x81")], "result page encoding unverified", 2),
+        ([response(policy), response(bytes([129]))], "result page encoding unverified", 2),
     ):
         cache = {}
         with patch("requests.Session") as factory:
