@@ -708,7 +708,7 @@ def test_preview_save_readiness():
     return 6
 
 
-def probe_published_results(day, races, runners, *, past_only=False):
+def probe_published_results(day, races, runners, *, past_only=False, continue_probe=None):
     """Prove one unsaved result can be retrieved and checked against both ledgers.
 
     A past-only preflight is read-only and does not authorize the scheduled writer.
@@ -716,6 +716,16 @@ def probe_published_results(day, races, runners, *, past_only=False):
     """
     from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
+    def may_continue(stage):
+        if continue_probe is None or continue_probe():
+            return True
+        print(json.dumps({"status": "scheduled_probe_window_closed",
+                          "stage": stage, "writes": 0,
+                          "further_source_acquisition": "NOT_RUN"}), flush=True)
+        return False
+
+    if not may_continue("before_index"):
+        return
     print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
     present = set()
     for table in (races, runners):
@@ -755,7 +765,14 @@ def probe_published_results(day, races, runners, *, past_only=False):
                               "inspected_dates": inspected,
                               "reason_code": reason, **details, "writes": 0}), flush=True)
             raise
-    for results in checked_index():
+    index = iter(checked_index())
+    while True:
+        if not may_continue("before_next_index_date"):
+            return
+        try:
+            results = next(index)
+        except StopIteration:
+            break
         inspected += 1
         result_day = next(iter(results))[:10]
         print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
@@ -772,6 +789,8 @@ def probe_published_results(day, races, runners, *, past_only=False):
         return
 
     for key in pending[:12]:
+        if not may_continue("before_result_candidate"):
+            return
         url = results[key]
         if past_only:
             from jra_result import validate_past_result_write
@@ -931,6 +950,45 @@ def test_scheduled_ledger_read_gate():
     print("P0_JRA_LATE_FULL_LEDGER_READ_SKIP_OK")
 
 
+def test_scheduled_probe_window_recheck():
+    from contextlib import redirect_stdout
+    from datetime import date
+    from io import StringIO
+    from unittest.mock import Mock, patch
+    day = date(2026, 12, 12)
+    key = "2026-12-11-HANSHIN-01"
+    ledger = [["レースID"]]
+    for past_only in (True, False):
+        for decisions, expected_stage, index_calls in (
+                ([False], "before_index", 0),
+                ([True, False], "before_next_index_date", 0),
+                ([True, True, False], "before_result_candidate", 1)):
+            with patch("jra_result.iter_published_result_days",
+                       return_value=iter([{key: "unused"}])) as index, patch(
+                       "jra_result.candidate_from_url") as candidate:
+                log = StringIO()
+                with redirect_stdout(log):
+                    assert probe_published_results(
+                        day, ledger, ledger, past_only=past_only,
+                        continue_probe=Mock(side_effect=decisions)) is None
+                event = json.loads(log.getvalue().splitlines()[-1])
+                assert event == {"status": "scheduled_probe_window_closed",
+                                 "stage": expected_stage, "writes": 0,
+                                 "further_source_acquisition": "NOT_RUN"}
+                assert index.call_count == index_calls
+                candidate.assert_not_called()
+        # A candidate failure must not cause a second fetch once the window closes.
+        with patch("jra_result.iter_published_result_days",
+                   return_value=iter([{key: "first", "2026-12-11-HANSHIN-02": "second"}])), patch(
+                   "jra_result.candidate_from_url", side_effect=ValueError("synthetic hold")) as candidate:
+            with redirect_stdout(StringIO()):
+                assert probe_published_results(
+                    day, ledger, ledger, past_only=past_only,
+                    continue_probe=Mock(side_effect=[True, True, True, False])) is None
+            candidate.assert_called_once()
+    print("P0_JRA_SCHEDULED_PROBE_WINDOW_RECHECK_OK")
+
+
 def test_scheduled_past_guard():
     from contextlib import redirect_stdout
     from io import StringIO
@@ -1066,9 +1124,14 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     if scheduled_intake:
         now = datetime.now(ZoneInfo("Asia/Tokyo"))
         timing("gate_observed", now)
+        def continue_probe():
+            current = datetime.now(ZoneInfo("Asia/Tokyo"))
+            return current.date() == now.date() and scheduled_write_gate(specification, current)[1]
         return run_scheduled_past_intake(specification, now,
-            lambda: probe_published_results(now.date(), races, runners, past_only=True),
-            main, lambda: probe_published_results(now.date(), races, runners))
+            lambda: probe_published_results(now.date(), races, runners, past_only=True,
+                                            continue_probe=continue_probe),
+            main, lambda: probe_published_results(now.date(), races, runners,
+                                                  continue_probe=continue_probe))
 
     if scheduled_probe or past_probe:
         selected = probe_published_results(datetime.now(ZoneInfo("Asia/Tokyo")).date(), races, runners, past_only=past_probe)
@@ -1092,6 +1155,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
         from save_result import (RACE_TAB, RUNNERS_TAB, WriteOutcomeUnknown,
                                  PostWriteVerificationUnconfirmed)
 
+        if scheduled_write and not scheduled_write_allowed(
+                read("'現行仕様'!A1:B13"), datetime.now(ZoneInfo("Asia/Tokyo"))):
+            raise ValueError("Scheduled write authorization revoked or window closed; no source reacquisition")
         candidate = read_official_candidate()
         race = dict(zip(races[0], candidate["race"]))
         if race["開催日"] >= race["取得日"]:
@@ -2219,6 +2285,7 @@ if __name__ == "__main__":
         test_connected_past_save()
         test_scheduled_past_guard()
         test_scheduled_ledger_read_gate()
+        test_scheduled_probe_window_recheck()
         test_scheduled_stage_timing()
         test_targeted_replay()
         print("scheduled save preflight cases:", test_preview_save_readiness())
