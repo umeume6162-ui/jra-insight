@@ -61,6 +61,17 @@ def _compare_validated(races, runners, candidate, state):
             "writes": 0}
 
 
+def report_verified_replay(races, runners, candidate):
+    """Diagnostic after existing successful targeted replay; never re-fetch."""
+    import json
+    report = _compare_validated(races, runners, candidate, "already_saved")
+    report.update(formalPass=False, scope="existing_verified_replay")
+    print("V2_JRA_LIVE_REPLAY " + json.dumps(report, sort_keys=True))
+    if not report["replayAgreement"]:
+        raise ValueError("V2 replay comparison differs; no writes")
+    return report
+
+
 def compare_saved_source(races, runners, key, fetch_candidate):
     """One existing official replay, then V2 comparison of the same candidate.
 
