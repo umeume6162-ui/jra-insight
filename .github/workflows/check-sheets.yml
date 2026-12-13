@@ -62,6 +62,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Record scheduled runner timing (no connected access)
+        if: github.event_name == 'schedule'
+        shell: bash
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import json
+          import os
+          now = datetime.now(ZoneInfo("Asia/Tokyo"))
+          nominal = now.replace(hour=19, minute=17, second=0, microsecond=0)
+          # Compare with the same local date only; the scheduler's intended
+          # occurrence is not available here. Do not infer it across midnight.
+          print(json.dumps({"status": "scheduled_runner_timing",
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "runner_observed_at": now.isoformat(),
+              "same_day_nominal": nominal.isoformat(),
+              "same_day_offset_seconds": int((now-nominal).total_seconds()),
+              "in_write_window": now.hour == 19 and 17 <= now.minute < 30,
+              "writes": 0}, sort_keys=True))
+          PY
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -121,6 +142,54 @@ jobs:
           replay = text.split("      - name: Reconcile one saved result with JRA\n", 1)[1].split("\n      - name:", 1)[0]
           assert "(github.actor == 'umeume6162-ui' &&" in replay
           print("JRA_REPLAY_OWNER_AND_EXCLUSIVITY_GUARDS_OK")
+          PY
+      - name: Reject unauthorized or mixed explicit save before connected operations
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+           (contains(github.event.head_commit.message, 'JRA-Save-Result:') ||
+            contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:')) &&
+           (github.actor != 'umeume6162-ui' ||
+            (contains(github.event.head_commit.message, 'JRA-Save-Result:') &&
+             contains(github.event.head_commit.message, 'JRA-Accept-Past-Save:')) ||
+            contains(github.event.head_commit.message, 'JRA-Prediction-Audit-Blob:') ||
+            contains(github.event.head_commit.message, 'JRA-Replay-Race:') ||
+            contains(github.event.head_commit.message, '[verify-jra-replay]') ||
+            contains(github.event.head_commit.message, '[verify-jra-source]') ||
+            contains(github.event.head_commit.message, '[verify-jra-writer]') ||
+            contains(github.event.head_commit.message, '[probe-jra-readonly]') ||
+            contains(github.event.head_commit.message, '[probe-jra-past-readonly]'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.save_result &&
+           (github.ref != 'refs/heads/main' || github.actor != 'umeume6162-ui' ||
+            inputs.probe_published_results || inputs.replay_race_id != ''))
+        run: |
+          echo 'Explicit save requires owner/main and exclusive mode; no ledger writes'
+          exit 1
+      - name: Test explicit save guard placement
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          lines = Path(".github/workflows/check-sheets.yml").read_text().splitlines()
+          starts = [i for i, line in enumerate(lines) if re.match(r"^      - (name:|run:|uses:)", line)]
+          def step(name):
+              label = "      - name: " + name
+              matches = [i for i in starts if lines[i] == label]
+              assert len(matches) == 1, name
+              index = matches[0]
+              end = next((i for i in starts if i > index), len(lines))
+              return index, "\n".join(lines[index:end])
+          guard_index, guard = step("Reject unauthorized or mixed explicit save before connected operations")
+          tokens = ("github.actor != 'umeume6162-ui'", "JRA-Save-Result:", "JRA-Accept-Past-Save:", "JRA-Prediction-Audit-Blob:", "JRA-Replay-Race:", "[verify-jra-replay]", "[verify-jra-source]", "[verify-jra-writer]", "[probe-jra-readonly]", "[probe-jra-past-readonly]", "inputs.probe_published_results", "inputs.replay_race_id", "exit 1")
+          missing = [token for token in tokens if token not in guard]
+          assert not missing, "Missing guard tokens: " + repr(missing)
+          for name in ("Reconcile deployed predictions with original Sheets (read-only)", "Retrieve and check a published result without saving", "Accept one explicitly authorized auto-selected past result", "Save one explicitly selected past JRA result"):
+              assert guard_index < step(name)[0], name
+          _, direct = step("Save one explicitly selected past JRA result")
+          for token in ("github.actor == 'umeume6162-ui'", "validate_past_result_write", "validate_result_pair"):
+              assert token in direct, token
+          manual = "\n".join(lines)
+          assert '[ "$GITHUB_ACTOR" != umeume6162-ui ]' in manual
+          print("JRA_EXPLICIT_SAVE_OWNER_AND_EXCLUSIVITY_OK")
           PY
       - name: Reject mixed prediction audit and intake modes
         if: >-
@@ -314,6 +383,7 @@ jobs:
       - name: Save one explicitly selected past JRA result
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.actor == 'umeume6162-ui' &&
           contains(github.event.head_commit.message, 'JRA-Save-Result:')
         env:
           JRA_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
@@ -346,8 +416,8 @@ jobs:
           PYTHON
       - run: |
           if [ "$JRA_SAVE_RESULT" = true ]; then
-            if [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "Result writes require main"
+            if [ "$GITHUB_REF" != refs/heads/main ] || [ "$GITHUB_ACTOR" != umeume6162-ui ]; then
+              echo "Result writes require owner/main"
               exit 1
             fi
             PYTHONPATH=scripts python - <<'PYTHON'
