@@ -965,7 +965,17 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
         report("save_and_reread", "started", tabs=[RACE_TAB, RUNNERS_TAB])
         try:
-            receipt = save_result(candidate, read_ledgers, sheet_ids, append)
+            # Explicit single-race write only. The scheduled path stays unchanged.
+            guard = None
+            if not scheduled_write:
+                from pathlib import Path
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v2"))
+                from sport_adapter import prepare_append_check
+                guard = prepare_append_check
+            receipt = save_result(candidate, read_ledgers, sheet_ids, append, append_guard=guard)
+            if guard is not None:
+                receipt["v2SaveVerification"] = (
+                    "NOT_RUN_EXISTING" if receipt["already_saved"] else "VERIFIED_SAVED")
         except PostWriteVerificationUnconfirmed as exc:
             report("save_and_reread", "write_outcome_unconfirmed",
                    tabs=[RACE_TAB, RUNNERS_TAB], append_attempted=True,

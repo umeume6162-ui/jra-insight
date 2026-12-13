@@ -78,7 +78,7 @@ def append_request(sheet_id, header, records):
     return {"appendCells": {"sheetId": sheet_id, "rows": rows, "fields": "userEnteredValue"}}
 
 
-def save_result(candidate, read_ledgers, sheet_ids, append):
+def save_result(candidate, read_ledgers, sheet_ids, append, *, append_guard=None):
     """Recheck existing keys immediately before a single write for both tabs."""
     races, runners = read_ledgers()
     for ledger, fields in ((races, {"レースID", "頭数", "取得日", "出典URL"}),
@@ -105,6 +105,9 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
             raise ValueError("Existing race differs from the official result or is incomplete")
         return {**plan, "verified_race_rows": 1, "verified_runner_rows": len(horses), "already_saved": True}
 
+    # Optional V2 guard runs on the same fresh snapshot, only for a new race.
+    # It cannot authorize a write or override the legacy checks above.
+    verify_v2 = append_guard(races, runners, candidate) if append_guard else None
     requests = [
         append_request(sheet_ids[RACE_TAB], races[0], [race]),
         append_request(sheet_ids[RUNNERS_TAB], runners[0], horses),
@@ -131,6 +134,8 @@ def save_result(candidate, read_ledgers, sheet_ids, append):
                 or after["runner_rows"] != before["runner_rows"] + len(horses)
                 or any(value for name, value in after.items() if name not in {"races", "runner_rows"})):
             raise ValueError("Post-write whole-ledger delta or quality check failed")
+        if verify_v2 is not None:
+            verify_v2(saved_races, saved_runners)
     except (Exception, SystemExit) as exc:
         # Even a successful HTTP response is not verified persistence.
         # This scope starts only after the append attempt. Never retry here.

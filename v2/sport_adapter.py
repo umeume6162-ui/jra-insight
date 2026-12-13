@@ -6,7 +6,7 @@ Canonical comparison is not a raw post-write audit or proof of official provenan
 from datetime import date
 from decimal import Decimal
 
-from intake_contract import Row, plan_unit
+from intake_contract import Decision, Row, plan_unit, verify_snapshot
 from check_sheets import preview_save_readiness, verify_saved_result
 from save_result import MATCH_EXCEPTIONS, cell, normalized
 
@@ -43,17 +43,36 @@ def compare_candidate(day, races, runners, candidate):
     return _compare_validated(races, runners, candidate, state)
 
 
-def _compare_validated(races, runners, candidate, state):
-    def compare(replay=False):
-        before = {"races": ledger_rows(races[0], races[1:], replay=replay),
-                  "runners": ledger_rows(runners[0], runners[1:], True, replay=replay)}
-        proposed = {"races": ledger_rows(races[0], [candidate["race"]], replay=replay),
-                    "runners": ledger_rows(runners[0], candidate["runners"], True, replay=replay)}
-        return plan_unit(before, proposed)
+def _snapshot(races, runners, *, replay=False):
+    return {"races": ledger_rows(races[0], races[1:], replay=replay),
+            "runners": ledger_rows(runners[0], runners[1:], True, replay=replay)}
 
-    plan = compare()
+
+def _candidate_plan(races, runners, candidate, *, replay=False):
+    proposed = _snapshot([races[0], candidate["race"]],
+                         [runners[0], *candidate["runners"]], replay=replay)
+    return plan_unit(_snapshot(races, runners, replay=replay), proposed)
+
+
+def prepare_append_check(races, runners, candidate):
+    """Additional comparison only, called by the existing guarded writer."""
+    plan = _candidate_plan(races, runners, candidate)
+    if plan.decision != Decision.APPEND_CANDIDATE:
+        raise ValueError("V2 new append plan rejected; no write")
+    headers = (tuple(races[0]), tuple(runners[0]))
+
+    def verify(after_races, after_runners):
+        if (tuple(after_races[0]), tuple(after_runners[0])) != headers:
+            raise ValueError("V2 append header changed")
+        if verify_snapshot(plan, _snapshot(after_races, after_runners)) != Decision.VERIFIED_SAVED:
+            raise ValueError("V2 append re-read unconfirmed")
+    return verify
+
+
+def _compare_validated(races, runners, candidate, state):
+    plan = _candidate_plan(races, runners, candidate)
     expected = "APPEND_CANDIDATE" if state == "preflight_pass" else "VERIFIED_NO_CHANGE"
-    replay_plan = compare(replay=True) if state == "already_saved" else None
+    replay_plan = _candidate_plan(races, runners, candidate, replay=True) if state == "already_saved" else None
     return {"legacy": state, "v2": plan.decision.value,
             "reason": plan.reason, "agreement": plan.decision.value == expected,
             "replayComparison": replay_plan.decision.value if replay_plan else None,
@@ -150,7 +169,37 @@ def self_test():
     fetch.side_effect = ValueError("source unavailable")
     assert compare_saved_source([full_header, saved_race], [hh, *saved_horses],
                                 saved_key, fetch)["v2"] == "NOT_RUN"
-    print("V2_JRA_ADAPTER_OK: strict/replay separation and single source callback")
+    from save_result import RACE_TAB, RUNNERS_TAB, save_result, PostWriteVerificationUnconfirmed
+    ids = {RACE_TAB: 1, RUNNERS_TAB: 2}
+    empty = ([rh], [hh])
+    complete = ([rh, race], [hh, *horses])
+    read = Mock(side_effect=[empty, complete])
+    append = Mock()
+    receipt = save_result(candidate, read, ids, append, append_guard=prepare_append_check)
+    assert receipt["writes"] == 3 and read.call_count == 2
+    append.assert_called_once()
+    guard = Mock(side_effect=ValueError("rejected"))
+    append = Mock()
+    try:
+        save_result(candidate, Mock(return_value=empty), ids, append, append_guard=guard)
+    except ValueError:
+        append.assert_not_called()
+    else:
+        raise AssertionError("Rejected V2 plan reached append")
+    # Legacy accepts runner ordering; V2 requires the planned snapshot order.
+    append = Mock()
+    try:
+        save_result(candidate, Mock(side_effect=[empty, ([rh, race], [hh, *reversed(horses)])]),
+                    ids, append, append_guard=prepare_append_check)
+    except PostWriteVerificationUnconfirmed:
+        append.assert_called_once()
+    else:
+        raise AssertionError("V2 post-write mismatch accepted")
+    append = Mock()
+    assert save_result(candidate, Mock(return_value=complete), ids, append,
+                       append_guard=prepare_append_check)["already_saved"]
+    append.assert_not_called()
+    print("V2_JRA_ADAPTER_OK: guarded mock append, prewrite rejection, unconfirmed reread, no-op replay")
 
 
 if __name__ == "__main__":
