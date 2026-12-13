@@ -182,7 +182,7 @@ jobs:
           tokens = ("github.actor != 'umeume6162-ui'", "JRA-Save-Result:", "JRA-Accept-Past-Save:", "JRA-Prediction-Audit-Blob:", "JRA-Replay-Race:", "[verify-jra-replay]", "[verify-jra-source]", "[verify-jra-writer]", "[probe-jra-readonly]", "[probe-jra-past-readonly]", "inputs.probe_published_results", "inputs.replay_race_id", "exit 1")
           missing = [token for token in tokens if token not in guard]
           assert not missing, "Missing guard tokens: " + repr(missing)
-          for name in ("Reconcile deployed predictions with original Sheets", "Retrieve and check a published result without saving", "Accept one explicitly authorized auto-selected past result", "Save one explicitly selected past JRA result"):
+          for name in ("Reconcile deployed predictions with original Sheets (read-only)", "Retrieve and check a published result without saving", "Accept one explicitly authorized auto-selected past result", "Save one explicitly selected past JRA result"):
               assert guard_index < step(name)[0], name
           _, direct = step("Save one explicitly selected past JRA result")
           for token in ("github.actor == 'umeume6162-ui'", "validate_past_result_write", "validate_result_pair"):
