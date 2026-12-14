@@ -27,3 +27,10 @@ PR #52 main 85674a3、統合後CI [49115631011](https://github.com/umeume6162-ui
 
 ### 個別結果の公開条件確認（2026-12-14）
 [JRA公式「ご利用に際して」](https://www.jra.go.jp/use/) のホームページ範囲・リンク・著作権保護の記述を確認。PCサイトの個別結果データを継続的に再配信できる明示的許諾は当該ページでは確認できない。映像二次利用の申請条件を結果データの包括許可と解釈しない。app.jra.jp は同ページで列挙するホームページ範囲外のため別途適用条件の確認が必要。公開候補はHOLDのまま。公式サイトの公開情報であること・取得可能であることを再配信許可と扱わない。今回のオフライン検査は公式URLトークンと開催日・場・開催回・日次・Rの整合、未来取得日、連続馬番を確認する。再配信の法的可否を断定せず、権利条件・機密混入検査・実原本接続の受入まで公開を有効化しない。原典結果の追加取得なし。
+
+## P0移行：実保存・再処理と定時受入の区別（2026-12-14）
+- [明示過去1R保存 run 49101888042](https://github.com/umeume6162-ui/jra-insight/actions/runs/49101888042)、job151041674107：2026-12-13 20:06 JST、2026-12-12-CHUKYO-01。公式原典14頭検査、全レース台帳1行・全出走馬成績14行の追加、保存後再読1/14行、writes=15、v2SaveVerification=VERIFIED_SAVED。明示選定経路の実受入であり定時保存ではない。
+- [保存済み再処理 run 49104612889](https://github.com/umeume6162-ui/jra-insight/actions/runs/49104612889)、job151050248686：同一R、20:35 JST、verified_race_rows=1、verified_runner_rows=14、writes=0、already_saved=true、replayAgreement=true、replayComparison=VERIFIED_NO_CHANGE。V2新規書込判定は既存キーのためPREWRITE_REJECTED、agreement=false、formalPass=false。再処理一致を新規書込許可や公開PASSに読み替えない。
+- [定時 run 49104965422](https://github.com/umeume6162-ui/jra-insight/actions/runs/49104965422)、job151051404371：12/13 20:39:51 JSTにpermission_enabled=false、in_write_window=false、writes=0。当時の実行は当日候補を読み取ったがheld_date。19:17予定の実際の書込受入ではない。後続PR #54以降の時間外原典取得制限と混同しない。
+- PR #58 main 37ffed86af0e、[PR CI 49276637555](https://github.com/umeume6162-ui/jra-insight/actions/runs/49276637555)・[統合後CI 49276820689](https://github.com/umeume6162-ui/jra-insight/actions/runs/49276820689) 合格、現行仕様B12同期済み。全レース台帳の全量読取後、全出走馬成績の全量読取開始前に既存19:17〜19:29 JST枠を再検査。終了後はscheduled_second_ledger_read_skipped、full_ledgers=INCOMPLETE、runner_ledger_read=NOT_RUN、source_acquisition=NOT_RUN、writes=0。許可行有無双方の19:29:59→19:30合成境界検査。改修後の定時実接続・実書込成功は未確認。
+現行仕様B11の書込許可行・定時枠・他担当競合・実手動再処理の受入条件を維持し、旧GAS停止や公開許可の根拠にはしない。本記録作成では追加原典取得・原本書込・定時変更なし。
