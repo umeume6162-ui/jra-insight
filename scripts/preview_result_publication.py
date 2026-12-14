@@ -5,15 +5,16 @@ ledger snapshot. This module never fetches, writes, prints rows or publishes.
 Source provenance and reuse terms must be accepted independently before any
 connected integration; a structurally valid projection is not that acceptance.
 """
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 import json
 import re
 import sys
 
-from jra_result import TRACKS, NONSTARTERS, result_url, validate_past_result_write
+from jra_result import TRACKS, NONSTARTERS, result_race_token, validate_past_result_write
 from save_result import RACE_TAB, RUNNERS_TAB, cell, save_result
 
-RACE_FIELDS = ("レースID", "開催日", "競馬場", "R", "頭数", "勝ち時計", "取得日", "出典URL", "検証状態")
+RACE_FIELDS = ("レースID", "開催日", "競馬場", "R", "頭数", "勝ち時計", "取得日", "出典URL", "検証状態", "開催回", "日次")
 RUNNER_FIELDS = ("レースID", "馬ID", "馬番", "馬名", "着順", "取得日", "出典URL")
 
 
@@ -27,6 +28,7 @@ def fields(header, row, required):
 
 def preview(races, runners, candidate, key, *, today=None):
     """Project only whitelisted fields after the existing full replay comparison."""
+    today = today if today is not None else datetime.now(ZoneInfo('Asia/Tokyo')).date()
     validate_past_result_write(key, today=today)
     rh, hh = races[0], runners[0]
     race = fields(rh, candidate["race"], RACE_FIELDS)
@@ -35,9 +37,18 @@ def preview(races, runners, candidate, key, *, today=None):
             or not race["R"].isdecimal() or int(race["R"]) != int(key[-2:])
             or not race["頭数"].isdecimal() or not 1 <= int(race["頭数"]) <= 18):
         raise ValueError("Race identity or count differs")
-    result_url(race["出典URL"])
-    if date.fromisoformat(race["取得日"]) < date.fromisoformat(key[:10]):
-        raise ValueError("Acquisition date precedes race")
+    # Match the existing official parser's token, not merely the allowed host.
+    event = date.fromisoformat(key[:10])
+    for field in ("開催回", "日次"):
+        if not re.fullmatch(r"[0-9]{1,2}", race[field]) or not 1 <= int(race[field]) <= 99:
+            raise ValueError("Invalid meeting number or day")
+    track_code = tuple(TRACKS).index(race["競馬場"]) + 1
+    expected_token = (f"{track_code:02d}{event.year:04d}{int(race['開催回']):02d}"
+                      f"{int(race['日次']):02d}{int(key[-2:]):02d}{event:%Y%m%d}")
+    if result_race_token(race["出典URL"]) != expected_token:
+        raise ValueError("Official result URL differs from race identity")
+    if not event <= date.fromisoformat(race["取得日"]) <= today:
+        raise ValueError("Acquisition date outside race-to-observation interval")
     if not race["勝ち時計"]:
         raise ValueError("Winning time missing")
     projected = []
@@ -58,7 +69,7 @@ def preview(races, runners, candidate, key, *, today=None):
         projected.append({"number": int(horse["馬番"]), "horseId": horse["馬ID"],
                           "name": horse["馬名"], "finishRaw": finish})
     if (not projected or len(projected) > 18
-            or len({r["number"] for r in projected}) != len(projected)
+            or {r["number"] for r in projected} != set(range(1, len(projected) + 1))
             or len({r["horseId"] for r in projected}) != len(projected)
             or sum(r["finishRaw"] not in NONSTARTERS for r in projected) != int(race["頭数"])):
         raise ValueError("Incomplete or duplicate runners")
@@ -84,7 +95,7 @@ def self_test():
     url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010320261205/4C"
     rh = list(RACE_FIELDS) + ["非公開備考"]
     hh = list(RUNNER_FIELDS) + ["非公開備考"]
-    race = [key, key[:10], "中京", "3", "2", "1:00.0", "2026-12-06", url, "候補", "PRIVATE_SENTINEL"]
+    race = [key, key[:10], "中京", "3", "2", "1:00.0", "2026-12-06", url, "候補", "4", "1", "PRIVATE_SENTINEL"]
     horses = [[key, f"202410000{i}", str(i), f"合成馬{i}", finish, "2026-12-06", url, "PRIVATE_SENTINEL"]
               for i, finish in enumerate(("1", "2", "取消"), 1)]
     candidate = {"race": race, "runners": horses}
@@ -114,7 +125,27 @@ def self_test():
     rejected(lambda: check(c))
     c = deepcopy(candidate); c["runners"][0][4] = "2"
     rejected(lambda: check(c))
-    print("JRA_RESULT_PUBLICATION_PREVIEW_OK: replay, nonstarter, allowlist, 12 rejection cases, no publish")
+    # Reject inconsistent inputs even when the supplied stored rows and
+    # candidate are identical; replay equality alone cannot establish provenance.
+    for wrong in (url.replace("04010320261205", "04010420261205"),
+                  url.replace("04010320261205", "04010320261206"),
+                  url.replace("10072026", "10062026")):
+        c = deepcopy(candidate)
+        c["race"][rh.index("出典URL")] = wrong
+        for row in c["runners"]:
+            row[hh.index("出典URL")] = wrong
+        rejected(lambda: check(c, [rh, c["race"]], [hh, *c["runners"]]))
+    for field, value in (("開催回", "5"), ("日次", "2"), ("取得日", "2026-12-15")):
+        c = deepcopy(candidate)
+        c["race"][rh.index(field)] = value
+        if field == "取得日":
+            for row in c["runners"]:
+                row[hh.index(field)] = value
+        rejected(lambda: check(c, [rh, c["race"]], [hh, *c["runners"]]))
+    c = deepcopy(candidate)
+    c["runners"][-1][hh.index("馬番")] = "4"
+    rejected(lambda: check(c, [rh, c["race"]], [hh, *c["runners"]]))
+    print("JRA_RESULT_PUBLICATION_PREVIEW_OK: replay, nonstarter, allowlist, 19 rejection cases, no publish")
 
 
 if __name__ == "__main__":
