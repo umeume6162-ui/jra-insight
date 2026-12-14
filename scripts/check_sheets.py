@@ -907,19 +907,31 @@ def run_scheduled_past_intake(spec, now, select, persist, readonly):
     return persist(source_url=url, expected_key=key, write=True, scheduled_write=True)
 
 
-def read_scheduled_ledgers(spec, now, read_ledgers, timing):
-    """After validating the headers, skip full tables outside the P0 window."""
-    _, in_write_window = scheduled_write_gate(spec, now)
-    if not in_write_window:
-        timing("gate_observed", now)
-        print(json.dumps({"status": "scheduled_full_ledger_read_skipped",
-                          "ledger_headers": "VERIFIED", "full_ledgers": "NOT_RUN",
-                          "writes": 0}), flush=True)
+def read_scheduled_ledgers(spec, now, read_races, read_runners, timing, clock):
+    """After validating headers, recheck the P0 window before each full table."""
+    def stop(observed, first_read=False):
+        timing("gate_observed", observed)
+        if first_read:
+            print(json.dumps({"status": "scheduled_second_ledger_read_skipped",
+                              "ledger_headers": "VERIFIED", "full_ledgers": "INCOMPLETE",
+                              "race_ledger_read": "COMPLETED", "runner_ledger_read": "NOT_RUN",
+                              "writes": 0}), flush=True)
+        else:
+            print(json.dumps({"status": "scheduled_full_ledger_read_skipped",
+                              "ledger_headers": "VERIFIED", "full_ledgers": "NOT_RUN",
+                              "writes": 0}), flush=True)
         def forbidden(*args, **kwargs):
             raise AssertionError("Outside-window callback must not be called")
-        run_scheduled_past_intake(spec, now, forbidden, forbidden, forbidden)
+        run_scheduled_past_intake(spec, observed, forbidden, forbidden, forbidden)
         return None
-    return read_ledgers()
+
+    if not scheduled_write_gate(spec, now)[1]:
+        return stop(now)
+    races = read_races()
+    observed = clock()
+    if not scheduled_write_gate(spec, observed)[1]:
+        return stop(observed, first_read=True)
+    return races, read_runners()
 
 
 def test_scheduled_ledger_read_gate():
@@ -932,22 +944,44 @@ def test_scheduled_ledger_read_gate():
     for marker in ("test", SCHEDULED_WRITE_MARKER):
         op[1] = marker
         for late in (day.replace(minute=16), day.replace(minute=30), day.replace(hour=20)):
-            read, timing = Mock(), Mock()
+            read_races, read_runners, timing, clock = Mock(), Mock(), Mock(), Mock()
             log = StringIO()
             with redirect_stdout(log):
-                assert read_scheduled_ledgers(spec, late, read, timing) is None
-            read.assert_not_called()
+                assert read_scheduled_ledgers(spec, late, read_races, read_runners, timing, clock) is None
+            read_races.assert_not_called()
+            read_runners.assert_not_called()
+            clock.assert_not_called()
             timing.assert_called_once_with("gate_observed", late)
             events = [json.loads(line) for line in log.getvalue().splitlines()]
             assert events[0]["full_ledgers"] == "NOT_RUN"
             assert events[1]["source_acquisition"] == "NOT_RUN"
             assert events[0]["writes"] == events[1]["writes"] == 0
         for inside in (day, day.replace(minute=29, second=59)):
-            read, timing = Mock(return_value=([], [])), Mock()
-            assert read_scheduled_ledgers(spec, inside, read, timing) == ([], [])
-            read.assert_called_once_with()
+            read_races, read_runners = Mock(return_value=[["race"]]), Mock(return_value=[["runner"]])
+            timing, clock = Mock(), Mock(return_value=inside)
+            assert read_scheduled_ledgers(spec, inside, read_races, read_runners, timing, clock) == ([["race"]], [["runner"]])
+            read_races.assert_called_once_with()
+            read_runners.assert_called_once_with()
+            clock.assert_called_once_with()
             timing.assert_not_called()
+        # A full race-table response can cross the closing boundary. Do not
+        # fetch the second table or treat the partial read as a complete pair.
+        late = day.replace(minute=30)
+        read_races, read_runners, timing = Mock(return_value=[["race"]]), Mock(), Mock()
+        log = StringIO()
+        with redirect_stdout(log):
+            assert read_scheduled_ledgers(spec, day.replace(minute=29, second=59),
+                                          read_races, read_runners, timing, Mock(return_value=late)) is None
+        read_races.assert_called_once_with()
+        read_runners.assert_not_called()
+        timing.assert_called_once_with("gate_observed", late)
+        events = [json.loads(line) for line in log.getvalue().splitlines()]
+        assert events[0]["full_ledgers"] == "INCOMPLETE"
+        assert events[0]["runner_ledger_read"] == "NOT_RUN"
+        assert events[1]["source_acquisition"] == "NOT_RUN"
+        assert events[0]["writes"] == events[1]["writes"] == 0
     print("P0_JRA_LATE_FULL_LEDGER_READ_SKIP_OK")
+    print("P0_JRA_SECOND_LEDGER_BOUNDARY_OK")
 
 
 def test_scheduled_probe_window_recheck():
@@ -1112,7 +1146,9 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     report("ledger_headers", "verified")
     if scheduled_intake:
         tables = read_scheduled_ledgers(
-            specification, datetime.now(ZoneInfo("Asia/Tokyo")), read_ledgers, timing)
+            specification, datetime.now(ZoneInfo("Asia/Tokyo")),
+            lambda: read("'全レース台帳'!A:Z"), lambda: read("'全出走馬成績'!A:AA"),
+            timing, lambda: datetime.now(ZoneInfo("Asia/Tokyo")))
         if tables is None:
             return
         races, runners = tables
