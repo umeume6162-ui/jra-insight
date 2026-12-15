@@ -244,6 +244,29 @@ def scheduled_self_test():
     else:
         raise AssertionError("deadline treated as success")
     cap.assert_not_called()
+    # 36 published races across three venues, synthetic inputs only.
+    from unittest.mock import patch
+    keys=[f"2026-12-19-{track}-{number:02d}" for track in ("CHUKYO","HANSHIN","NAKAYAMA") for number in range(1,13)]
+    cards={k:k for k in keys}
+    store={}
+    fake=Mock()
+    fake.ensure.side_effect=lambda:dict(store)
+    fake.read.side_effect=lambda:dict(store)
+    def save_test(url, **kwargs):
+        assert url not in store
+        store[url]=["synthetic test only"]
+        return "VERIFIED_SAVED"
+    with patch(__name__+".card_identity",side_effect=lambda url:url):
+        for n in (12,24,36):
+            report=scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
+                             capture_card=save_test,monotonic=lambda:0)
+            assert len(store)==n and report["saved"]==12
+            assert len(report["pending_keys"])==36-n
+            assert report["all_listed_verified"]==(n==36)
+        report=scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
+                         capture_card=save_test,monotonic=lambda:0)
+        assert report["saved"]==0 and report["attempted"]==0
+    print("RI3_PRERACE_36_RACE_BATCH_SELF_TEST_OK")
     print("RI3_PRERACE_SCHEDULED_SELF_TEST_OK")
 
 
