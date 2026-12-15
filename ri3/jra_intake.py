@@ -8,10 +8,8 @@ import hashlib
 import json
 import os
 import re
-import sys
 import time
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -141,8 +139,7 @@ class Ledger:
         return "VERIFIED_SAVED"
 
 def run(acceptance):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    from jra_result import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
+    from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
     start_date = None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"])
     if start_date is not None and now().date() < start_date:
         print(canonical({"status":"BEFORE_CUTOVER","writes":0}))
