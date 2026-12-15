@@ -2606,3 +2606,5 @@ if __name__ == "__main__":
     else:
         raise SystemExit("Usage: check_sheets.py [--self-test | --audit-prediction-result FILE | --study-corners FILE | --audit-past-form FILE | --audit-past-form-public FILE | --candidate FILE | --official-result URL RACE_ID [MOBILE_URL] | --save-official-result URL RACE_ID [MOBILE_URL] | --probe-published-results | --scheduled-past-intake | --probe-past-save-ready | --accept-past-save RACE_ID | --verify-saved-result | --verify-intake-replay [RACE_ID] | --verify-sheets-writer]")
 
+# 2026-12-15 P0 recovery: Nakayama 01 independently reread (1 race, 16 runners).
+# Request the existing read-only next-candidate probe; no writer or schedule change.
