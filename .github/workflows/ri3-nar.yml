@@ -1,0 +1,23 @@
+name: RI3 NAR CSV local acceptance tests
+on:
+  push:
+    paths:
+      - 'ri3/nar/**'
+      - '.github/workflows/ri3-nar.yml'
+  pull_request:
+    paths:
+      - 'ri3/nar/**'
+      - '.github/workflows/ri3-nar.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile ri3/nar/csv_intake.py
+      - run: python ri3/nar/csv_intake.py self-test
