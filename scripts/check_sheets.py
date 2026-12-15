@@ -334,6 +334,14 @@ def test_result_listing():
                 raise AssertionError("Invalid lookback accepted")
     from jra_result import iter_published_result_days
     previous_listing = listing.replace("20261206", "20261205")
+    # A partially fetched date must never be yielded as an official full listing.
+    for decisions, calls in (([False], 0), ([True, False], 1), ([True, True, False], 2)):
+        from unittest.mock import Mock
+        with patch("jra_result.retrieve_document", side_effect=[index, listing]) as retrieve:
+            assert list(iter_published_result_days(date(2026,12,6),
+                         continue_listing=Mock(side_effect=decisions))) == []
+            assert retrieve.call_count == calls
+    print("P0_JRA_INDEX_MEETING_DEADLINE_OK")
     with patch("jra_result.retrieve_document", side_effect=[previous_meeting + index + future_meeting, listing, previous_listing]) as retrieve:
         days = list(iter_published_result_days(date(2026, 12, 12), check_previous_day=True,
                                                max_lookback_days=7, max_dates=2))
@@ -744,9 +752,12 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
     """
     from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
+    probe_closed = False
     def may_continue(stage):
+        nonlocal probe_closed
         if continue_probe is None or continue_probe():
             return True
+        probe_closed = True
         print(json.dumps({"status": "scheduled_probe_window_closed",
                           "stage": stage, "writes": 0,
                           "further_source_acquisition": "NOT_RUN"}), flush=True)
@@ -774,8 +785,10 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
     index_day = day - timedelta(days=1) if past_only else day
     def checked_index():
         try:
+            options = {"continue_listing": may_continue} if continue_probe is not None else {}
             yield from iter_published_result_days(index_day, check_previous_day=True,
-                                                  max_lookback_days=6 if past_only else 7, max_dates=2)
+                                                  max_lookback_days=6 if past_only else 7, max_dates=2,
+                                                  **options)
         except SourceRetrievalError as exc:
             # The official index/meeting retrieval can fail before any
             # candidate is selected. Record a bounded, explicit failure
@@ -801,6 +814,8 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
         try:
             results = next(index)
         except StopIteration:
+            if probe_closed:
+                return
             break
         inspected += 1
         result_day = next(iter(results))[:10]
@@ -1200,6 +1215,19 @@ def test_scheduled_probe_window_recheck():
                     day, ledger, ledger, past_only=past_only,
                     continue_probe=Mock(side_effect=[True, True, True, False])) is None
             candidate.assert_called_once()
+    # Internal generator deadline must not be reported as no indexed date.
+    def closes_inside(*args, **kwargs):
+        assert not kwargs["continue_listing"]("before_meeting_request")
+        return iter(())
+    with patch("jra_result.iter_published_result_days", side_effect=closes_inside), patch(
+            "jra_result.candidate_from_url") as candidate:
+        log = StringIO()
+        with redirect_stdout(log):
+            assert probe_published_results(day,ledger,ledger,past_only=True,
+                        continue_probe=Mock(side_effect=[True,True,False])) is None
+        assert "no_indexed_date" not in log.getvalue()
+        assert "before_meeting_request" in log.getvalue()
+        candidate.assert_not_called()
     print("P0_JRA_SCHEDULED_PROBE_WINDOW_RECHECK_OK")
 
 
