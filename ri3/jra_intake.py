@@ -232,11 +232,13 @@ def run(acceptance):
                 break
             receipt = ledger.save(row)
             print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
+            if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
+                raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
+            present = ledger.read()
+            if key not in present or (receipt.startswith("VERIFIED") and present[key] != row):
+                raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
             if receipt.startswith("VERIFIED"):
                 saved += 1
-                present[key] = row
-            elif receipt == "ALREADY_PRESENT":
-                present = ledger.read()
     finally:
         print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
                          "held":len(held),"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}), flush=True)
@@ -307,6 +309,31 @@ def self_test():
     assert coverage(listed,listed,set(),cutoff=False,index_complete=True)["all_listed_verified"]
     assert not coverage(listed,listed,set(),cutoff=True,index_complete=False)["all_listed_verified"]
     assert not coverage({}, {},set(),cutoff=False,index_complete=True)["all_listed_verified"]
+    # Run the actual post-cutover orchestration, with synthetic inputs only.
+    from unittest.mock import Mock, patch
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    current=datetime(2026,12,16,20,tzinfo=ZoneInfo("Asia/Tokyo"))
+    newkey="2026-12-16-CHUKYO-01"
+    newrace={**race,"レースID":newkey,"開催日":"2026-12-16"}
+    newrunner={**runner,"レースID":newkey}
+    newrow=row_for(newkey,url,newrace,[newrunner],current.isoformat())
+    led=Mock()
+    led.ensure.return_value={}
+    led.save.return_value="VERIFIED_SAVED"
+    led.read.return_value={newkey:newrow}
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]), patch("jra_source.retrieve_result",return_value="synthetic"), patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
+        run(False)
+        led.save.assert_called_once_with(newrow)
+        led.read.assert_called_once()
+        led.read.return_value={}
+        try:
+            run(False)
+        except RuntimeError as exc:
+            assert str(exc)=="RI3_RESULT_READBACK_UNVERIFIED"
+        else:
+            raise AssertionError("missing readback treated as saved")
+    print("RI3_SCHEDULED_ORCHESTRATION_SELF_TEST_OK")
     print("RI3_SCHEDULED_COVERAGE_SELF_TEST_OK")
     print("RI3_INDEPENDENT_LEDGER_SELF_TEST_OK")
 
