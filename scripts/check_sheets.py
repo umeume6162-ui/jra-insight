@@ -934,6 +934,72 @@ def read_scheduled_ledgers(spec, now, read_races, read_runners, timing, clock):
     return races, read_runners()
 
 
+def read_scheduled_writer_ledgers(spec, read_races, read_runners, clock, *, append_attempted=False):
+    """Bound fresh writer reads, but always permit mandatory post-append verification."""
+    if append_attempted:
+        return read_races(), read_runners()
+    tables = []
+    for stage, reader in (("before_race_ledger", read_races),
+                          ("before_runner_ledger", read_runners)):
+        now = clock()
+        enabled, inside = scheduled_write_gate(spec, now)
+        if not (enabled and inside):
+            print(json.dumps({"status": "scheduled_writer_ledger_read_stopped",
+                              "stage": stage, "checked_at": now.isoformat(),
+                              "permission_enabled": enabled, "in_write_window": inside,
+                              "race_ledger_read": "COMPLETED" if tables else "NOT_RUN",
+                              "runner_ledger_read": "NOT_RUN", "writes": 0}),
+                  flush=True)
+            raise ValueError("Scheduled writer ledger read stopped before append")
+        tables.append(reader())
+    return tuple(tables)
+
+
+def test_scheduled_writer_read_boundary():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import Mock
+    inside = datetime(2026, 12, 12, 19, 29, 59, tzinfo=ZoneInfo("Asia/Tokyo"))
+    late = inside.replace(minute=30, second=0)
+    spec = [["項目", "現行仕様 V1.8"]] + [[item, "test"] for item in SPEC_ITEMS]
+    op = next(row for row in spec if row[0] == "自動運用")
+    for marker, times, first_called in (
+            ("test", [inside], False),
+            (SCHEDULED_WRITE_MARKER, [late], False),
+            (SCHEDULED_WRITE_MARKER, [inside, late], True)):
+        op[1] = marker
+        races, runners = Mock(return_value=[["race"]]), Mock(return_value=[["runner"]])
+        log = StringIO()
+        with redirect_stdout(log):
+            try:
+                read_scheduled_writer_ledgers(spec, races, runners, Mock(side_effect=times))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unsafe pre-append ledger read accepted")
+        assert races.call_count == int(first_called)
+        runners.assert_not_called()
+        event = json.loads(log.getvalue())
+        assert event["writes"] == 0 and event["runner_ledger_read"] == "NOT_RUN"
+        assert event["race_ledger_read"] == ("COMPLETED" if first_called else "NOT_RUN")
+    op[1] = SCHEDULED_WRITE_MARKER
+    races, runners = Mock(return_value=[["race"]]), Mock(return_value=[["runner"]])
+    assert read_scheduled_writer_ledgers(spec, races, runners, Mock(return_value=inside)) == ([["race"]], [["runner"]])
+    races.assert_called_once_with()
+    runners.assert_called_once_with()
+    # A closed window or revoked permission must never prevent verification
+    # after an append attempt, including an unknown HTTP outcome.
+    op[1] = "test"
+    races.reset_mock()
+    runners.reset_mock()
+    clock = Mock(side_effect=AssertionError("Post-append read must not check the gate"))
+    assert read_scheduled_writer_ledgers(spec, races, runners, clock, append_attempted=True) == ([["race"]], [["runner"]])
+    clock.assert_not_called()
+    races.assert_called_once_with()
+    runners.assert_called_once_with()
+    print("P0_JRA_SCHEDULED_WRITER_READ_BOUNDARY_OK")
+
+
 def test_scheduled_ledger_read_gate():
     from contextlib import redirect_stdout
     from io import StringIO
@@ -1140,8 +1206,16 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     for tab in ("全レース台帳", "全出走馬成績"):
         if read(f"'{tab}'!A1:A1") != [["レースID"]]:
             raise SystemExit("Ledger header check failed")
+    append_attempted = False
     def read_ledgers():
-        return read("'全レース台帳'!A:Z"), read("'全出走馬成績'!A:AA")
+        read_races = lambda: read("'全レース台帳'!A:Z")
+        read_runners = lambda: read("'全出走馬成績'!A:AA")
+        if scheduled_write:
+            return read_scheduled_writer_ledgers(
+                specification, read_races, read_runners,
+                lambda: datetime.now(ZoneInfo("Asia/Tokyo")),
+                append_attempted=append_attempted)
+        return read_races(), read_runners()
 
     report("ledger_headers", "verified")
     if scheduled_intake:
@@ -1207,8 +1281,10 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
                      if (p := item["properties"])["title"] in {RACE_TAB, RUNNERS_TAB}}
 
         def append(requests):
+            nonlocal append_attempted
             if scheduled_write and not scheduled_write_allowed(read("'現行仕様'!A1:B13"), datetime.now(ZoneInfo("Asia/Tokyo"))):
                 raise ValueError("Scheduled write authorization revoked or window closed; no append")
+            append_attempted = True
             try:
                 response = session.post(base + ":batchUpdate", json={"requests": requests}, timeout=30)
             except RequestException:
@@ -2321,6 +2397,7 @@ if __name__ == "__main__":
         test_connected_past_save()
         test_scheduled_past_guard()
         test_scheduled_ledger_read_gate()
+        test_scheduled_writer_read_boundary()
         test_scheduled_probe_window_recheck()
         test_scheduled_stage_timing()
         test_targeted_replay()
