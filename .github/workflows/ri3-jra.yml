@@ -23,7 +23,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m py_compile ri3/jra_intake.py
+      - run: python -m pip install lxml requests
+      - run: python -m py_compile ri3/jra_intake.py ri3/jra_source.py
+      - run: PYTHONPATH=ri3 python -c 'from jra_source import validate_result_pair; assert validate_result_pair("https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040520261213/EF") == "07202604040520261213"'
       - run: python ri3/jra_intake.py self-test
   acceptance:
     needs: test
