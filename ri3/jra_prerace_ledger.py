@@ -107,18 +107,18 @@ def initialize():
                      "tab_id":TAB_ID,"mode":"initialize"}),flush=True)
 
 
-def capture(url):
+def capture(url, *, ledger=None, present=None):
     from jra_source import retrieve_document
     key=card_identity(url)
     day=date.fromisoformat(key[:10])
     started=datetime.now(TZ)
     if day<=started.date():
         raise ValueError("RI3_PRIOR_DAY_REQUIRED")
-    ledger=PreraceLedger()
-    present=ledger.ensure()
+    ledger=ledger or PreraceLedger()
+    present=ledger.ensure() if present is None else present
     if key in present:
         print(canonical({"race_id":key,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}))
-        return
+        return "ALREADY_PRESENT_VERIFIED"
     started=datetime.now(TZ)
     if day<=started.date():
         raise ValueError("RI3_PRIOR_DAY_REQUIRED")
@@ -134,6 +134,47 @@ def capture(url):
     receipt=ledger.save(row)
     print(canonical({"race_id":key,"runner_count":int(row[4]),"receipt":receipt,
                      "observation":row[6],"usage":"PRERACE_PRIOR_DAY_ONLY"}),flush=True)
+    return receipt
+
+
+def scheduled():
+    import time
+    from jra_card_discovery import discover
+    from jra_source import SourceRetrievalError
+    start=time.monotonic()
+    listed=discover()
+    if not listed:
+        print(canonical({"status":"RI3_PRERACE_NO_FUTURE_PUBLISHED_CARDS","writes":0}),flush=True)
+        return
+    ledger=PreraceLedger()
+    present=ledger.ensure()
+    pending=sorted(set(listed)-set(present),key=lambda k:(k[:10],int(k[-2:]),k))
+    held=[]
+    saved=0
+    for key in pending[:12]:
+        if time.monotonic()-start>=210:
+            break
+        try:
+            receipt=capture(listed[key],ledger=ledger,present=present)
+        except SourceRetrievalError:
+            print(canonical({"status":"RI3_PRERACE_SOURCE_STOP","race_id":key}),flush=True)
+            raise
+        except (ValueError,KeyError,TypeError):
+            held.append(key)
+            print(canonical({"status":"RI3_PRERACE_HELD","race_id":key}),flush=True)
+            continue
+        if receipt.startswith("VERIFIED"):
+            saved+=1
+        present=ledger.read()
+    missing=sorted(set(listed)-set(present))
+    print(canonical({"status":"RI3_PRERACE_RUN_SUMMARY","listed":len(listed),
+                     "verified_listed":len(listed)-len(missing),"saved":saved,
+                     "pending_keys":missing,"held_keys":held,
+                     "whole_day_completion_proven":False}),flush=True)
+    if held:
+        raise RuntimeError("RI3_PRERACE_HELD")
+    if missing:
+        print("::warning::RI3 published future cards still pending")
 
 
 def self_test():
@@ -180,13 +221,15 @@ def self_test():
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("mode",choices=["self-test","initialize","capture"])
+    p.add_argument("mode",choices=["self-test","initialize","capture","scheduled"])
     p.add_argument("--url")
     args=p.parse_args()
     if args.mode=="self-test":
         self_test()
     elif args.mode=="initialize":
         initialize()
+    elif args.mode=="scheduled":
+        scheduled()
     else:
         if not args.url:
             p.error("published future card URL required")
