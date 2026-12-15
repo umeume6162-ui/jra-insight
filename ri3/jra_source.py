@@ -1,0 +1,439 @@
+"""Retrieve and normalize one official JRA result for private intake."""
+import re
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from unicodedata import normalize
+from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+from zoneinfo import ZoneInfo
+
+from lxml import html
+
+
+HOST = "www.jra.go.jp"
+MOBILE_HOST = "app.jra.jp"
+AGENT = "JRA-INSIGHT-Research/1.0"
+TRACKS = dict(zip(
+    ("札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"),
+    ("SAPPORO", "HAKODATE", "FUKUSHIMA", "NIIGATA", "TOKYO", "NAKAYAMA",
+     "CHUKYO", "KYOTO", "HANSHIN", "KOKURA"),
+))
+NONSTARTERS = ("取消", "除外", "出走取消", "競走除外")
+
+
+class SourceRetrievalError(ValueError):
+    """The official source could not be read under its access policy."""
+
+
+def validate_past_result_write(race_id, *, today=None):
+    """Require one complete race ID from a past JST date before writing."""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-(0[1-9]|1[0-2])", race_id):
+        raise ValueError("Invalid JRA race ID")
+    if today is None:
+        today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    if date.fromisoformat(race_id[:10]) >= today:
+        raise ValueError("Only a past JST race date can be saved")
+
+
+def result_url(url, *, mobile=False):
+    host = MOBILE_HOST if mobile else HOST
+    prefix = "sw01sde" if mobile else "pw01sde"
+    parts = urlsplit(url)
+    query = parse_qs(parts.query)
+    if (parts.scheme != "https" or parts.netloc != host or parts.fragment
+            or parts.path != "/JRADB/accessS.html" or set(query) != {"CNAME"}
+            or len(query["CNAME"]) != 1
+            or not re.fullmatch(rf"{prefix}[0-9]{{22}}/[A-Fa-f0-9]{{2}}", query["CNAME"][0])):
+        raise ValueError("Expected a single official JRA result URL")
+    return query["CNAME"][0]
+
+
+def result_race_token(url, *, mobile=False):
+    """Return the validated race identifier, excluding the route and checksum."""
+    return result_url(url, mobile=mobile)[9:-3]
+
+
+def validate_result_pair(url, mobile_url=None):
+    token = result_race_token(url)
+    if mobile_url and result_race_token(mobile_url, mobile=True) != token:
+        raise ValueError("JRA mobile result URL refers to a different race")
+    return token
+
+
+def retrieve_result(url, *, mobile=False):
+    result_url(url, mobile=mobile)
+    return retrieve_document(url)
+
+
+def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
+    import requests
+
+    host = urlsplit(url).netloc
+
+    def read(session, target, limit):
+        from time import sleep
+
+        stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
+        fetch = session.get
+        fields = {}
+        if stage != "robots policy" and result_list_code is not None:
+            fetch = session.post
+            fields = {"data": {"CNAME": result_list_code}}
+        # Retry only transient result-page failures. A failed robots check is
+        # always terminal; do not retry access restrictions or redirects.
+        attempts = 1 if stage == "robots policy" else 3
+        for attempt in range(attempts):
+            try:
+                with fetch(target, allow_redirects=False, timeout=(10, 20), stream=True, **fields) as response:
+                    if response.status_code != 200:
+                        if (response.status_code not in (500, 502, 503, 504)
+                                or attempt + 1 == attempts
+                                or response.headers.get("Retry-After")):
+                            raise SourceRetrievalError(
+                                f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
+                            )
+                    else:
+                        data = bytearray()
+                        for chunk in response.iter_content(8192):
+                            data.extend(chunk)
+                            if len(data) > limit:
+                                raise SourceRetrievalError("JRA response exceeds byte limit")
+                        return bytes(data)
+            except (requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                if attempt + 1 == attempts:
+                    raise SourceRetrievalError(
+                        f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                    ) from exc
+            except requests.exceptions.RequestException as exc:
+                # No additional retries or alternate host for a transport failure.
+                raise SourceRetrievalError(
+                    f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                ) from None
+            sleep(2 ** (attempt + 1))
+
+    with requests.Session() as session:
+        session.headers["User-Agent"] = AGENT
+        from time import monotonic
+        # Cache only a successfully verified policy for this exact host and
+        # this bounded listing traversal; never persist across runs or writes.
+        cached = _robots_cache.get(host) if _robots_cache is not None else None
+        if cached is not None and 0 <= monotonic() - cached[0] < 60:
+            robots = cached[1]
+        else:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            robots = RobotFileParser()
+            policy_bytes = read(session, f"https://{host}/robots.txt", 128_000)
+            try:
+                policy = policy_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise SourceRetrievalError("JRA robots rules could not be verified") from None
+            if not re.search(r"(?im)^user-agent\s*:", policy):
+                raise SourceRetrievalError("JRA robots rules could not be verified")
+            robots.parse(policy.splitlines())
+            if _robots_cache is not None:
+                _robots_cache[host] = (monotonic(), robots)
+        if not robots.can_fetch(AGENT, url):
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            raise SourceRetrievalError("JRA robots rules disallow result retrieval")
+        try:
+            raw = read(session, url, 2_000_000)
+        except Exception:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            raise
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("cp932")
+        except UnicodeDecodeError:
+            if _robots_cache is not None:
+                _robots_cache.pop(host, None)
+            raise SourceRetrievalError(f"JRA {host} result page encoding unverified; retrieval stopped") from None
+
+
+def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
+                               continue_listing=None):
+    """Yield official-index dates newest first, with a single index read and bounded meetings."""
+    if type(max_dates) is not int or not 1 <= max_dates <= 2:
+        raise ValueError("JRA result date limit must be 1 or 2")
+    if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
+        raise ValueError("JRA result lookback must be between 1 and 7 days")
+    endpoint = f"https://{HOST}/JRADB/accessS.html"
+    robots_cache = {}
+    if continue_listing is not None and not continue_listing("before_index_request"):
+        return
+    index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF",
+                                            _robots_cache=robots_cache))
+    meetings = {}
+    for action in index.xpath("//a[contains(@onclick, 'pw01srl')]/@onclick"):
+        match = re.fullmatch(
+            r"return doAction\('/JRADB/accessS\.html',\s*'(pw01srl\d{2}(\d{10})(\d{8})/[A-Fa-f0-9]{2})'\);",
+            action.strip(),
+        )
+        if match:
+            code, meeting, race_day = match.groups()
+            meetings.setdefault((race_day, meeting), code)
+    if not meetings:
+        raise ValueError("JRA result index contains no recognized meeting links")
+
+    requested_day = day.strftime("%Y%m%d")
+    earliest = (day - timedelta(days=max_lookback_days if check_previous_day else 0)).strftime("%Y%m%d")
+    selected_dates = sorted({race_day for race_day, _ in meetings
+                             if earliest <= race_day <= requested_day}, reverse=True)
+    for selected_day in selected_dates[:max_dates]:
+        day = datetime.strptime(selected_day, "%Y%m%d").date()
+        results = {}
+        for (race_day, meeting), code in meetings.items():
+            if race_day != selected_day:
+                continue
+            if continue_listing is not None and not continue_listing("before_meeting_request"):
+                return
+            page = html.fromstring(retrieve_document(endpoint, result_list_code=code,
+                                                    _robots_cache=robots_cache))
+            meeting_results = {}
+            for link in page.xpath("//a[starts-with(@href, '/JRADB/accessS.html?CNAME=pw01sde')]/@href"):
+                url = urljoin(endpoint, link)
+                token = result_race_token(url)
+                if token[:10] != meeting or token[-8:] != race_day:
+                    continue
+                track = int(token[:2])
+                race = token[10:12]
+                if not 1 <= track <= len(TRACKS) or not 1 <= int(race) <= 12:
+                    raise ValueError("JRA result link has an invalid track code or race number")
+                key = f"{day.isoformat()}-{tuple(TRACKS.values())[track - 1]}-{race}"
+                meeting_results.setdefault(key, url)
+            if not meeting_results:
+                raise ValueError(f"JRA meeting {meeting} has no published result links for {day}")
+            results.update(meeting_results)
+        if continue_listing is not None and not continue_listing("before_index_date_yield"):
+            return
+        yield results
+
+
+def published_result_urls(day, *, check_previous_day=False, max_lookback_days=1):
+    """Compatibility: return only the latest explicitly bounded date."""
+    return next(iter_published_result_days(day, check_previous_day=check_previous_day,
+                                          max_lookback_days=max_lookback_days), {})
+
+
+def nodes(element, tag, cls):
+    return element.xpath(
+        f'.//{tag}[contains(concat(" ", normalize-space(@class), " "), $name)]',
+        name=f" {cls} ",
+    )
+
+
+def one(matches):
+    if len(matches) != 1:
+        raise ValueError("Unexpected JRA result structure")
+    return matches[0]
+
+
+def value(element):
+    return " ".join(element.text_content().split())
+
+
+def parse_horse_weight(weight_text):
+    """Keep a published weight and distinguish a missing previous weight from zero change."""
+    weight_text = re.sub(r"\s+", "", weight_text)
+    if weight_text in ("", "計不"):
+        return weight_text, "", False
+    match = re.fullmatch(r"(\d+)(?:\(([+-]?\d+|初出走)\))?", weight_text)
+    if not match:
+        raise ValueError("JRA horse weight format is unsupported")
+    first_start = match[2] == "初出走"
+    return match[1], "" if first_start else match[2] or "", first_start
+
+
+def profile_id(url, anchor, *, mobile=False):
+    host = MOBILE_HOST if mobile else HOST
+    prefix = "sj01ude" if mobile else "pw01dud"
+    profile = urlsplit(urljoin(url, anchor.get("href", "")))
+    query = parse_qs(profile.query, keep_blank_values=True)
+    if (profile.scheme != "https" or profile.netloc != host or profile.fragment
+            or profile.path != "/JRADB/accessU.html" or set(query) != {"CNAME"}
+            or len(query["CNAME"]) != 1):
+        raise ValueError("JRA horse profile link is unsupported")
+    match = re.fullmatch(rf"{prefix}[01]0(\d{{10}})/[A-Fa-f0-9]{{2}}", query["CNAME"][0])
+    if not match:
+        raise ValueError("JRA horse profile link is unsupported")
+    return match[1]
+
+
+def mobile_result_runners(document, url, token, day, race_number):
+    if result_race_token(url, mobile=True) != token:
+        raise ValueError("JRA mobile result URL refers to a different race")
+    root = html.fromstring(document)
+    header = value(one(nodes(root, "h2", "subTitle")))
+    if "".join(normalize("NFKC", header).split()) != "".join(normalize("NFKC", day).split()):
+        raise ValueError("JRA PC and mobile result dates or meetings differ")
+    table = one(root.xpath("//table[caption[normalize-space(.)=$caption]]",
+                           caption=f"レース結果 {race_number}レース"))
+    runners = {}
+    for row in table.xpath("./tbody/tr | ./tr"):
+        name_cells = nodes(row, "td", "umaTd")
+        if not name_cells and not row.xpath("./td"):
+            continue
+        name_cell = one(name_cells)
+        number_cell = one(nodes(row, "td", "ubanTd"))
+        number = int(value(number_cell))
+        name = value(one(nodes(name_cell, "span", "bamei")))
+        finish = value(one(nodes(row, "td", "tyakuTd")))
+        clocks = [match[1] for span in name_cell.xpath("./span")
+                  if (match := re.match(r"(\d+:\d{2}\.\d)(?:\s|$)", value(span)))]
+        clock = one(clocks) if clocks else ""
+        anchors = name_cell.xpath("./a[span[contains(concat(' ',normalize-space(@class),' '),' bamei ')]]")
+        if number in runners:
+            raise ValueError("JRA mobile result has duplicate runner numbers")
+        horse_id = profile_id(url, one(anchors), mobile=True) if anchors else ""
+        runners[number] = (name, finish, horse_id, clock)
+    return runners
+
+
+def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_url=None):
+    token = validate_result_pair(url, mobile_result_url)
+    root = html.fromstring(document)
+    result = one(nodes(root, "div", "race_result_unit"))
+    header = one(nodes(result, "div", "race_header"))
+
+    def header_value(cls):
+        return value(one(nodes(header, "*", cls)))
+
+    day = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日（[^）]+） (\d+)回(\D+)(\d+)日",
+                       header_value("date"))
+    number = re.fullmatch(r"(\d+)レース", one(nodes(header, "div", "race_number")).xpath("string(./img/@alt)"))
+    if not day or not number or day[5] not in TRACKS:
+        raise ValueError("JRA page is missing the expected race identity")
+    event = date(int(day[1]), int(day[2]), int(day[3]))
+    race_number = int(number[1])
+    track_code = tuple(TRACKS).index(day[5]) + 1
+    key = f"{event.isoformat()}-{TRACKS[day[5]]}-{race_number:02d}"
+    official_key = f"{track_code:02d}{event.year:04d}{int(day[4]):02d}{int(day[6]):02d}{race_number:02d}{event:%Y%m%d}"
+    if key != expected_key or token != official_key or not 1 <= race_number <= 12:
+        raise ValueError("JRA URL, page and requested race do not match")
+
+    course = re.fullmatch(r"コース：([\d,]+)メートル（(.+)）", header_value("course"))
+    if not course:
+        raise ValueError("JRA course format is unsupported")
+    surface_labels = one(nodes(header, "div", "baba")).xpath(".//li[not(contains(@class, 'weather'))]")
+    surface_row = one(surface_labels)
+    surface = value(one(nodes(surface_row, "span", "cap")))
+    weather = value(one(nodes(one(nodes(header, "li", "weather")), "span", "txt")))
+    condition = value(one(nodes(surface_row, "span", "txt")))
+    distance = int(course[1].replace(",", ""))
+
+    runners = []
+    seen_numbers = set()
+    for row in result.xpath("./table/tbody/tr"):
+        def cell(cls):
+            return one(nodes(row, "td", cls))
+
+        horse_number = int(value(cell("num")))
+        horse = cell("horse")
+        # Blinkers and similar official display icons wrap the horse link in div.horse.
+        # Accept exactly one link in either documented layout; profile_id still validates it.
+        links = horse.xpath('./a | ./div[contains(concat(" ", normalize-space(@class), " "), " horse ")]/a')
+        name = value(one(links)) if links else value(horse)
+        horse_id = profile_id(url, one(links)) if links else ""
+        age = re.fullmatch(r"(牡|牝|せん|セ)(\d+)", value(cell("age")))
+        frame = re.match(r"枠([1-8])", cell("waku").xpath("string(./img/@alt)"))
+        if not age or not frame or not name or horse_number in seen_numbers:
+            raise ValueError("JRA result has a missing or duplicate runner identity")
+        seen_numbers.add(horse_number)
+        finish = value(cell("place"))
+        if finish == "同着":
+            raise ValueError("JRA dead heat needs an explicit numeric placing")
+        corner = {}
+        for position in cell("corner").xpath(".//li"):
+            label = re.fullmatch(r"([1-4])コーナー通過順位", position.get("title", ""))
+            if not label or label[1] in corner:
+                raise ValueError("JRA corner position could not be read")
+            corner[label[1]] = value(position)
+        body_weight, weight_change, first_start = parse_horse_weight(value(cell("h_weight")))
+        runners.append({
+            "レースID": key, "馬ID": horse_id, "馬番": str(horse_number), "枠番": frame[1],
+            "馬名": name, "年齢": age[2], "性別": "せん" if age[1] == "セ" else age[1],
+            "斤量": value(cell("weight")), "騎手": value(cell("jockey")), "調教師": value(cell("trainer")),
+            "着順": finish, "走破時計": value(cell("time")), "着差": value(cell("margin")),
+            **{f"{i}角": corner.get(str(i), "") for i in range(1, 5)},
+            "上がり3F": value(cell("f_time")), "人気": value(cell("pop")),
+            "馬体重": body_weight, "増減": weight_change,
+            "取得日": retrieved_date, "出典URL": url,
+            "検証状態": "JRA公式結果・掲載馬ID" + ("・馬体重増減は初出走" if first_start else ""),
+        })
+
+    if not 1 <= len(runners) <= 18 or seen_numbers != set(range(1, len(runners) + 1)):
+        raise ValueError("JRA result runner numbers are incomplete")
+    mobile_source_note = ""
+    if any(not runner["馬ID"] for runner in runners):
+        if not mobile_result_url:
+            raise ValueError("JRA result has a missing runner profile link")
+        mobile_runners = mobile_result_runners(
+            retrieve_result(mobile_result_url, mobile=True), mobile_result_url, token,
+            header_value("date"), race_number,
+        )
+        if mobile_runners.keys() != seen_numbers:
+            raise ValueError("JRA PC and mobile runner numbers differ")
+        mobile_source_note = f"・JRA公式モバイル照合 {mobile_result_url}"
+        for runner in runners:
+            name, finish, mobile_id, clock = mobile_runners[int(runner["馬番"])]
+            if (re.sub(r"\s+", "", name) != re.sub(r"\s+", "", runner["馬名"])
+                    or finish != runner["着順"]
+                    or (mobile_id and runner["馬ID"] and mobile_id != runner["馬ID"])):
+                raise ValueError("JRA PC and mobile runner identities differ")
+            pc_clock = runner["走破時計"]
+            if re.fullmatch(r"\d+:\d{2}\.\d", pc_clock) and clock != pc_clock:
+                raise ValueError(f"JRA PC and mobile finishing times differ for horse {runner['馬番']}")
+            if not runner["馬ID"]:
+                runner["馬ID"] = mobile_id
+                runner["検証状態"] += mobile_source_note
+
+    ids = {runner["馬ID"] for runner in runners if runner["馬ID"]}
+    if len(ids) != len(runners):
+        raise ValueError("JRA result has a missing or duplicate runner identity")
+
+    placed = {}
+    for runner in runners:
+        rank = runner["着順"]
+        if rank.isascii() and rank.isdecimal():
+            placed.setdefault(rank, []).append(runner)
+    winners = placed.get("1", [])
+    if not winners or not all(re.fullmatch(r"\d+:\d{2}\.\d", row["走破時計"]) for row in winners):
+        raise ValueError("JRA result has no completed winning time")
+
+    laps = root.xpath('.//th[normalize-space(.)="ハロンタイム"]/following-sibling::td[1]')
+    lap_text = value(one(laps)) if laps else ""
+    lap_times = [Decimal(part) for part in re.findall(r"\d+\.\d", lap_text)]
+    rule = header_value("rule")
+    race = {
+        "レースID": key, "開催日": event.isoformat(), "競馬場": day[5], "開催回": day[4],
+        "日次": day[6], "R": str(race_number), "レース名": header_value("race_name"),
+        "競走区分": "牝" if rule in ("牝［指定］", "牝[指定]") else rule, "年齢条件": header_value("category"),
+        "クラス": header_value("class"), "芝ダート障害": surface, "距離m": str(distance),
+        "コース": course[2].split("・", 1)[-1], "馬場状態": condition, "天候": weather,
+        "頭数": str(sum(row["着順"] not in NONSTARTERS for row in runners)),
+        "前半3F": str(sum(lap_times[:3])) if len(lap_times) >= 3 and distance % 200 == 0 else "",
+        "後半3F": str(sum(lap_times[-3:])) if len(lap_times) >= 3 else "",
+        "勝ち時計": winners[0]["走破時計"], "取得日": retrieved_date, "出典URL": url,
+        "検証状態": "JRA公式結果・掲載全頭候補" + (f"・ラップ {lap_text}" if lap_text else "") + mobile_source_note,
+    }
+    for rank in ("1", "2", "3"):
+        placed_at_rank = placed.get(rank, [])
+        if len(placed_at_rank) == 1:
+            race[f"{rank}着馬ID"] = placed_at_rank[0]["馬ID"]
+    return race, runners
+
+
+def candidate_from_url(url, key, race_header, runner_header, *, mobile_result_url=None):
+    validate_result_pair(url, mobile_result_url)
+    acquired = datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
+    race, runners = parse_result(
+        retrieve_result(url), url, key, acquired, mobile_result_url=mobile_result_url,
+    )
+    return {
+        "race": [race.get(field, "") for field in race_header],
+        "runners": [[row.get(field, "") for field in runner_header] for row in runners],
+    }
