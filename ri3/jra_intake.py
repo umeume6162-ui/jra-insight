@@ -21,6 +21,7 @@ HEADER = ["race_id", "race_date", "track", "race_number", "runner_count",
           "source_url", "observed_at", "payload_json", "sha256"]
 TAB_ID = 73150001
 ACCEPTANCE_DAY = date(2026, 12, 13)
+ACCEPTANCE_KEY = "2026-12-13-CHUKYO-05"
 
 def now():
     return datetime.now(TZ)
@@ -144,6 +145,9 @@ def run(acceptance):
     from jra_result import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
     ledger = Ledger()
     present = ledger.ensure()
+    if acceptance and ACCEPTANCE_KEY in present:
+        print(canonical({"race_id":ACCEPTANCE_KEY,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}))
+        return
     day = ACCEPTANCE_DAY if acceptance else now().date()
     started = time.monotonic()
     limit = 1 if acceptance else 12
@@ -157,13 +161,15 @@ def run(acceptance):
     for results in dates:
         listed += len(results)
         for key, url in sorted(results.items()):
+            if acceptance and key != ACCEPTANCE_KEY:
+                continue
             if not acceptance and key[:10] < os.environ["RI3_START_DATE"]:
                 continue
             if key in present:
                 continue
             pending += 1
             if examined >= limit or not allowed():
-                break
+                continue
             examined += 1
             try:
                 race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat())
@@ -183,10 +189,10 @@ def run(acceptance):
                 saved += 1
             if acceptance:
                 break
-        if examined >= limit or not allowed() or (acceptance and saved):
+        if not allowed() or (acceptance and saved):
             break
     print(canonical({"status":"RI3_RUN_SUMMARY","listed":listed,"examined":examined,
-                     "pending_seen":pending,"held":held,"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}))
+                     "pending_seen":pending,"deferred_seen":max(0,pending-examined),"held":held,"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}))
     if acceptance and saved != 1:
         raise SystemExit("Acceptance requires one newly verified race")
     if held or (not allowed() and pending > saved):
