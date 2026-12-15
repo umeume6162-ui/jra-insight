@@ -873,6 +873,8 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
 
 
 SCHEDULED_WRITE_MARKER = "【定時過去1R書込許可】有効"
+# Dormant until the live specification separately confirms writer exclusion.
+SCHEDULED_LATE_WRITE_MARKER = "【定時遅延時過去1R書込許可】有効"
 
 def scheduled_stage_timing(stage, now, elapsed):
     """Observation only; never authorize source acquisition or a write."""
@@ -912,8 +914,13 @@ def scheduled_write_gate(spec, now):
     local = now.astimezone(ZoneInfo("Asia/Tokyo"))
     operation = [str(row[1]) for row in spec[1:] if len(row) >= 2 and row[0] == "自動運用"]
     permission_enabled = len(operation) == 1 and operation[0].splitlines().count(SCHEDULED_WRITE_MARKER) == 1
-    in_write_window = local.hour == 19 and 17 <= local.minute < 30
-    return permission_enabled, in_write_window
+    nominal_window = local.hour == 19 and 17 <= local.minute < 30
+    # A separate exact marker is required in addition to the normal writer
+    # marker. Merely mentioning it in prose, duplicating it, or omitting either
+    # marker cannot enable the recovery writer. Never extend across midnight.
+    late_enabled = permission_enabled and operation[0].splitlines().count(SCHEDULED_LATE_WRITE_MARKER) == 1
+    late_window = (local.hour, local.minute) >= (19, 30) and local.hour < 23
+    return permission_enabled, nominal_window or (late_enabled and late_window)
 
 
 def scheduled_write_allowed(spec, now):
@@ -1285,6 +1292,42 @@ def test_scheduled_past_guard():
     assert not scheduled_write_allowed(spec, day)
 
 
+def test_opt_in_late_scheduled_writer():
+    from unittest.mock import Mock
+    spec = [["項目", "現行仕様 V1.8"]] + [[item, "test"] for item in SPEC_ITEMS]
+    op = next(row for row in spec if row[0] == "自動運用")
+    nominal = datetime(2026, 12, 15, 19, 17, tzinfo=ZoneInfo("Asia/Tokyo"))
+    first = nominal.replace(minute=30)
+    last = nominal.replace(hour=22, minute=59, second=59)
+    cutoff = nominal.replace(hour=23, minute=0)
+    late = nominal.replace(hour=20, minute=55)
+    both = SCHEDULED_WRITE_MARKER + "\n" + SCHEDULED_LATE_WRITE_MARKER
+    for invalid in ("test", SCHEDULED_WRITE_MARKER, SCHEDULED_LATE_WRITE_MARKER,
+                    both + "\n" + SCHEDULED_LATE_WRITE_MARKER,
+                    both + "\n" + SCHEDULED_WRITE_MARKER,
+                    SCHEDULED_WRITE_MARKER + "\n説明: " + SCHEDULED_LATE_WRITE_MARKER):
+        op[1] = invalid
+        for observed in (first, late, last, cutoff):
+            assert not scheduled_write_allowed(spec, observed)
+    op[1] = both
+    for observed in (nominal, first, late, last):
+        assert scheduled_write_allowed(spec, observed)
+    for observed in (nominal.replace(minute=16), cutoff, nominal.replace(hour=0)):
+        assert not scheduled_write_allowed(spec, observed)
+    key = "2026-12-05-CHUKYO-09"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
+    select, persist, readonly = Mock(return_value=(key, url)), Mock(), Mock()
+    run_scheduled_past_intake(spec, late, select, persist, readonly)
+    persist.assert_called_once_with(source_url=url, expected_key=key, write=True, scheduled_write=True)
+    readonly.assert_not_called()
+    # The existing fresh specification checks at source/append use the same
+    # predicate; removal of either marker immediately disables the late path.
+    op[1] = SCHEDULED_WRITE_MARKER
+    assert not scheduled_write_allowed(spec, late)
+    assert scheduled_write_allowed(spec, nominal)
+    print("P0_JRA_OPT_IN_LATE_WRITER_GATE_OK")
+
+
 def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=False, write=False, verify_replay=False, mobile_result_url=None, verify_writer=False, scheduled_probe=False, past_probe=False, scheduled_intake=False, scheduled_write=False):
     timing_start = time.monotonic()
     def timing(stage, observed=None):
@@ -1362,7 +1405,7 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
     report("ledger_headers", "verified")
     if scheduled_intake:
         now = datetime.now(ZoneInfo("Asia/Tokyo"))
-        if late_recovery_allowed(now, now.date()):
+        if late_recovery_allowed(now, now.date()) and not scheduled_write_allowed(specification, now):
             return run_late_past_readonly_recovery(
                 now, lambda: datetime.now(ZoneInfo("Asia/Tokyo")),
                 lambda: read("'全レース台帳'!A:Z"),
@@ -2550,6 +2593,7 @@ if __name__ == "__main__":
         test_past_save_selection()
         test_connected_past_save()
         test_scheduled_past_guard()
+        test_opt_in_late_scheduled_writer()
         test_scheduled_ledger_read_gate()
         test_scheduled_writer_read_boundary()
         test_scheduled_probe_window_recheck()
