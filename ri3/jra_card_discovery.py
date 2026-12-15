@@ -10,8 +10,20 @@ from jra_source import retrieve_document
 
 MENU="https://www.jra.go.jp/keiba/"
 ENDPOINT="https://www.jra.go.jp/JRADB/accessD.html"
-ACTION=re.compile(r"(?:return\s+)?doAction\(\s*['\"]/JRADB/accessD\.html['\"]\s*,\s*['\"](pw01d(?:li|rl)[0-9]+/[A-Fa-f0-9]{2})['\"]\s*\)\s*;?")
+# Public racecard menu form action documented from JRA's UI.
+# https://doanythings0.blogspot.com/2020/02/jrawebpython1.html
+# Not a guessed meeting checksum; validate the actual returned index.
+MENU_ACTION="pw01dli00/F3"
+ACTION=re.compile(r"(?:javascript:\s*)?(?:return\s+)?doAction\(\s*['\"]/JRADB/accessD\.html['\"]\s*,\s*['\"](pw01d(?:li|rl|de)[0-9]+/[A-Fa-f0-9]{2})['\"]\s*\)\s*;?(?:\s*return\s+false\s*;?)?")
 NAV=re.compile(r"pw01d(?:li|rl)[0-9]+/[A-Fa-f0-9]{2}")
+
+
+def menu_placeholder(document):
+    root=html.fromstring(document)
+    return any("".join(a.text_content().split())=="出馬表"
+               and urlsplit(urljoin(MENU,a.get("href",""))).netloc=="www.jra.go.jp"
+               and a.get("href","").endswith("#")
+               for a in root.xpath("//a"))
 
 
 def links(document, page_url):
@@ -19,10 +31,16 @@ def links(document, page_url):
     navigation=set()
     cards={}
     for anchor in root.xpath("//a"):
-        action=ACTION.fullmatch((anchor.get("onclick") or "").strip())
-        if action:
-            navigation.add(action[1])
         href=anchor.get("href","")
+        actions={m[1] for attr in (anchor.get("onclick") or "",href)
+                 if (m:=ACTION.fullmatch(attr.strip()))}
+        for code in actions:
+            if NAV.fullmatch(code):
+                navigation.add(code)
+            elif code.startswith("pw01dde"):
+                # A form-action-only card is not a verified GET URL. Hold rather
+                # than manufacture a URL. The actual published href is required.
+                pass
         if not href or href.startswith("#"):
             continue
         url=urljoin(page_url,href)
@@ -50,7 +68,10 @@ def discover(*, clock=None):
     menu=retrieve_document(MENU,_robots_cache=cache)
     queue,cards=links(menu,MENU)
     if not queue and not cards:
-        raise RuntimeError("RI3_CARD_NAVIGATION_UNRECOGNIZED")
+        if not menu_placeholder(menu):
+            raise RuntimeError("RI3_CARD_NAVIGATION_UNRECOGNIZED")
+        queue={MENU_ACTION}
+        print(canonical({"status":"RI3_CARD_PUBLIC_MENU_FORM_ROUTE","writes":0}),flush=True)
     visited=set()
     while queue:
         if len(visited)>=12:
@@ -90,6 +111,13 @@ def self_test():
              '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>',
              '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
         assert set(discover(clock=lambda:datetime(2026,12,11,20,tzinfo=TZ)))=={"2026-12-12-NAKAYAMA-12"}
+    placeholder='<a href="#"><span>出馬表</span></a>'
+    assert menu_placeholder(placeholder)
+    assert not menu_placeholder('<a href="#">別メニュー</a>')
+    with patch(__name__+".retrieve_document",side_effect=[placeholder,
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']) as get:
+        assert set(discover(clock=lambda:datetime(2026,12,11,20,tzinfo=TZ)))=={"2026-12-12-NAKAYAMA-12"}
+        assert get.call_args_list[1].kwargs["result_list_code"]==MENU_ACTION
     print("RI3_CARD_DISCOVERY_SELF_TEST_OK")
 
 
