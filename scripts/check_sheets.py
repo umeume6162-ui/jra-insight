@@ -907,6 +907,87 @@ def run_scheduled_past_intake(spec, now, select, persist, readonly):
     return persist(source_url=url, expected_key=key, write=True, scheduled_write=True)
 
 
+def late_recovery_allowed(now, day):
+    local = now.astimezone(ZoneInfo("Asia/Tokyo"))
+    return local.date() == day and (local.hour, local.minute) >= (19, 30) and local.hour < 23
+
+
+def run_late_past_readonly_recovery(now, clock, read_races, read_runners, probe):
+    """Recover one past-only preflight from a delayed schedule, never write.
+
+    This is a distinct read-only route; the scheduled writer's permission and
+    time window are unchanged. Check the deadline before each ledger and probe.
+    """
+    day = now.astimezone(ZoneInfo("Asia/Tokyo")).date()
+    def allowed():
+        return late_recovery_allowed(clock(), day)
+    def held(stage):
+        print(json.dumps({"status": "late_past_readonly_recovery_held",
+                          "stage": stage, "writes": 0}), flush=True)
+        return None
+    if not late_recovery_allowed(now, day) or not allowed():
+        return held("before_race_ledger")
+    races = read_races()
+    if not allowed():
+        return held("before_runner_ledger")
+    runners = read_runners()
+    if not allowed():
+        return held("before_probe")
+    print(json.dumps({"status": "late_past_readonly_recovery_started",
+                      "date": day.isoformat(), "writes": 0,
+                      "scheduled_writer": "NOT_RUN"}, sort_keys=True), flush=True)
+    selected = probe(day, races, runners, past_only=True, continue_probe=allowed)
+    if selected:
+        key, url = selected
+        from jra_result import validate_past_result_write, validate_result_pair
+        validate_past_result_write(key, today=day)
+        validate_result_pair(url)
+        print(json.dumps({"status": "past_save_candidate", "race_id": key,
+                          "source_url": url, "writes": 0,
+                          "scheduled_writer": "NOT_RUN"}), flush=True)
+    return selected
+
+
+def test_late_past_readonly_recovery():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import Mock
+    start = datetime(2026, 12, 15, 20, 55, tzinfo=ZoneInfo("Asia/Tokyo"))
+    end = start.replace(hour=23, minute=0)
+    key = "2026-12-05-CHUKYO-09"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604010920261205/8A"
+    for times, expected_reads, expected_stage in (
+            ([end], 0, "before_race_ledger"),
+            ([start,end], 1, "before_runner_ledger"),
+            ([start,start,end], 2, "before_probe")):
+        races, runners, probe = Mock(), Mock(), Mock()
+        log = StringIO()
+        with redirect_stdout(log):
+            assert run_late_past_readonly_recovery(start, Mock(side_effect=times),
+                                                  races,runners,probe) is None
+        assert races.call_count + runners.call_count == expected_reads
+        probe.assert_not_called()
+        assert json.loads(log.getvalue())["stage"] == expected_stage
+    races, runners = Mock(return_value=[["race"]]), Mock(return_value=[["runner"]])
+    def probe(day, a, b, *, past_only, continue_probe):
+        assert day == start.date() and past_only is True
+        assert a == [["race"]] and b == [["runner"]]
+        assert continue_probe()
+        return key,url
+    log = StringIO()
+    with redirect_stdout(log):
+        assert run_late_past_readonly_recovery(start, Mock(return_value=start),
+                                              races,runners,probe) == (key,url)
+    assert json.loads(log.getvalue().splitlines()[-1]) == {
+        "status":"past_save_candidate","race_id":key,"source_url":url,
+        "writes":0,"scheduled_writer":"NOT_RUN"}
+    for outside in (start.replace(hour=19,minute=29), end,
+                    start.replace(hour=0,minute=0)):
+        assert not late_recovery_allowed(outside, start.date())
+    assert not late_recovery_allowed(start, start.date().replace(day=14))
+    print("P0_JRA_LATE_PAST_READONLY_RECOVERY_OK")
+
+
 def read_scheduled_ledgers(spec, now, read_races, read_runners, timing, clock):
     """After validating headers, recheck the P0 window before each full table."""
     def stop(observed, first_read=False):
@@ -1219,8 +1300,15 @@ def main(candidate_path=None, source_url=None, expected_key=None, verify_saved=F
 
     report("ledger_headers", "verified")
     if scheduled_intake:
+        now = datetime.now(ZoneInfo("Asia/Tokyo"))
+        if late_recovery_allowed(now, now.date()):
+            return run_late_past_readonly_recovery(
+                now, lambda: datetime.now(ZoneInfo("Asia/Tokyo")),
+                lambda: read("'全レース台帳'!A:Z"),
+                lambda: read("'全出走馬成績'!A:AA"),
+                probe_published_results)
         tables = read_scheduled_ledgers(
-            specification, datetime.now(ZoneInfo("Asia/Tokyo")),
+            specification, now,
             lambda: read("'全レース台帳'!A:Z"), lambda: read("'全出走馬成績'!A:AA"),
             timing, lambda: datetime.now(ZoneInfo("Asia/Tokyo")))
         if tables is None:
@@ -2399,6 +2487,7 @@ if __name__ == "__main__":
         test_scheduled_ledger_read_gate()
         test_scheduled_writer_read_boundary()
         test_scheduled_probe_window_recheck()
+        test_late_past_readonly_recovery()
         test_scheduled_stage_timing()
         test_targeted_replay()
         print("scheduled save preflight cases:", test_preview_save_readiness())
