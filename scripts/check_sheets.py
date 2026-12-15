@@ -608,6 +608,32 @@ def test_index_source_block():
     print("SELF_TEST_OK: blocked official index remains failed, with zero writes")
 
 
+def test_probe_partial_key_diagnostics():
+    from datetime import date
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+    keys = ["2026-12-13-CHUKYO-01", "2026-12-13-CHUKYO-02",
+            "2026-12-13-CHUKYO-03", "2026-12-13-CHUKYO-04"]
+    races = [["レースID"], [keys[0]], [keys[1]]]
+    runners = [["レースID"], [keys[0]], [keys[2]], [keys[2]]]
+    log = StringIO()
+    with patch("jra_result.iter_published_result_days",
+               return_value=iter([dict.fromkeys(keys, "synthetic")])), patch(
+               "jra_result.candidate_from_url", return_value={"race": [], "runners": []}
+               ) as retrieve, patch(__name__ + ".plan_intake", return_value={}), patch(
+               __name__ + ".preview_save_readiness",
+               return_value={"save_readiness": "preflight_pass", "writes": 0}), redirect_stdout(log):
+        selected = probe_published_results(date(2026, 12, 15), races, runners, past_only=True)
+    assert selected == (keys[3], "synthetic")
+    retrieve.assert_called_once_with("synthetic", keys[3], races[0], runners[0])
+    event = next(x for x in map(json.loads, log.getvalue().splitlines())
+                 if x.get("stage") == "ledger_key_check")
+    assert event["both_ledger_keys"] == event["race_only_keys"] == event["runner_only_keys"] == event["unregistered"] == 1
+    assert event["existing_or_partial"] == 3
+    print("P0_JRA_PARTIAL_KEY_RECOVERY_DIAGNOSTICS_OK")
+
+
 def test_probe_next_date():
     from datetime import date
     from unittest.mock import patch
@@ -727,10 +753,11 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
     if not may_continue("before_index"):
         return
     print(json.dumps({"stage": "official_index", "status": "started", "date": day.isoformat()}), flush=True)
-    present = set()
-    for table in (races, runners):
-        key_column = table[0].index("レースID")
-        present.update(str(row[key_column]).strip() for row in table[1:] if len(row) > key_column)
+    race_keys, runner_keys = (
+        {str(row[table[0].index("レースID")]).strip()
+         for row in table[1:] if len(row) > table[0].index("レースID")}
+        for table in (races, runners))
+    present = race_keys | runner_keys
 
     def probe_order(key):
         race = int(key[-2:])
@@ -778,8 +805,12 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
         print(json.dumps({"stage": "official_index", "date": result_day, "requested_date": day.isoformat(),
                           "published_results": len(results)}), flush=True)
         pending = [key for key in sorted(results, key=probe_order) if key not in present]
+        listed = set(results)
         print(json.dumps({"stage": "ledger_key_check", "date": result_day,
                           "existing_or_partial": len(results) - len(pending),
+                          "both_ledger_keys": len(listed & race_keys & runner_keys),
+                          "race_only_keys": len(listed & (race_keys - runner_keys)),
+                          "runner_only_keys": len(listed & (runner_keys - race_keys)),
                           "unregistered": len(pending)}), flush=True)
         if pending:
             break
@@ -2483,6 +2514,7 @@ if __name__ == "__main__":
         test_index_source_block()
         test_source_transport_and_encoding_guards()
         test_probe_next_date()
+        test_probe_partial_key_diagnostics()
         test_past_save_selection()
         test_connected_past_save()
         test_scheduled_past_guard()
