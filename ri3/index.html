@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>RACE INSIGHT | 中央・地方競馬</title><style>
+:root{font-family:system-ui,-apple-system,sans-serif;line-height:1.6;color-scheme:light dark}body{margin:0;background:Canvas;color:CanvasText}main{max-width:760px;margin:auto;padding:20px 16px 40px}h1{font-size:1.75rem;letter-spacing:.04em;margin:0}h2{font-size:1.15rem;margin:0 0 12px}.sub,small{opacity:.72}.panel{border:1px solid GrayText;border-radius:14px;padding:16px;margin:16px 0}.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.metric{border-top:1px solid GrayText;padding-top:8px}.metric b{display:block;font-size:1.6rem;font-variant-numeric:tabular-nums}button{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid GrayText;background:Canvas;color:CanvasText}a{color:LinkText}p{margin:8px 0}#status{overflow-wrap:anywhere}
+</style><script defer src="status.js"></script></head><body><main>
+<header><h1>RACE INSIGHT</h1><p class="sub">中央競馬・地方競馬｜RI3</p></header>
+<section class="panel"><h2>中央競馬 JRA</h2><div class="metrics"><div class="metric">確定結果<b id="results">—</b><small id="result-runners"></small></div><div class="metric">発走前<b id="prerace">—</b><small id="card-runners"></small></div></div><p id="status" role="status" aria-live="polite">監査済み集計を確認中</p><button id="refresh" type="button">再読み込み</button></section>
+<section class="panel"><h2>地方競馬 NAR</h2><p>公式CSV受入・照合基盤を整備中</p><p>正式保存・再読の公開集計は未確立です。受領候補は正式件数に含めません。</p></section>
+<section class="panel"><h2>データ区分</h2><p>確定結果と発走前記録を分離。旧競馬データの検証済み再利用分は、RI3新規収録分と別集計します。</p><p>ばんえいは別分析区分。個別レース情報・生CSVは公開しません。</p></section>
+<p><small>監査済み件数は定時取得の成功や全レース収録を証明するものではありません。</small></p></main></body></html>

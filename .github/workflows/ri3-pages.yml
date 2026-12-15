@@ -1,0 +1,61 @@
+name: RI3 horse racing Pages
+on:
+  push:
+    branches: [main]
+    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','.github/workflows/ri3-pages.yml']
+  pull_request:
+    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','.github/workflows/ri3-pages.yml']
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['RI3 public audit status']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test ri3/status.test.cjs
+  deploy:
+    needs: test
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.event != 'pull_request'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ri3-horse-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/configure-pages@v5
+      - name: Stage explicit public allowlist
+        run: |
+          mkdir -p _site
+          cp ri3/index.html ri3/status.js ri3/public-status.json _site/
+          test "$(find _site -type f | wc -l)" -eq 3
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - uses: actions/deploy-pages@v4
+        id: deployment
