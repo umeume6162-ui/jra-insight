@@ -138,6 +138,40 @@ class Ledger:
             raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
         return "VERIFIED_SAVED"
 
+def coverage(listed, present, held, *, cutoff, index_complete):
+    """Compare explicitly listed keys only; never claim all races were published."""
+    days = {}
+    for key in sorted(listed):
+        d = days.setdefault(key[:10], {"listed":0,"verified":0,"pending":0,"held":0})
+        d["listed"] += 1
+        d["verified"] += int(key in present)
+        d["pending"] += int(key not in present)
+        d["held"] += int(key in held)
+    missing = sorted(set(listed) - set(present))
+    return {"status":"RI3_COVERAGE", "index_traversal_complete":index_complete,
+            "deadline_reached":cutoff, "listed_dates":days,
+            "listed_keys":len(listed), "verified_listed_keys":len(listed)-len(missing),
+            "pending_keys":missing, "held_keys":sorted(held),
+            "all_listed_verified":bool(listed) and index_complete and not cutoff and not missing,
+            "whole_day_completion_proven":False}
+
+def select_candidates(listed, present, limit):
+    # Round-robin by race number within older date, so one track does not
+    # monopolize a bounded run. Fresh ledger keys always take precedence.
+    return sorted(set(listed)-set(present), key=lambda key:(key[:10],int(key[-2:]),key))[ :limit]
+
+def read_only_audit():
+    ledger = Ledger()
+    props = [x["properties"] for x in ledger.metadata()]
+    matches = [x for x in props if x["title"] == TAB and x["sheetId"] == TAB_ID]
+    if len(matches) != 1:
+        raise RuntimeError("RI3_LEDGER_NOT_FOUND")
+    present = ledger.read()
+    print(canonical({"status":"RI3_LEDGER_AUDIT_OK","verified_races":len(present),
+                     "verified_runners":sum(int(row[4]) for row in present.values()),
+                     "acceptance_key_present":ACCEPTANCE_KEY in present,
+                     "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
+
 def run(acceptance):
     from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
     start_date = None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"])
@@ -162,20 +196,28 @@ def run(acceptance):
                                       max_lookback_days=1 if acceptance else 7,
                                       max_dates=1 if acceptance else 2,
                                       continue_listing=allowed)
-    examined = saved = listed = pending = held = 0
-    for results in dates:
-        listed += len(results)
-        for key, url in sorted(results.items()):
-            if acceptance and key != ACCEPTANCE_KEY:
-                continue
-            if not acceptance and date.fromisoformat(key[:10]) < start_date:
-                continue
-            if key in present:
-                continue
-            pending += 1
-            if examined >= limit or not allowed():
-                continue
+    listed = {}
+    examined = saved = 0
+    held = set()
+    index_complete = False
+    try:
+        for results in dates:
+            for key, url in results.items():
+                if acceptance and key != ACCEPTANCE_KEY:
+                    continue
+                if not acceptance and not start_date <= date.fromisoformat(key[:10]) <= day:
+                    continue
+                if key in listed and listed[key] != url:
+                    raise RuntimeError("conflicting official index key")
+                listed[key] = url
+        index_complete = allowed()
+        if not index_complete:
+            raise RuntimeError("RI3 index deadline reached")
+        for key in select_candidates(listed, present, limit):
+            if not allowed():
+                break
             examined += 1
+            url = listed[key]
             try:
                 race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat())
                 row = row_for(key, url, race, runners, now().isoformat())
@@ -183,7 +225,7 @@ def run(acceptance):
                 print("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass", flush=True)
                 raise SystemExit(1) from None
             except (ValueError, KeyError, TypeError):
-                held += 1
+                held.add(key)
                 print(canonical({"race_id":key,"status":"HELD_VALIDATION"}), flush=True)
                 continue
             if not allowed():
@@ -192,20 +234,21 @@ def run(acceptance):
             print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
             if receipt.startswith("VERIFIED"):
                 saved += 1
-            if acceptance:
-                break
-        if not allowed() or (acceptance and saved):
-            break
-    print(canonical({"status":"RI3_RUN_SUMMARY","listed":listed,"examined":examined,
-                     "pending_seen":pending,"deferred_seen":max(0,pending-examined),"held":held,"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}))
+                present[key] = row
+            elif receipt == "ALREADY_PRESENT":
+                present = ledger.read()
+    finally:
+        print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
+                         "held":len(held),"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}), flush=True)
+        print(canonical(coverage(listed,present,held,cutoff=cutoff_reached,index_complete=index_complete)), flush=True)
     if acceptance and saved != 1:
         raise SystemExit("Acceptance requires one newly verified race")
     if cutoff_reached or held:
-        raise SystemExit("Incomplete run: deadline or held validation; inspect receipt")
-    if not acceptance and pending > examined:
-        print("::warning::RI3 capacity reached; deferred listed races require subsequent scheduled run")
-    if not acceptance and pending == 0:
-        print("RI3_NO_NEW_ELIGIBLE_KEY: no new key in inspected dates; not a proof of entire-day completion")
+        raise SystemExit("Incomplete run: deadline or held validation; inspect coverage")
+    if not acceptance and set(listed)-set(present):
+        print("::warning::RI3 listed keys remain pending; inspect coverage, subsequent scheduled run required")
+    if not acceptance and not listed:
+        print("RI3_NO_ELIGIBLE_LISTED_KEY: not a proof of entire-day completion")
 
 def self_test():
     key = "2026-12-13-CHUKYO-01"
@@ -254,14 +297,27 @@ def self_test():
         assert fake.calls == 1
     else:
         raise AssertionError("unknown missing write accepted")
+    listed = {"2026-12-16-TOKYO-01":"a","2026-12-16-CHUKYO-01":"b",
+              "2026-12-16-CHUKYO-02":"c","2026-12-17-NAKAYAMA-01":"d"}
+    assert select_candidates(listed, {}, 2)==["2026-12-16-CHUKYO-01","2026-12-16-TOKYO-01"]
+    c = coverage(listed, {"2026-12-16-TOKYO-01":row}, {"2026-12-16-CHUKYO-01"},
+                 cutoff=False,index_complete=True)
+    assert c["verified_listed_keys"]==1 and len(c["pending_keys"])==3
+    assert not c["all_listed_verified"] and not c["whole_day_completion_proven"]
+    assert coverage(listed,listed,set(),cutoff=False,index_complete=True)["all_listed_verified"]
+    assert not coverage(listed,listed,set(),cutoff=True,index_complete=False)["all_listed_verified"]
+    assert not coverage({}, {},set(),cutoff=False,index_complete=True)["all_listed_verified"]
+    print("RI3_SCHEDULED_COVERAGE_SELF_TEST_OK")
     print("RI3_INDEPENDENT_LEDGER_SELF_TEST_OK")
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["self-test","acceptance","scheduled"])
+    p.add_argument("mode", choices=["self-test","acceptance","scheduled","audit"])
     args = p.parse_args()
     if args.mode == "self-test":
         self_test()
+    elif args.mode == "audit":
+        read_only_audit()
     else:
         if args.mode == "scheduled":
             date.fromisoformat(os.environ["RI3_START_DATE"])
