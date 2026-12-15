@@ -143,6 +143,10 @@ class Ledger:
 def run(acceptance):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     from jra_result import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
+    start_date = None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"])
+    if start_date is not None and now().date() < start_date:
+        print(canonical({"status":"BEFORE_CUTOVER","writes":0}))
+        return
     ledger = Ledger()
     present = ledger.ensure()
     if acceptance and ACCEPTANCE_KEY in present:
@@ -151,8 +155,12 @@ def run(acceptance):
     day = ACCEPTANCE_DAY if acceptance else now().date()
     started = time.monotonic()
     limit = 1 if acceptance else 12
+    cutoff_reached = False
     def allowed(_stage=None):
-        return time.monotonic() - started < 240
+        nonlocal cutoff_reached
+        if time.monotonic() - started >= 240:
+            cutoff_reached = True
+        return not cutoff_reached
     dates = iter_published_result_days(day, check_previous_day=not acceptance,
                                       max_lookback_days=1 if acceptance else 7,
                                       max_dates=1 if acceptance else 2,
@@ -163,7 +171,7 @@ def run(acceptance):
         for key, url in sorted(results.items()):
             if acceptance and key != ACCEPTANCE_KEY:
                 continue
-            if not acceptance and key[:10] < os.environ["RI3_START_DATE"]:
+            if not acceptance and date.fromisoformat(key[:10]) < start_date:
                 continue
             if key in present:
                 continue
@@ -195,8 +203,12 @@ def run(acceptance):
                      "pending_seen":pending,"deferred_seen":max(0,pending-examined),"held":held,"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}))
     if acceptance and saved != 1:
         raise SystemExit("Acceptance requires one newly verified race")
-    if held or (not allowed() and pending > saved):
-        raise SystemExit("Incomplete run: inspect held/deferred work")
+    if cutoff_reached or held:
+        raise SystemExit("Incomplete run: deadline or held validation; inspect receipt")
+    if not acceptance and pending > examined:
+        print("::warning::RI3 capacity reached; deferred listed races require subsequent scheduled run")
+    if not acceptance and pending == 0:
+        print("RI3_NO_NEW_ELIGIBLE_KEY: no new key in inspected dates; not a proof of entire-day completion")
 
 def self_test():
     key = "2026-12-13-CHUKYO-01"
