@@ -1,0 +1,104 @@
+"""Discover official racecard links, never synthesize meeting/race URL codes."""
+import re
+from datetime import datetime, timedelta
+from urllib.parse import urljoin, urlsplit, parse_qs
+from lxml import html
+
+from jra_prerace import TZ, card_identity
+from jra_intake import canonical
+from jra_source import retrieve_document
+
+MENU="https://www.jra.go.jp/keiba/"
+ENDPOINT="https://www.jra.go.jp/JRADB/accessD.html"
+ACTION=re.compile(r"(?:return\s+)?doAction\(\s*['\"]/JRADB/accessD\.html['\"]\s*,\s*['\"](pw01d(?:li|rl)[0-9]+/[A-Fa-f0-9]{2})['\"]\s*\)\s*;?")
+NAV=re.compile(r"pw01d(?:li|rl)[0-9]+/[A-Fa-f0-9]{2}")
+
+
+def links(document, page_url):
+    root=html.fromstring(document)
+    navigation=set()
+    cards={}
+    for anchor in root.xpath("//a"):
+        action=ACTION.fullmatch((anchor.get("onclick") or "").strip())
+        if action:
+            navigation.add(action[1])
+        href=anchor.get("href","")
+        if not href or href.startswith("#"):
+            continue
+        url=urljoin(page_url,href)
+        p=urlsplit(url)
+        if p.scheme!="https" or p.netloc!="www.jra.go.jp" or p.path!="/JRADB/accessD.html" or p.fragment:
+            continue
+        query=parse_qs(p.query,keep_blank_values=True)
+        if set(query)!={"CNAME"} or len(query["CNAME"])!=1:
+            continue
+        code=query["CNAME"][0]
+        if NAV.fullmatch(code):
+            navigation.add(code)
+        elif code.startswith("pw01dde"):
+            key=card_identity(url)
+            # Two legitimate presentation routes may point at same race.
+            # Stable selection, not a count of independent races.
+            cards[key]=min(url,cards.get(key,url))
+    return navigation,cards
+
+
+def discover(*, clock=None):
+    clock=clock or (lambda:datetime.now(TZ))
+    today=clock().date()
+    cache={}
+    menu=retrieve_document(MENU,_robots_cache=cache)
+    queue,cards=links(menu,MENU)
+    if not queue and not cards:
+        raise RuntimeError("RI3_CARD_NAVIGATION_UNRECOGNIZED")
+    visited=set()
+    while queue:
+        if len(visited)>=12:
+            raise RuntimeError("RI3_CARD_NAVIGATION_BUDGET")
+        code=min(queue)
+        queue.remove(code)
+        if code in visited:
+            continue
+        visited.add(code)
+        doc=retrieve_document(ENDPOINT,result_list_code=code,_robots_cache=cache)
+        next_codes,next_cards=links(doc,ENDPOINT)
+        queue.update(next_codes-visited)
+        for key,url in next_cards.items():
+            cards[key]=min(url,cards.get(key,url))
+    eligible={key:url for key,url in cards.items()
+              if today.isoformat()<key[:10]<=(today+timedelta(days=4)).isoformat()}
+    print(canonical({"status":"RI3_CARD_DISCOVERY","navigation_pages":len(visited),
+                     "published_card_keys":len(cards),"eligible_future_keys":len(eligible),
+                     "eligible_dates":sorted({key[:10] for key in eligible}),
+                     "writes":0}),flush=True)
+    if not cards:
+        raise RuntimeError("RI3_CARD_INDEX_NO_RECOGNIZED_CARDS")
+    return eligible
+
+
+def self_test():
+    sample='''<a onclick="return doAction('/JRADB/accessD.html', 'pw01dli00/AA');">出馬表</a>
+    <a href="/JRADB/accessD.html?CNAME=pw01drl01062026050320261212/BB">開催</a>
+    <a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>
+    <a href="https://evil.test/JRADB/accessD.html?CNAME=pw01dli00/AA">bad</a>'''
+    nav,cards=links(sample,MENU)
+    assert nav=={"pw01dli00/AA","pw01drl01062026050320261212/BB"}
+    assert set(cards)=={"2026-12-12-NAKAYAMA-12"}
+    assert links('<a onclick="evil()">出馬表</a>',MENU)==(set(),{})
+    from unittest.mock import patch
+    with patch(__name__+".retrieve_document",side_effect=[sample,
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>',
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
+        assert set(discover(clock=lambda:datetime(2026,12,11,20,tzinfo=TZ)))=={"2026-12-12-NAKAYAMA-12"}
+    print("RI3_CARD_DISCOVERY_SELF_TEST_OK")
+
+
+if __name__=="__main__":
+    import argparse
+    p=argparse.ArgumentParser()
+    p.add_argument("mode",choices=["self-test","probe"])
+    args=p.parse_args()
+    if args.mode=="self-test":
+        self_test()
+    else:
+        discover()
