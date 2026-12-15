@@ -17,8 +17,9 @@ on:
       - 'ri3/jra_source.py'
       - '.github/workflows/ri3-jra-prerace.yml'
   schedule:
-    # JST 17:43 / 19:43 / 21:43 / 23:43, Thu-Sun, prior-day cards only.
-    - cron: '43 8,10,12,14 * * 0,4,5,6'
+    # JST 13:43 / 15:43 / 17:43 / 19:43 / 21:43 / 23:43, Thu-Sun.
+    # Six bounded opportunities, not a guarantee of 72 saved cards.
+    - cron: '43 4,6,8,10,12,14 * * 0,4,5,6'
   workflow_dispatch:
     inputs:
       card_url:
