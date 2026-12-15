@@ -80,6 +80,148 @@ def shape_probe():
         raise
 
 
+def parse_card(document, url):
+    """Extract one complete card. This parser alone never establishes prerace time."""
+    from lxml import html
+    from unicodedata import normalize
+    from jra_source import nodes, one, value, profile_id
+    key = card_identity(url)
+    root = html.fromstring(document)
+    def clean(v):
+        return " ".join(normalize("NFKC", v).split())
+    def field(parent, tag, cls):
+        return clean(value(one(nodes(parent, tag, cls))))
+    header = one(nodes(root, "div", "race_header"))
+    date_text = field(header, "*", "date")
+    day = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日\([^)]+\)\s*(\d+)回(\D+?)(\d+)日", date_text)
+    number = one(nodes(header,"div","race_number"))
+    race_text = clean(number.xpath("string(./img/@alt)") or value(number))
+    rn = re.fullmatch(r"(\d+)(?:レース|R)",race_text)
+    if not day or not rn:
+        raise ValueError("RI3_CARD_HEADER_IDENTITY")
+    from jra_source import TRACKS as track_names
+    track = day[5].strip()
+    if track not in track_names:
+        raise ValueError("RI3_CARD_VENUE")
+    event = date(int(day[1]),int(day[2]),int(day[3]))
+    race = int(rn[1])
+    expected=f"{event.isoformat()}-{track_names[track]}-{race:02d}"
+    token=parse_qs(urlsplit(url).query)["CNAME"][0][9:-3]
+    track_code=tuple(track_names).index(track)+1
+    if key!=expected or token!=f"{track_code:02d}{event.year:04d}{int(day[4]):02d}{int(day[6]):02d}{race:02d}{event:%Y%m%d}":
+        raise ValueError("RI3_CARD_URL_PAGE_MISMATCH")
+    post_text=field(header,"*","time")
+    t=re.fullmatch(r"(?:発走時刻\s*[:：]?\s*)?(\d{1,2})(?:時|:)(\d{2})(?:分)?",post_text)
+    if not t:
+        raise ValueError("RI3_CARD_POST_TIME")
+    post=datetime(event.year,event.month,event.day,int(t[1]),int(t[2]),tzinfo=TZ)
+    course=field(header,"*","course")
+    race_name=field(header,"*","race_name")
+    if not course or not race_name:
+        raise ValueError("RI3_CARD_RACE_METADATA")
+    tables=[table for table in root.xpath("//table") if nodes(table,"td","horse") and nodes(table,"td","num")]
+    table=one(tables)
+    runners=[]
+    frame=None
+    frame_remaining=0
+    for row in table.xpath("./tbody/tr | ./tr"):
+        if not row.xpath("./td"):
+            continue
+        number_cells=nodes(row,"td","num")
+        if not number_cells:
+            raise ValueError("RI3_CARD_UNRECOGNIZED_ROW")
+        horse_no=int(clean(value(one(number_cells))))
+        frame_cells=nodes(row,"td","waku")
+        if frame_cells:
+            if frame_remaining:
+                raise ValueError("RI3_CARD_FRAME_SPAN_OVERLAP")
+            cell=one(frame_cells)
+            w=re.fullmatch(r"(?:枠)?([1-8])(?:枠)?",clean(cell.xpath("string(./img/@alt)") or value(cell)))
+            if not w:
+                raise ValueError("RI3_CARD_FRAME")
+            frame=int(w[1])
+            frame_remaining=int(cell.get("rowspan","1"))
+        if frame is None or frame_remaining<1:
+            raise ValueError("RI3_CARD_FRAME_MISSING")
+        frame_remaining-=1
+        horse=one(nodes(row,"td","horse"))
+        links=[]
+        for anchor in horse.xpath(".//a[@href]"):
+            try:
+                ident=profile_id(url,anchor)
+            except ValueError:
+                continue
+            links.append((ident,clean(value(anchor))))
+        horse_id,horse_name=one(links)
+        jockey=field(row,"td","jockey")
+        if not horse_name or not jockey:
+            raise ValueError("RI3_CARD_RUNNER_INCOMPLETE")
+        # Preserve source text without inventing parsed weights, odds or trainer.
+        past={}
+        for i in range(1,5):
+            cells=nodes(row,"td",f"p{i}")
+            if len(cells)>1:
+                raise ValueError("RI3_CARD_PAST_AMBIGUOUS")
+            if cells:
+                past[str(i)]=clean(value(cells[0]))
+        runners.append({"horse_number":horse_no,"frame":frame,"horse_id":horse_id,
+                        "horse_name":horse_name,"horse_cell_text":clean(value(horse)),
+                        "jockey_cell_text":jockey,"past_runs_text":past})
+    if (frame_remaining or not 1<=len(runners)<=18
+        or sorted(r["horse_number"] for r in runners)!=list(range(1,len(runners)+1))
+        or len({r["horse_id"] for r in runners})!=len(runners)):
+        raise ValueError("RI3_CARD_INCOMPLETE_OR_DUPLICATE")
+    return {"race_id":key,"track":track,"race_name":race_name,"course_text":course,
+            "scheduled_post":post.isoformat(),"source_url":url,
+            "document_sha256":hashlib.sha256(document.encode()).hexdigest(),
+            "runners":sorted(runners,key=lambda r:r["horse_number"])}
+
+
+def parser_probe():
+    """Past card validation only; no storage or future timing claim."""
+    from jra_source import retrieve_document
+    raw=retrieve_document(SAMPLE)
+    try:
+        card=parse_card(raw,SAMPLE)
+    except ValueError as exc:
+        reason=str(exc)
+        if not re.fullmatch(r"RI3_[A-Z_]+",reason):
+            reason="RI3_CARD_STRUCTURE_UNVERIFIED"
+        print(json.dumps({"status":"RI3_CARD_PARSER_HELD","reason":reason,
+                          "writes":0,"production_capture_enabled":False}),flush=True)
+        raise
+    print(json.dumps({"status":"RI3_CARD_PARSER_VERIFIED","race_id":card["race_id"],
+                      "runner_count":len(card["runners"]),"unique_horse_ids":len({r["horse_id"] for r in card["runners"]}),
+                      "scheduled_post":card["scheduled_post"],"document_sha256":card["document_sha256"],
+                      "usage":"SCHEMA_ONLY_NOT_PRERACE","writes":0,"production_capture_enabled":False},
+                     ensure_ascii=False),flush=True)
+
+
+def parser_self_test():
+    header = """<div class="race_header"><div class="date">2026年12月12日（土曜） 5回中山3日</div>
+    <div class="race_number"><img alt="12レース"></div><div class="time">発走時刻：16時00分</div>
+    <div class="course">コース：1600メートル（芝）</div><div class="race_name">テスト</div></div>"""
+    row1 = """<tr><td class="waku" rowspan="2"><img alt="枠1"></td><td class="num">1</td>
+    <td class="horse"><a href="/JRADB/accessU.html?CNAME=pw01dud102024100001/AA">試験馬1</a></td>
+    <td class="jockey">試験騎手 55.0</td><td class="p1">過去走</td></tr>"""
+    row2 = """<tr><td class="num">2</td><td class="horse"><a href="/JRADB/accessU.html?CNAME=pw01dud102024100002/AA">試験馬2</a></td>
+    <td class="jockey">試験騎手 56.0</td><td class="p1">過去走</td></tr>"""
+    sample=header+"<table><tbody>"+row1+row2+"</tbody></table>"
+    card=parse_card(sample,SAMPLE)
+    assert card["race_id"]=="2026-12-12-NAKAYAMA-12" and len(card["runners"])==2
+    assert card["runners"][1]["frame"]==1
+    for bad in (sample.replace("2024100002","2024100001"),
+                sample.replace(">2</td>",">3</td>"),
+                sample.replace("5回中山3日","5回東京3日"),
+                sample.replace('rowspan="2"','rowspan="1"')):
+        try:
+            parse_card(bad,SAMPLE)
+        except ValueError:
+            continue
+        raise AssertionError("bad card accepted")
+    print("RI3_CARD_PARSER_SELF_TEST_OK")
+
+
 def self_test():
     key="2026-12-12-NAKAYAMA-12"
     assert card_identity(SAMPLE)==key
@@ -111,9 +253,12 @@ def self_test():
 if __name__=="__main__":
     import argparse
     p=argparse.ArgumentParser()
-    p.add_argument("mode",choices=["self-test","shape-probe"])
+    p.add_argument("mode",choices=["self-test","shape-probe","parser-probe"])
     args=p.parse_args()
     if args.mode=="self-test":
         self_test()
+        parser_self_test()
+    elif args.mode=="parser-probe":
+        parser_probe()
     else:
         shape_probe()
