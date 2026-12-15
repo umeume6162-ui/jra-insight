@@ -88,14 +88,20 @@ def frame_label(cell):
     labels = set()
     for raw in candidates:
         label = re.sub(r"\s+", "", normalize("NFKC",raw))
-        match = re.fullmatch(r"(?:枠番?|第)?([1-8])(?:枠(?:目)?)?",label)
+        # Official JRA racecards use image alt text such as "枠1白".
+        # https://www.jra.go.jp/kouza/yougo/c10040_list.html
+        colors = "白黒赤青黄緑橙桃"
+        match = re.fullmatch(r"(?:枠番?|第)?([1-8])(?:枠(?:目)?)?([白黒赤青黄緑橙桃])?",label)
         if match:
-            labels.add(int(match[1]))
+            number=int(match[1])
+            if match[2] and colors[number-1]!=match[2]:
+                raise ValueError("RI3_CARD_FRAME_COLOR_MISMATCH")
+            labels.add(number)
     if len(labels)!=1:
         # No name, runner statistics, raw markup or URLs in diagnostics.
         def safe_label(raw):
             v=normalize("NFKC",raw).strip()
-            return v if re.fullmatch(r"[0-9枠番第目\s]{1,24}",v) else ("EMPTY" if not v else "OTHER")
+            return v if re.fullmatch(r"[0-9枠番第目白黒赤青黄緑橙桃\s]{1,24}",v) else ("EMPTY" if not v else "OTHER")
         images=cell.xpath(".//img")
         print(json.dumps({"status":"RI3_CARD_FRAME_LAYOUT",
                           "explicit_labels":[safe_label(v) for v in candidates],
@@ -253,6 +259,17 @@ def parser_self_test():
         except ValueError:
             continue
         raise AssertionError("ambiguous or absent frame accepted")
+    for n,color in enumerate("白黒赤青黄緑橙桃",1):
+        from lxml import html
+        cell=html.fromstring(f'<td class="waku"><img alt="枠{n}{color}" src="/example/{n}.png"></td>')
+        assert frame_label(cell)==n
+    assert parse_card(sample.replace('<img alt="枠1">','<img alt="枠1白" src="/example/1.png">'),SAMPLE)["runners"][0]["frame"]==1
+    for wrong in ('枠1黒','枠8白'):
+        try:
+            frame_label(html.fromstring(f'<td class="waku"><img alt="{wrong}"></td>'))
+        except ValueError:
+            continue
+        raise AssertionError("conflicting JRA frame number and color accepted")
     print("RI3_CARD_PARSER_SELF_TEST_OK")
 
 
