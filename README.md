@@ -38,3 +38,6 @@ PR #52 main 85674a3、統合後CI [49115631011](https://github.com/umeume6162-ui
 ## P0移行：時間外定時の実環境受入（2026-12-14）
 [定時 run 49282719897](https://github.com/umeume6162-ui/jra-insight/actions/runs/49282719897)、job151629414567、main cc81eb0407a9。予定19:17 JSTに対して同日runner観測21:08:46.709509（6706秒差）、Python起動21:08:54.783206（runner観測から約8.07秒）、仕様確認完了はPython開始後823ms、台帳ヘッダー確認・条件判定は1436ms。遅延の大半は最初のrunner観測より前であり、Python処理の遅さでは説明できない。GitHub側の実際の起動待機原因は未特定。同日観測との差であり、日付をまたぐ予定実行の証明ではない。
 実ログで ledger_headers=VERIFIED、scheduled_full_ledger_read_skipped、full_ledgers=NOT_RUN、scheduled_migration_outside_window_no_source、permission_enabled=false、in_write_window=false、source_acquisition=NOT_RUN、writes=0。PR #49/#52の時間外停止と段階別診断の実環境受入。PR #58の第1全量読取後の境界分岐そのものは今回未実行（合成試験のみ）。実定時書込・時間内起動・遅延解消は未受入。現行仕様の12/7〜13定時7回すべて時間外という先行記録と合わせて12/7〜14の8回連続時間外観測（先行7回は仕様記載、本日は実ログ確認）。定時枠・許可行・本番排他・手動経路を変更せず、時間外取得も行わない。追加の定時枠や安全検査省略は行わない。
+
+### P0 定時書込経路の台帳再読境界
+定時の候補選定後に呼ぶ保存処理は、初回の全台帳読取とappend直前の新鮮な台帳読取の双方で、各台帳読取開始前に既存19:17〜19:29 JST条件と読み込んだ許可行を検査する。枠外・許可なしでは `scheduled_writer_ledger_read_stopped` と読取段階を記録し、append前に停止する。原典再取得前とappend直前の現行仕様の再読ガードは維持。appendを試みた後（応答不明を含む）は、時間外・許可変更にかかわらず両台帳の必須再読を行い、追加書込はしない。手動経路・定時刻・許可行・排他・公開条件は不変。合成試験で19:29:59→19:30、許可なし、時間内、append後の読取を検査する。起動遅延そのものの解消や実定時書込の証拠ではない。現行仕様の同期は統合・CI後に実施する。
