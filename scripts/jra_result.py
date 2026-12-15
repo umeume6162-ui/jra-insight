@@ -154,7 +154,8 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
             raise SourceRetrievalError(f"JRA {host} result page encoding unverified; retrieval stopped") from None
 
 
-def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1):
+def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
+                               continue_listing=None):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
         raise ValueError("JRA result date limit must be 1 or 2")
@@ -162,6 +163,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
         raise ValueError("JRA result lookback must be between 1 and 7 days")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
     robots_cache = {}
+    if continue_listing is not None and not continue_listing("before_index_request"):
+        return
     index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF",
                                             _robots_cache=robots_cache))
     meetings = {}
@@ -186,6 +189,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
         for (race_day, meeting), code in meetings.items():
             if race_day != selected_day:
                 continue
+            if continue_listing is not None and not continue_listing("before_meeting_request"):
+                return
             page = html.fromstring(retrieve_document(endpoint, result_list_code=code,
                                                     _robots_cache=robots_cache))
             meeting_results = {}
@@ -203,6 +208,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
             if not meeting_results:
                 raise ValueError(f"JRA meeting {meeting} has no published result links for {day}")
             results.update(meeting_results)
+        if continue_listing is not None and not continue_listing("before_index_date_yield"):
+            return
         yield results
 
 
