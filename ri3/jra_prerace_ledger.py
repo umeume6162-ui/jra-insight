@@ -137,25 +137,39 @@ def capture(url, *, ledger=None, present=None):
     return receipt
 
 
-def scheduled():
+def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, monotonic=None):
+    """Same entrypoint for cron and explicit owner recovery; no fake live evidence."""
     import time
     from jra_card_discovery import discover
     from jra_source import SourceRetrievalError
-    start=time.monotonic()
-    listed=discover()
+    discover_cards=discover_cards or discover
+    ledger_factory=ledger_factory or PreraceLedger
+    capture_card=capture_card or capture
+    monotonic=monotonic or time.monotonic
+    start=monotonic()
+    listed=discover_cards()
     if not listed:
-        print(canonical({"status":"RI3_PRERACE_NO_FUTURE_PUBLISHED_CARDS","writes":0}),flush=True)
-        return
-    ledger=PreraceLedger()
+        report={"status":"RI3_PRERACE_NO_FUTURE_PUBLISHED_CARDS","listed":0,
+                "saved":0,"writes":0,"whole_day_completion_proven":False}
+        print(canonical(report),flush=True)
+        return report
+    # Revalidate discovery keys before obtaining write credentials.
+    if any(card_identity(url)!=key for key,url in listed.items()):
+        raise ValueError("RI3_PRERACE_DISCOVERY_KEY_MISMATCH")
+    ledger=ledger_factory()
     present=ledger.ensure()
     pending=sorted(set(listed)-set(present),key=lambda k:(k[:10],int(k[-2:]),k))
     held=[]
     saved=0
+    attempted=0
+    deadline=False
     for key in pending[:12]:
-        if time.monotonic()-start>=210:
+        if monotonic()-start>=210:
+            deadline=True
             break
+        attempted+=1
         try:
-            receipt=capture(listed[key],ledger=ledger,present=present)
+            receipt=capture_card(listed[key],ledger=ledger,present=present)
         except SourceRetrievalError:
             print(canonical({"status":"RI3_PRERACE_SOURCE_STOP","race_id":key}),flush=True)
             raise
@@ -163,18 +177,75 @@ def scheduled():
             held.append(key)
             print(canonical({"status":"RI3_PRERACE_HELD","race_id":key}),flush=True)
             continue
+        present=ledger.read()
+        if key not in present or receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT_VERIFIED","ALREADY_PRESENT"):
+            raise RuntimeError("RI3_PRERACE_RECEIPT_OR_READBACK_UNVERIFIED")
         if receipt.startswith("VERIFIED"):
             saved+=1
-        present=ledger.read()
     missing=sorted(set(listed)-set(present))
-    print(canonical({"status":"RI3_PRERACE_RUN_SUMMARY","listed":len(listed),
-                     "verified_listed":len(listed)-len(missing),"saved":saved,
-                     "pending_keys":missing,"held_keys":held,
-                     "whole_day_completion_proven":False}),flush=True)
+    report={"status":"RI3_PRERACE_RUN_SUMMARY","listed":len(listed),
+            "verified_listed":len(listed)-len(missing),"saved":saved,
+            "attempted":attempted,"deadline_reached":deadline,
+            "pending_keys":missing,"held_keys":held,
+            "all_listed_verified":not missing and not held and not deadline,
+            "whole_day_completion_proven":False}
+    print(canonical(report),flush=True)
     if held:
         raise RuntimeError("RI3_PRERACE_HELD")
+    if deadline:
+        raise RuntimeError("RI3_PRERACE_DEADLINE_REACHED")
     if missing:
         print("::warning::RI3 published future cards still pending")
+    return report
+
+
+def scheduled_self_test():
+    from jra_prerace import SAMPLE
+    from jra_source import SourceRetrievalError
+    from unittest.mock import Mock
+    key=card_identity(SAMPLE)
+    factory=Mock()
+    assert scheduled(discover_cards=lambda:{},ledger_factory=factory)["saved"]==0
+    factory.assert_not_called()
+    try:
+        scheduled(discover_cards=lambda:{"wrong":SAMPLE},ledger_factory=factory)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid discovery key accepted")
+    factory.assert_not_called()
+    ledger=Mock()
+    ledger.ensure.return_value={}
+    ledger.read.return_value={key:["test-only"]}
+    cap=Mock(return_value="VERIFIED_SAVED")
+    report=scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:0)
+    assert report["saved"]==1 and report["all_listed_verified"] and not report["whole_day_completion_proven"]
+    cap.assert_called_once()
+    ledger.ensure.return_value={key:["test-only"]}
+    cap.reset_mock()
+    report=scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:0)
+    assert report["saved"]==0 and report["attempted"]==0
+    cap.assert_not_called()
+    ledger.ensure.return_value={}
+    ledger.read.return_value={}
+    for error in (SourceRetrievalError("test source stop"),ValueError("test held"),None):
+        try:
+            scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,
+                      capture_card=Mock(side_effect=error,return_value="VERIFIED_SAVED"),monotonic=lambda:0)
+        except (SourceRetrievalError,RuntimeError):
+            pass
+        else:
+            raise AssertionError("failed or unverified capture accepted")
+    times=iter([0,211])
+    try:
+        scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:next(times))
+    except RuntimeError as exc:
+        assert str(exc)=="RI3_PRERACE_DEADLINE_REACHED"
+    else:
+        raise AssertionError("deadline treated as success")
+    cap.assert_not_called()
+    print("RI3_PRERACE_SCHEDULED_SELF_TEST_OK")
+
 
 
 def self_test():
@@ -216,6 +287,7 @@ def self_test():
             raise AssertionError("past card accepted")
         source.assert_not_called()
         ledger.assert_not_called()
+    scheduled_self_test()
     print("RI3_PRERACE_LEDGER_SELF_TEST_OK")
 
 

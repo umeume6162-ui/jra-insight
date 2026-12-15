@@ -22,8 +22,8 @@ on:
   workflow_dispatch:
     inputs:
       card_url:
-        description: Published official future JRA card URL (prior-day capture only)
-        required: true
+        description: Published official future JRA card URL (blank runs bounded discovery and capture)
+        required: false
         type: string
 permissions:
   contents: read
@@ -107,7 +107,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
-      github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_dispatch' && inputs.card_url != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -147,7 +147,12 @@ jobs:
           python ri3/jra_card_discovery.py probe | tee -a "$GITHUB_STEP_SUMMARY"
   scheduled:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && inputs.card_url == '') ||
+       (github.event_name == 'push' && github.actor == github.repository_owner &&
+        contains(github.event.head_commit.message, '[ri3-prerace-scheduled-accept]')))
     runs-on: ubuntu-latest
     timeout-minutes: 7
     concurrency:
