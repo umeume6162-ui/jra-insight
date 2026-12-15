@@ -8,6 +8,9 @@ on:
     paths:
       - 'ri3/**'
       - '.github/workflows/ri3-jra.yml'
+  schedule:
+    # JST 08:23, 18:23, 20:23, 22:23; no narrow writer window.
+    - cron: '23 9,11,13,23 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -48,3 +51,25 @@ jobs:
         run: |
           set -o pipefail
           python ri3/jra_intake.py acceptance | tee -a "$GITHUB_STEP_SUMMARY"
+  scheduled:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: ri3-jra-single-writer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install google-auth requests lxml
+      - name: Independent scheduled intake (bounded, post-cutover only)
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_START_DATE: '2026-12-16'
+        run: |
+          set -o pipefail
+          python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY"
