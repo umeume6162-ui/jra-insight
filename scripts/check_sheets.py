@@ -739,6 +739,8 @@ def probe_published_results(day, races, runners, *, past_only=False, continue_pr
 
     A past-only preflight is read-only and does not authorize the scheduled writer.
     Recheck its selected key before any separate, guarded intake.
+    Presence in both ledgers is a key-level observation, not row completeness;
+    a key present on either side is excluded from the new-result selection.
     """
     from jra_result import SourceRetrievalError, candidate_from_url, iter_published_result_days
 
