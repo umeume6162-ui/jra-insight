@@ -263,6 +263,40 @@ def result_consistency(race, roster, paybacks):
     return "ORDINARY_RESULT_STRUCTURE_MATCH"
 
 
+def prior_day_receipt(races, horses, payouts, observed_at):
+    """A local receipt is not proof of direct provider acquisition.
+    Only later calendar dates and completely empty result fields qualify.
+    No archive filename timestamp, external request, or formal write.
+    """
+    from zoneinfo import ZoneInfo
+    if observed_at.utcoffset() is None:
+        raise ValueError("receipt requires timezone-aware clock")
+    day = observed_at.astimezone(ZoneInfo("Asia/Tokyo")).date()
+    counts = defaultdict(lambda: {"races":0,"runners":0})
+    held = 0
+    for key, race in races.items():
+        race_date = date.fromisoformat(key.split("|")[1])
+        if race_date <= day:
+            continue
+        roster = horses.get(key, {})
+        count = race[26].strip()
+        if (not count.isdecimal() or int(count) != len(roster) or not roster
+                or key in payouts or any(v.strip() for v in race[24:26]+race[33:])
+                or any(any(v.strip() for v in h[22:24]+h[31:]) for h in roster.values())):
+            held += 1
+            continue
+        item = counts[race_date.isoformat()]
+        item["races"] += 1
+        item["runners"] += len(roster)
+    return {"local_receipt_at": observed_at.isoformat(),
+            "candidate_races":sum(v["races"] for v in counts.values()),
+            "candidate_runners":sum(v["runners"] for v in counts.values()),
+            "by_date":dict(sorted(counts.items())),
+            "held_future_races":held,
+            "direct_provider_acquisition_proven":False,
+            "formal_prerace_save_proven":False}
+
+
 def inspect_archive(filename, raw):
     match = re.fullmatch(r"(\d{6}|\d{8})_(\d{9,12})_race\.zip", filename)
     if not match or not raw or len(raw) > MAX_ZIP:
@@ -320,8 +354,11 @@ def inspect_archive(filename, raw):
             eligible += 1
         else:
             held += 1
+    from zoneinfo import ZoneInfo
+    receipt = prior_day_receipt(races, horses, payouts, datetime.now(ZoneInfo("Asia/Tokyo")))
     return {
         "status":"RI3_NAR_LOCAL_ARCHIVE_INSPECTED",
+        "prior_day_local_receipt":receipt,
         "period":period, "provider_filename_timestamp":stamp,
         "archive_sha256":hashlib.sha256(raw).hexdigest(),
         "listed_races":len(races), "listed_horses":sum(map(len,horses.values())),
@@ -381,6 +418,21 @@ def self_test():
         assert report["unconfirmed_result_races"] == 1
         assert report["validation_reason_counts"] == {reason:1}
         assert not report["official_finality_proven"] and report["writes"] == 0
+    from zoneinfo import ZoneInfo
+    clock=datetime(2026,12,16,1,40,tzinfo=ZoneInfo("Asia/Tokyo"))
+    key="NAR|2026-12-17|21|01"
+    r=[""]*66; r[26]="1"
+    h=[""]*36
+    receipt=prior_day_receipt({key:r},{key:{1:h}}, {},clock)
+    assert receipt["candidate_races"]==1 and receipt["candidate_runners"]==1
+    assert not receipt["direct_provider_acquisition_proven"]
+    assert prior_day_receipt({key:r},{key:{1:h}}, {key:{("payout",)}},clock)["candidate_races"]==0
+    h[31]="1"
+    assert prior_day_receipt({key:r},{key:{1:h}}, {},clock)["candidate_races"]==0
+    h[31]=""
+    assert prior_day_receipt({key:r},{key:{1:h}}, {},clock.replace(day=17))["candidate_races"]==0
+    r[33]="123"
+    assert prior_day_receipt({key:r},{key:{1:h}}, {},clock)["candidate_races"]==0
     print("RI3_NAR_CSV_SELF_TEST_OK")
 
 if __name__ == "__main__":
