@@ -1438,6 +1438,8 @@ def accept_past_save(expected_key, select, persist, *, today=None):
 
     The caller names the candidate selected by the preceding preflight; a fresh
     selection must still match before the existing guarded writer is invoked.
+    A late scheduled read-only recovery candidate follows the same explicit
+    one-race acceptance; neither the candidate log nor a late run grants write permission.
     """
     from jra_result import validate_past_result_write, validate_result_pair
     validate_past_result_write(expected_key, today=today)
