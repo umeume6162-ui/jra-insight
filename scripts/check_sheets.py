@@ -2608,3 +2608,4 @@ if __name__ == "__main__":
 
 # 2026-12-15 P0 recovery: Nakayama 01 independently reread (1 race, 16 runners).
 # Request the existing read-only next-candidate probe; no writer or schedule change.
+# P0: 2026-12-13 CHUKYO-05 preflight passed in run 49544892287 (8 runners).
