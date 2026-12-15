@@ -80,6 +80,35 @@ def shape_probe():
         raise
 
 
+def frame_label(cell):
+    """Accept explicit matching labels only, including nested image layouts."""
+    from unicodedata import normalize
+    candidates = [cell.text_content(), *cell.xpath(".//img/@alt"), *cell.xpath(".//img/@title"),
+                  *cell.xpath(".//@aria-label"), *cell.xpath("./@aria-label")]
+    labels = set()
+    for raw in candidates:
+        label = re.sub(r"\s+", "", normalize("NFKC",raw))
+        match = re.fullmatch(r"(?:枠番?|第)?([1-8])(?:枠(?:目)?)?",label)
+        if match:
+            labels.add(int(match[1]))
+    if len(labels)!=1:
+        # No name, runner statistics, raw markup or URLs in diagnostics.
+        def safe_label(raw):
+            v=normalize("NFKC",raw).strip()
+            return v if re.fullmatch(r"[0-9枠番第目\s]{1,24}",v) else ("EMPTY" if not v else "OTHER")
+        images=cell.xpath(".//img")
+        print(json.dumps({"status":"RI3_CARD_FRAME_LAYOUT",
+                          "explicit_labels":[safe_label(v) for v in candidates],
+                          "img_count":len(images),
+                          "image_src_basename":[
+                              re.sub(r"[^A-Za-z0-9_.-]","",urlsplit(i.get("src","")).path.rsplit("/",1)[-1])[:60]
+                              for i in images],
+                          "classes":cell.get("class","").split(),
+                          "rowspan":cell.get("rowspan","1")},ensure_ascii=False),flush=True)
+        raise ValueError("RI3_CARD_FRAME")
+    return labels.pop()
+
+
 def parse_card(document, url):
     """Extract one complete card. This parser alone never establishes prerace time."""
     from lxml import html
@@ -136,10 +165,7 @@ def parse_card(document, url):
             if frame_remaining:
                 raise ValueError("RI3_CARD_FRAME_SPAN_OVERLAP")
             cell=one(frame_cells)
-            w=re.fullmatch(r"(?:枠)?([1-8])(?:枠)?",clean(cell.xpath("string(./img/@alt)") or value(cell)))
-            if not w:
-                raise ValueError("RI3_CARD_FRAME")
-            frame=int(w[1])
+            frame=frame_label(cell)
             frame_remaining=int(cell.get("rowspan","1"))
         if frame is None or frame_remaining<1:
             raise ValueError("RI3_CARD_FRAME_MISSING")
@@ -219,6 +245,14 @@ def parser_self_test():
         except ValueError:
             continue
         raise AssertionError("bad card accepted")
+    nested=sample.replace('<img alt="枠1">','<span><img alt="1枠"></span>')
+    assert parse_card(nested,SAMPLE)["runners"][0]["frame"]==1
+    for bad_frame in ('<span><img alt="枠1"><img alt="枠2"></span>','<span><img alt=""></span>'):
+        try:
+            parse_card(sample.replace('<img alt="枠1">',bad_frame),SAMPLE)
+        except ValueError:
+            continue
+        raise AssertionError("ambiguous or absent frame accepted")
     print("RI3_CARD_PARSER_SELF_TEST_OK")
 
 
