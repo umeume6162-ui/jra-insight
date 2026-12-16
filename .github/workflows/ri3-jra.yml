@@ -164,6 +164,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_AUTO_SAVE_ENABLED: '1'
+          RI3_AUTO_HELD_KEYS: ${{ vars.RI3_AUTO_HELD_KEYS }}
         run: |
           set -o pipefail
           python ri3/jra_legacy_migration.py auto-save | tee -a "$GITHUB_STEP_SUMMARY"
