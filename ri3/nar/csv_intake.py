@@ -334,6 +334,7 @@ def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, obse
                     payouts[key].add(tuple(row))
     if set(horses) - set(races) or set(payouts) - set(races):
         raise ValueError("orphan horse/payback race")
+    pending_candidates = []
     eligible, held, incomplete = 0, 0, 0
     reasons = defaultdict(int)
     runner_reasons = defaultdict(int)
@@ -360,11 +361,13 @@ def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, obse
                 payload = json.dumps({'race_id':key, 'archive_sha256':hashlib.sha256(raw).hexdigest(), 'race':dict(zip(HEADERS['racelist'],row)), 'runners':[{'horse_number':n,'horse_name':h[6].strip(),'csv':dict(zip(HEADERS['horselist'],h))} for n,h in sorted(roster.items())], 'payback':dict(zip(HEADERS['payback'],next(iter(payouts[key]))))}, ensure_ascii=False, sort_keys=True)
                 candidate = [key,day,track,str(int(number)),str(len(roster)),source_url,observed_at.isoformat(),payload,hashlib.sha256(payload.encode('utf-8')).hexdigest()]
                 inspect_row(candidate)
-                candidate_sink.append(candidate)
+                pending_candidates.append(candidate)
         else:
             held += 1
     from zoneinfo import ZoneInfo
     receipt = prior_day_receipt(races, horses, payouts, datetime.now(ZoneInfo("Asia/Tokyo")))
+    if candidate_sink is not None:
+        candidate_sink.extend(pending_candidates)
     return {
         "status":"RI3_NAR_LOCAL_ARCHIVE_INSPECTED",
         "prior_day_local_receipt":receipt,
