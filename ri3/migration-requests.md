@@ -11,3 +11,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - Each race follows the existing fresh official-source/legacy comparison, atomic private row save and readback, serially under the same writer lock; wait at least three seconds between races. The first error stops the batch; earlier independently verified rows remain and later races are not attempted. Check receipts and the private ledger before requesting a replay. Public auto-audit runs only on successful Save workflow completion; otherwise use the existing independent audit after ledger confirmation. Schedules and prerace acquisition unchanged.
 
 - 2026-12-16: requested first bounded three-race acceptance after PR #89 CI and main readback.
+
+- 2026-12-16: requested the next three ordinary historical races after verified partial acceptance; the held race is excluded pending diagnosis.
