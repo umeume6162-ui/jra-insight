@@ -262,6 +262,18 @@ def run_auto_batch(keys):
         return
     run_batch("save", tuple(keys[:MAX_RACES]))
 
+def inherited_row(race_rows, runner_rows, key, today, observed):
+    """Reuse recorded official evidence without retrieving the source again."""
+    race, runners = select_legacy(race_rows, runner_rows, key, today)
+    def accepted(record):
+        state = record.get("検証状態", "")
+        return "公式" in state and not any(x in state for x in ("候補", "保留", "不合格", "未照合"))
+    if not accepted(race) or not all(accepted(r) for r in runners):
+        raise ValueError("LEGACY_EVIDENCE_NOT_ACCEPTED")
+    # Preserve original fields and dates; the outer timestamp is migration time.
+    race = dict(race, RI3_origin="legacy_verified", RI3_timestamp_kind="migration")
+    return row_for(key, race["出典URL"], race, runners, observed)
+
 def self_test():
     from copy import deepcopy
     day = date(2026,12,13)
@@ -393,6 +405,11 @@ def self_test():
     assert configured_holds(key) == frozenset({key})
     rejected(lambda: configured_holds(key+","+key))
     rejected(lambda: configured_holds("invalid"))
+    verified_r = [rrows[0]+["検証状態"], rrows[1]+["JRA公式結果確認・公式馬ID確認"]]
+    verified_h = [hrows[0]+["検証状態"], hrows[1]+["JRA公式結果・掲載馬ID"]]
+    inherited = inherited_row(verified_r,verified_h,key,today,current.isoformat())
+    assert json.loads(inherited[7])["race"]["RI3_origin"] == "legacy_verified"
+    rejected(lambda: inherited_row(rrows,hrows,key,today,current.isoformat()))
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
 if __name__ == "__main__":
