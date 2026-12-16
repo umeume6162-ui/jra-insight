@@ -9,3 +9,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 ## Bounded operation
 - The owner/main commit trailer accepts one to three distinct past JRA keys, comma-separated without spaces, e.g. `RI3-Legacy-JRA-Probe: YYYY-MM-DD-TRACK-RR,YYYY-MM-DD-TRACK-RR`. A Save trailer uses the same explicit key list. No discovery, future dates, duplicate keys, or mixed operation markers.
 - Each race follows the existing fresh official-source/legacy comparison, atomic private row save and readback, serially under the same writer lock; wait at least three seconds between races. The first error stops the batch; earlier independently verified rows remain and later races are not attempted. Check receipts and the private ledger before requesting a replay. Public auto-audit runs only on successful Save workflow completion; otherwise use the existing independent audit after ledger confirmation. Schedules and prerace acquisition unchanged.
+
+- 2026-12-16: requested first bounded three-race acceptance after PR #89 CI and main readback.
