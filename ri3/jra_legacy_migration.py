@@ -219,11 +219,11 @@ def run_batch(mode, keys):
         print(canonical({"status": "RI3_LEGACY_BATCH_COMPLETE" if completed == len(keys) else "RI3_LEGACY_BATCH_STOPPED",
                          "requested": len(keys), "completed": completed, "uncompleted": len(keys)-completed}))
 
-def auto_candidates(race_rows, runner_rows, existing, today):
+def auto_candidates(race_rows, runner_rows, existing, today, held=()):
     """Deterministic bounded queue; invalid legacy rows never reach source."""
     candidates = []
     for key in sorted({r["レースID"] for r in records(race_rows, RACE_REQUIRED)}, reverse=True):
-        if key in existing:
+        if key in existing or key in held:
             continue
         try:
             select_legacy(race_rows, runner_rows, key, today)
@@ -254,6 +254,7 @@ def self_test():
     old = select_legacy(rrows,hrows,key,today)
     assert auto_candidates(rrows,hrows,{},today) == [key]
     assert auto_candidates(rrows,hrows,{key:True},today) == []
+    assert auto_candidates(rrows,hrows,{},today,held={key}) == []
     assert auto_candidates(rrows,hrows,{},day) == []
     official_race = dict(zip(RACE_REQUIRED,race))
     official_runners = [dict(zip(RUN_REQUIRED,hs[0]))]
