@@ -30,13 +30,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install lxml requests
-      - run: python -m py_compile ri3/jra_intake.py ri3/jra_source.py
+      - run: python -m py_compile ri3/jra_intake.py ri3/jra_source.py ri3/jra_legacy_migration.py
       - run: PYTHONPATH=ri3 python -c 'from jra_source import validate_result_pair; assert validate_result_pair("https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040520261213/EF") == "07202604040520261213"'
       - run: python ri3/jra_intake.py self-test
+      - run: python ri3/jra_legacy_migration.py self-test
   acceptance:
     needs: test
     if: >-
       github.ref == 'refs/heads/main' &&
+      !contains(github.event.head_commit.message, 'RI3-Legacy-JRA-') &&
       github.actor == github.repository_owner &&
       ((github.event_name == 'workflow_dispatch' && inputs.acceptance) ||
        (github.event_name == 'push' &&
@@ -63,6 +65,7 @@ jobs:
     needs: test
     if: >-
       github.ref == 'refs/heads/main' &&
+      !contains(github.event.head_commit.message, 'RI3-Legacy-JRA-') &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && !inputs.acceptance) ||
        (github.event_name == 'push' && github.actor == github.repository_owner &&
@@ -90,6 +93,7 @@ jobs:
     needs: test
     if: >-
       github.ref == 'refs/heads/main' &&
+      !contains(github.event.head_commit.message, 'RI3-Legacy-JRA-') &&
       github.actor == github.repository_owner &&
       github.event_name == 'push' &&
       contains(github.event.head_commit.message, '[ri3-jra-audit]') &&
@@ -112,3 +116,29 @@ jobs:
         run: |
           set -o pipefail
           python ri3/jra_intake.py audit | tee -a "$GITHUB_STEP_SUMMARY"
+  legacy-migration:
+    needs: test
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, 'RI3-Legacy-JRA-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: ri3-jra-single-writer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install google-auth requests lxml
+      - name: Explicit one-race historical migration with private comparison
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_LEGACY_INTENT: ${{ github.event.head_commit.message }}
+        run: |
+          set -o pipefail
+          python ri3/jra_legacy_migration.py intent | tee -a "$GITHUB_STEP_SUMMARY"

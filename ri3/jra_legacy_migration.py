@@ -1,0 +1,243 @@
+"""One-race, explicitly gated RI3 migration from the private JRA ledgers.
+
+No raw ledger rows leave Sheets/runner. This is not a prerace backfill.
+"""
+import argparse
+import json
+import re
+from datetime import date
+from unicodedata import normalize
+from urllib.parse import quote
+from jra_intake import Ledger, TAB, TAB_ID, now, row_for, canonical
+from jra_source import (
+    TRACKS, NONSTARTERS, validate_past_result_write, result_race_token,
+    retrieve_result, parse_result, SourceRetrievalError,
+)
+
+RACE_TAB = "全レース台帳"
+RUNNER_TAB = "全出走馬成績"
+RACE_REQUIRED = ("レースID", "開催日", "競馬場", "R", "頭数", "取得日", "出典URL")
+RUN_REQUIRED = ("レースID", "馬ID", "馬番", "馬名", "着順", "走破時計", "取得日", "出典URL")
+MARKER = re.compile(r"^RI3-Legacy-JRA-(Probe|Save): ([0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-[0-9]{2})$")
+
+def parse_intent(message):
+    lines = [line for line in message.splitlines() if "RI3-Legacy-JRA-" in line]
+    if len(lines) != 1 or re.search(r"\[ri3-[^\]]+\]|(?:^|\n)JRA-(?:Save|Replay|Accept)", message, re.I):
+        raise ValueError("MIXED_OR_MISSING_MIGRATION_INTENT")
+    match = MARKER.fullmatch(lines[0])
+    if not match:
+        raise ValueError("INVALID_MIGRATION_INTENT")
+    return match[1].lower(), match[2]
+
+def records(rows, required):
+    if not rows or not isinstance(rows[0], list):
+        raise ValueError("LEGACY_HEADER_MISSING")
+    head = rows[0]
+    if not head or head[0] != "レースID" or len(set(head)) != len(head) or not set(required) <= set(head):
+        raise ValueError("LEGACY_HEADER_MISMATCH")
+    result = []
+    for row in rows[1:]:
+        if not any(str(v).strip() for v in row):
+            continue
+        if len(row) > len(head) or not row or not row[0]:
+            raise ValueError("LEGACY_ROW_INVALID")
+        result.append(dict(zip(head, [str(v) if v is not None else "" for v in row] + [""] * (len(head)-len(row)))))
+    return result
+
+def integer(value):
+    value = normalize("NFKC", str(value)).strip()
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError("INVALID_NUMBER")
+    return int(value)
+
+def name(value):
+    return re.sub(r"\s+", "", normalize("NFKC", str(value)))
+
+def finish(value):
+    value = name(value)
+    aliases = {"出走取消": "取消", "競走除外": "除外", "発走除外": "除外"}
+    return aliases.get(value, value)
+
+def observed_day(value, event, today):
+    stamp = date.fromisoformat(value)
+    if not event <= stamp <= today:
+        raise ValueError("LEGACY_OBSERVATION_DATE_INVALID")
+
+def select_legacy(race_rows, runner_rows, key, today):
+    validate_past_result_write(key, today=today)
+    matches = [r for r in records(race_rows, RACE_REQUIRED) if r["レースID"] == key]
+    if len(matches) != 1:
+        raise ValueError("LEGACY_RACE_NOT_UNIQUE")
+    race = matches[0]
+    day, track, number = key.rsplit("-", 2)
+    event = date.fromisoformat(day)
+    if race["開催日"] != day or TRACKS.get(race["競馬場"]) != track or integer(race["R"]) != int(number):
+        raise ValueError("LEGACY_RACE_IDENTITY_MISMATCH")
+    token = result_race_token(race["出典URL"])
+    code = tuple(TRACKS).index(race["競馬場"])+1
+    if not token.startswith(f"{code:02d}{event.year:04d}") or token[10:12] != number or token[-8:] != event.strftime("%Y%m%d"):
+        raise ValueError("LEGACY_SOURCE_KEY_MISMATCH")
+    observed_day(race["取得日"], event, today)
+    runners = [r for r in records(runner_rows, RUN_REQUIRED) if r["レースID"] == key]
+    ids = set()
+    numbers = set()
+    starters = 0
+    for r in runners:
+        if result_race_token(r["出典URL"]) != token:
+            raise ValueError("LEGACY_RUNNER_SOURCE_MISMATCH")
+        observed_day(r["取得日"], event, today)
+        num = integer(r["馬番"])
+        horse_id = r["馬ID"]
+        if not re.fullmatch(r"[0-9]{10}", horse_id) or horse_id in ids or num in numbers or not name(r["馬名"]) or not finish(r["着順"]):
+            raise ValueError("LEGACY_RUNNER_IDENTITY_INCOMPLETE")
+        ids.add(horse_id)
+        numbers.add(num)
+        starters += finish(r["着順"]) not in ("取消", "除外")
+    if not 1 <= len(runners) <= 18 or numbers != set(range(1, len(runners)+1)) or starters != integer(race["頭数"]) or not any(finish(r["着順"]) == "1" for r in runners):
+        raise ValueError("LEGACY_RUNNER_COVERAGE_MISMATCH")
+    return race, sorted(runners, key=lambda r: integer(r["馬番"]))
+
+def compare(legacy, race, runners):
+    old_race, old_runners = legacy
+    if any(old_race[f] != race.get(f) for f in ("レースID","開催日","競馬場")) or integer(old_race["R"]) != integer(race["R"]) or integer(old_race["頭数"]) != integer(race["頭数"]):
+        raise ValueError("OFFICIAL_RACE_MISMATCH")
+    by_num = {integer(r["馬番"]): r for r in runners}
+    if len(by_num) != len(runners) or len(by_num) != len(old_runners) or set(by_num) != {integer(r["馬番"]) for r in old_runners}:
+        raise ValueError("OFFICIAL_RUNNER_COVERAGE_MISMATCH")
+    for old in old_runners:
+        got = by_num[integer(old["馬番"])]
+        if old["馬ID"] != got.get("馬ID") or name(old["馬名"]) != name(got.get("馬名", "")) or finish(old["着順"]) != finish(got.get("着順", "")):
+            raise ValueError("OFFICIAL_RUNNER_IDENTITY_OR_FINISH_MISMATCH")
+        if name(old["走破時計"]) and name(old["走破時計"]) != name(got.get("走破時計", "")):
+            raise ValueError("OFFICIAL_RUNNER_CLOCK_MISMATCH")
+
+def read_legacy(ledger, key, today):
+    def values(tab, cols):
+        path = "/values/" + quote("'" + tab + "'!" + cols, safe="")
+        return ledger.request("GET", path, params={"valueRenderOption": "FORMATTED_VALUE"}).get("values", [])
+    return select_legacy(values(RACE_TAB, "A:Z"), values(RUNNER_TAB, "A:AA"), key, today)
+
+def run(mode, key):
+    if mode not in ("probe", "save"):
+        raise ValueError("INVALID_MODE")
+    today = now().date()
+    validate_past_result_write(key, today=today)
+    ledger = Ledger()
+    props = [x["properties"] for x in ledger.metadata()]
+    if sum(x["title"] == TAB and x["sheetId"] == TAB_ID for x in props) != 1:
+        raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
+    ledger.sheet_id = TAB_ID
+    before = ledger.read()
+    legacy = read_legacy(ledger, key, today)
+    if key in before:
+        obj = json.loads(before[key][7])
+        compare(legacy, obj["race"], obj["runners"])
+        print(canonical({"status":"ALREADY_PRESENT_MATCHED","race_id":key,"writes":0}))
+        return
+    url = legacy[0]["出典URL"]
+    race, runners = parse_result(retrieve_result(url), url, key, today.isoformat())
+    compare(legacy, race, runners)
+    row = row_for(key, url, race, runners, now().isoformat())
+    # Re-read the complete selected legacy snapshot after official comparison.
+    if now().date() != today or read_legacy(ledger, key, today) != legacy:
+        raise ValueError("LEGACY_CHANGED_AFTER_COMPARISON")
+    if mode == "probe":
+        print(canonical({"status":"VERIFIED_MIGRATION_CANDIDATE","race_id":key,"runner_count":len(runners),"writes":0}))
+        return
+    receipt = ledger.save(row)
+    after = ledger.read()
+    if receipt == "ALREADY_PRESENT":
+        obj = json.loads(after[key][7])
+        compare(legacy, obj["race"], obj["runners"])
+    elif receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE") or after.get(key) != row:
+        raise RuntimeError("MIGRATION_READBACK_UNCONFIRMED")
+    print(canonical({"status":receipt,"race_id":key,"runner_count":len(runners),
+                     "writes":int(receipt.startswith("VERIFIED"))}))
+
+def self_test():
+    from copy import deepcopy
+    day = date(2026,12,13)
+    today = date(2026,12,16)
+    key = "2026-12-13-CHUKYO-01"
+    url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040120261213/1B"
+    race = [key, day.isoformat(), "中京", "1", "1", today.isoformat(), url]
+    hs = [[key,"2024100001","1","SYNTHETIC","1","1:00.0",today.isoformat(),url]]
+    rrows, hrows = [list(RACE_REQUIRED),race], [list(RUN_REQUIRED),*hs]
+    old = select_legacy(rrows,hrows,key,today)
+    official_race = dict(zip(RACE_REQUIRED,race))
+    official_runners = [dict(zip(RUN_REQUIRED,hs[0]))]
+    compare(old,official_race,official_runners)
+    assert parse_intent("Title\n\nRI3-Legacy-JRA-Probe: "+key) == ("probe",key)
+    assert parse_intent("RI3-Legacy-JRA-Save: "+key) == ("save",key)
+    def rejected(fn):
+        try:
+            fn()
+        except ValueError:
+            return
+        raise AssertionError("invalid input accepted")
+    for message in ["RI3-Legacy-JRA-Save: "+key+"\n[ri3-jra-accept]","RI3-Legacy-JRA-Save: "+key+"\nRI3-Legacy-JRA-Probe: "+key,"RI3-Legacy-JRA-Save: "+key+" extra"]:
+        rejected(lambda:parse_intent(message))
+    rejected(lambda: select_legacy(rrows+[race],hrows,key,today))
+    rejected(lambda: select_legacy(rrows,hrows+[hs[0]],key,today))
+    bad=deepcopy(hrows); bad[1][1]=""
+    rejected(lambda:select_legacy(rrows,bad,key,today))
+    bad=deepcopy(hrows); bad[1][7]=url.replace("1213/","1212/")
+    rejected(lambda:select_legacy(rrows,bad,key,today))
+    bad=deepcopy(hrows); bad[1][6]="2026-12-12"
+    rejected(lambda:select_legacy(rrows,bad,key,today))
+    rejected(lambda:select_legacy(rrows,hrows,key,day))
+    for field,value in [("馬ID","2024100009"),("馬名","OTHER"),("着順","2"),("走破時計","1:01.0"),("馬番","2")]:
+        rejected(lambda:compare(old,official_race,[{**official_runners[0],field:value}]))
+    rejected(lambda:compare(old,{**official_race,"頭数":"2"},official_runners))
+    rejected(lambda:compare(old,official_race,[]))
+    cancelled=[key,"2024100002","2","CANCELLED","取消","",today.isoformat(),url]
+    second = select_legacy(rrows,hrows+[cancelled],key,today)
+    compare(second,official_race,official_runners+[dict(zip(RUN_REQUIRED,cancelled))])
+    # Exercise actual orchestration, including no writes during the probe,
+    # fresh legacy readback before save, and confirmed duplicate replay.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from unittest.mock import Mock, patch
+    current = datetime(2026,12,16,22,0,tzinfo=ZoneInfo("Asia/Tokyo"))
+    row = row_for(key,url,official_race,official_runners,current.isoformat())
+    led = Mock()
+    led.metadata.return_value=[{"properties":{"title":TAB,"sheetId":TAB_ID}}]
+    led.read.return_value={}
+    led.save.return_value="VERIFIED_SAVED"
+    with patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch(__name__+".read_legacy",return_value=old) as legacy_read, patch(__name__+".retrieve_result",return_value="synthetic") as source, patch(__name__+".parse_result",return_value=(official_race,official_runners)):
+        run("probe",key)
+        led.save.assert_not_called()
+        assert legacy_read.call_count == 2 and source.call_count == 1
+        led.read.side_effect=[{}, {key:row}]
+        run("save",key)
+        led.save.assert_called_once_with(row)
+        led.save.reset_mock()
+        led.read.side_effect=None
+        led.read.return_value={key:row}
+        before_calls=source.call_count
+        run("save",key)
+        led.save.assert_not_called()
+        assert source.call_count == before_calls
+        led.read.return_value={}
+        legacy_read.side_effect=[old,({**old[0],"頭数":"2"},old[1])]
+        rejected(lambda:run("save",key))
+        led.save.assert_not_called()
+    print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
+
+if __name__ == "__main__":
+    import os
+    p=argparse.ArgumentParser()
+    p.add_argument("mode", choices=["self-test", "intent"])
+    args=p.parse_args()
+    if args.mode == "self-test":
+        self_test()
+    else:
+        try:
+            mode,key=parse_intent(os.environ["RI3_LEGACY_INTENT"])
+            run(mode,key)
+        except SourceRetrievalError:
+            raise SystemExit("RI3_LEGACY_SOURCE_STOP_NO_BYPASS") from None
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            detail = str(exc)
+            safe = detail if re.fullmatch(r"[A-Z0-9_]{1,80}", detail) else "VALIDATION_OR_ACCESS_FAILURE"
+            raise SystemExit("RI3_LEGACY_HELD_OR_READBACK_UNCONFIRMED: " + safe) from None
