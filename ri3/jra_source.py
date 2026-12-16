@@ -330,7 +330,10 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     seen_numbers = set()
     for row in result.xpath("./table/tbody/tr"):
         def cell(cls):
-            return one(nodes(row, "td", cls))
+            matches = nodes(row, "td", cls)
+            if not matches and allow_incomplete and cls not in {"num", "horse", "place"}:
+                return html.Element("td")
+            return one(matches)
 
         horse_number = int(value(cell("num")))
         horse = cell("horse")
@@ -350,6 +353,8 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
             raise ValueError("JRA result has a missing or duplicate runner identity")
         seen_numbers.add(horse_number)
         finish = value(cell("place"))
+        if not finish:
+            raise ValueError("Missing result placing or status")
         if finish == "同着" and not allow_incomplete:
             raise ValueError("JRA dead heat needs an explicit numeric placing")
         corner = {}
