@@ -37,3 +37,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: Rechecked the 9 held races (120 rows) against the migration gate. Request official comparison and conditional save for three ordinary candidate races (30 rows) after the 272-race readback. Preserve all evidence holds, including the disputed name. No change to scheduled collection.
 
 - 2026-12-17: Run 49854585253 confirmed 3/3, ledger readback 275 races. Request the remaining three ordinary candidates (16 + 16 + 13) through the same official comparison gate. Keep cancellation, exclusion and name dispute separate.
+
+- 2026-12-17: Run 49854826619 saved 3/3. Six additions passed independent checks. Verify both nonstarter cases, preserving listed rows separately from starters. Keep disputed identity on hold.
