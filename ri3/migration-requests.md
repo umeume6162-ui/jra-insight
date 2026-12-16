@@ -39,3 +39,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: Run 49854585253 confirmed 3/3, ledger readback 275 races. Request the remaining three ordinary candidates (16 + 16 + 13) through the same official comparison gate. Keep cancellation, exclusion and name dispute separate.
 
 - 2026-12-17: Run 49854826619 saved 3/3. Six additions passed independent checks. Verify both nonstarter cases, preserving listed rows separately from starters. Keep disputed identity on hold.
+
+- 2026-12-17: Read-only comparison for the final disputed record. Do not modify master or accept an alias automatically.
