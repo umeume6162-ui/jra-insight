@@ -2,9 +2,9 @@ name: RI3 horse racing Pages
 on:
   push:
     branches: [main]
-    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','.github/workflows/ri3-pages.yml']
+    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','ri3/pages_gate.py','.github/workflows/ri3-pages.yml']
   pull_request:
-    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','.github/workflows/ri3-pages.yml']
+    paths: ['ri3/index.html','ri3/status.js','ri3/status.test.cjs','ri3/pages_gate.py','.github/workflows/ri3-pages.yml']
   workflow_dispatch:
   workflow_run:
     workflows: ['RI3 public audit status']
@@ -22,7 +22,11 @@ jobs:
         with:
           node-version: '24'
       - run: node --test ri3/status.test.cjs
-  deploy:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python ri3/pages_gate.py self-test
+  preflight:
     needs: test
     if: >-
       github.ref == 'refs/heads/main' &&
@@ -32,6 +36,30 @@ jobs:
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.event != 'pull_request'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pages: read
+    outputs:
+      ready: ${{ steps.readiness.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: readiness
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python ri3/pages_gate.py check
+  deploy:
+    needs: [test, preflight]
+    if: github.ref == 'refs/heads/main' && needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
