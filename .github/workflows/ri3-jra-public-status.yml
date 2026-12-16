@@ -78,3 +78,5 @@ jobs:
           fi
           git commit -m "RI3: update verified JRA aggregate status"
           git push origin HEAD:main
+
+# A stopped historical batch can contain already verified rows. After independent ledger readback, use the explicit audit marker without retrying the held race.
