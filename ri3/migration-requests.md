@@ -23,3 +23,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: requested next three historical races after direct confirmation of 15 RI3 results.
 
 - 2026-12-17: read-only diagnosis of Kyoto 1R after partial batch acceptance.
+
+- 2026-12-17: requested next three historical races, excluding held Kyoto 1R.
