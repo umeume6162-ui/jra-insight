@@ -29,3 +29,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: requested next three historical races after 20R ledger confirmation, excluding pending Kyoto 9R.
 
 - 2026-12-17: requested next three historical races after 24R ledger confirmation.
+
+- 2026-12-17: owner-approved capture-first one-time legacy inheritance. Read-only preflight: 245 candidates/3404 runners, 27 already matched, 9 held. Private bounded atomic writes via existing concurrency; preserve original evidence and quality status. Save/readback required.
