@@ -57,6 +57,30 @@ def classify(candidate, existing):
         return "IDENTICAL_REPLAY" if seen[key] == tuple(map(str,candidate)) else "HOLD_CONFLICT"
     return "HOLD_UNVERIFIED_FINALITY"
 
+def compare_result_evidence(candidate, evidence, raw_evidence):
+    """Compare independently supplied normalized evidence; never authorize a write.
+    Caller must separately establish authenticity and extraction provenance.
+    """
+    key = inspect_row(candidate)
+    data = json.loads(candidate[7])
+    if not isinstance(raw_evidence,bytes) or not raw_evidence:
+        return "HOLD_MISSING_EVIDENCE"
+    if evidence.get("sha256") != hashlib.sha256(raw_evidence).hexdigest():
+        return "HOLD_EVIDENCE_HASH"
+    if evidence.get("race_id") != key:
+        return "HOLD_EVIDENCE_RACE"
+    try:
+        observed = datetime.fromisoformat(evidence["observed_at"])
+        if observed.utcoffset() is None or observed < datetime.fromisoformat(candidate[6]):
+            return "HOLD_EVIDENCE_TIME"
+        expected = sorted((r["horse_number"],r["horse_name"],int(r["csv"]["着順"])) for r in data["runners"])
+        actual = sorted((r["horse_number"],r["horse_name"],r["finish_rank"]) for r in evidence["runners"])
+    except (KeyError, TypeError, ValueError):
+        return "HOLD_EVIDENCE_SCHEMA"
+    if expected != actual:
+        return "HOLD_EVIDENCE_MISMATCH"
+    return "HOLD_MATCH_AUTHENTICITY_UNVERIFIED"
+
 def self_test():
     payload = json.dumps({"race_id":"NAR|2026-12-16|20|01","runners":[{"horse_number":1,"horse_name":"TEST A"},{"horse_number":2,"horse_name":"TEST B"}]})
     row = ["NAR|2026-12-16|20|01","2026-12-16","20","1","2",
@@ -86,6 +110,18 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid payload accepted")
+    raw = b"synthetic evidence"
+    data = json.loads(payload)
+    for i,r in enumerate(data["runners"],1):
+        r["csv"] = {"着順":str(i)}
+    result_row = row.copy()
+    result_row[7] = json.dumps(data)
+    result_row[8] = hashlib.sha256(result_row[7].encode()).hexdigest()
+    evidence = {"race_id":row[0],"sha256":hashlib.sha256(raw).hexdigest(),"observed_at":row[6],"runners":[{"horse_number":1,"horse_name":"TEST A","finish_rank":1},{"horse_number":2,"horse_name":"TEST B","finish_rank":2}]}
+    assert compare_result_evidence(result_row,evidence,raw) == "HOLD_MATCH_AUTHENTICITY_UNVERIFIED"
+    assert compare_result_evidence(result_row,evidence,b"changed") == "HOLD_EVIDENCE_HASH"
+    evidence["runners"][0]["finish_rank"] = 2
+    assert compare_result_evidence(result_row,evidence,raw) == "HOLD_EVIDENCE_MISMATCH"
     print("RI3_NAR_OFFLINE_GATE_OK")
 
 if __name__ == "__main__":
