@@ -9,7 +9,7 @@ from datetime import date
 from time import sleep
 from unicodedata import normalize
 from urllib.parse import quote
-from jra_intake import Ledger, TAB, TAB_ID, now, row_for, canonical
+from jra_intake import Ledger, TAB, TAB_ID, now, row_for, canonical, legacy_alternate_result_url
 from jra_source import (
     TRACKS, NONSTARTERS, validate_past_result_write, result_race_token,
     retrieve_result, parse_result, SourceRetrievalError,
@@ -69,7 +69,7 @@ def observed_day(value, event, today):
     if not event <= stamp <= today:
         raise ValueError("LEGACY_OBSERVATION_DATE_INVALID")
 
-def select_legacy(race_rows, runner_rows, key, today):
+def select_legacy(race_rows, runner_rows, key, today, *, allow_missing_ids=False):
     validate_past_result_write(key, today=today)
     matches = [r for r in records(race_rows, RACE_REQUIRED) if r["レースID"] == key]
     if len(matches) != 1:
@@ -89,14 +89,21 @@ def select_legacy(race_rows, runner_rows, key, today):
     numbers = set()
     starters = 0
     for r in runners:
-        if result_race_token(r["出典URL"]) != token:
-            raise ValueError("LEGACY_RUNNER_SOURCE_MISMATCH")
+        try:
+            same_source = result_race_token(r["出典URL"]) == token
+        except ValueError:
+            same_source = False
+        if not same_source:
+            if not allow_missing_ids or not legacy_alternate_result_url(r["出典URL"]):
+                raise ValueError("LEGACY_RUNNER_SOURCE_MISMATCH")
+            r["RI3_source_linkage_pending"] = True
         observed_day(r["取得日"], event, today)
         num = integer(r["馬番"])
         horse_id = r["馬ID"]
-        if not re.fullmatch(r"[0-9]{10}", horse_id) or horse_id in ids or num in numbers or not name(r["馬名"]) or not finish(r["着順"]):
+        if ((not horse_id and not allow_missing_ids) or (horse_id and (not re.fullmatch(r"[0-9]{10}", horse_id) or horse_id in ids))) or num in numbers or not name(r["馬名"]) or not finish(r["着順"]):
             raise ValueError("LEGACY_RUNNER_IDENTITY_INCOMPLETE")
-        ids.add(horse_id)
+        if horse_id:
+            ids.add(horse_id)
         numbers.add(num)
         starters += finish(r["着順"]) not in ("取消", "除外")
     if not 1 <= len(runners) <= 18 or numbers != set(range(1, len(runners)+1)) or starters != integer(race["頭数"]) or not any(finish(r["着順"]) == "1" for r in runners):
@@ -277,11 +284,22 @@ def verified_evidence(record, *, race):
 
 def inherited_row(race_rows, runner_rows, key, today, observed):
     """Reuse only recorded result/identity evidence; retain source dates and values."""
-    race, runners = select_legacy(race_rows, runner_rows, key, today)
-    if not verified_evidence(race, race=True) or not all(verified_evidence(r, race=False) for r in runners):
-        raise ValueError("LEGACY_EVIDENCE_NOT_ACCEPTED")
-    # The outer timestamp is migration time, not acquisition or prerace observation.
-    race = dict(race, RI3_origin="legacy_verified", RI3_timestamp_kind="migration")
+    race, runners = select_legacy(race_rows, runner_rows, key, today, allow_missing_ids=True)
+    # Preserve recorded official result evidence even if optional identity/bloodline fields are missing.
+    # Do not confuse an unverified result candidate or disputed record with official result evidence.
+    def result_recorded(r, is_race=False):
+        state = r.get("検証状態", "")
+        if any(x in state for x in ("候補", "保留", "不合格", "結果未照合", "結果未確認")):
+            return False
+        if is_race:
+            return "公式" in state and bool(re.search(r"全(?:[0-9]+)?頭(?:の馬ID照合済み|収録|確認|一致|照合)|掲載全頭確認", state))
+        return bool(re.search(r"公式.*結果", state))
+    if not result_recorded(race, True) or not all(result_recorded(r) for r in runners):
+        raise ValueError("LEGACY_RESULT_EVIDENCE_NOT_ACCEPTED")
+    # Preserve original verification text. The timestamp is migration, never a prerace acquisition.
+    race = dict(race, RI3_origin="legacy_recorded", RI3_timestamp_kind="migration",
+                RI3_quality_schema="result_capture_v1", RI3_missing_horse_ids=sum(not r["馬ID"] for r in runners),
+                RI3_alternate_source_count=sum(r.get("RI3_source_linkage_pending") is True for r in runners))
     return row_for(key, race["出典URL"], race, runners, observed)
 
 def inherited_plan(race_rows, runner_rows, existing, today, observed):
@@ -483,8 +501,24 @@ def self_test():
     verified_r = [rrows[0]+["検証状態"], rrows[1]+["JRA公式結果確認・全1頭収録・公式馬ID確認"]]
     verified_h = [hrows[0]+["検証状態"], hrows[1]+["JRA公式結果・掲載馬ID"]]
     inherited = inherited_row(verified_r,verified_h,key,today,current.isoformat())
-    assert json.loads(inherited[7])["race"]["RI3_origin"] == "legacy_verified"
+    assert json.loads(inherited[7])["race"]["RI3_origin"] == "legacy_recorded"
     rejected(lambda: inherited_row(rrows,hrows,key,today,current.isoformat()))
+    missing_h = deepcopy(verified_h)
+    missing_h[1][1] = ""
+    missing_h[1][-1] = "JRA公式結果確認・馬ID未照合"
+    missing_r = deepcopy(verified_r)
+    missing_r[1][-1] = "JRA公式確認・全1頭収録・馬ID未照合"
+    retained = inherited_row(missing_r,missing_h,key,today,current.isoformat())
+    assert json.loads(retained[7])["race"]["RI3_missing_horse_ids"] == 1
+    assert json.loads(retained[7])["runners"][0]["馬ID"] == ""
+    alternate = deepcopy(missing_h)
+    alternate[1][7] = "https://www.jra.go.jp/datafile/seiseki/g1/example/result.html"
+    alternate_row = inherited_row(missing_r,alternate,key,today,current.isoformat())
+    payload = json.loads(alternate_row[7])
+    assert payload["race"]["RI3_alternate_source_count"] == 1
+    assert payload["runners"][0]["RI3_source_linkage_pending"] is True
+    alternate[1][7] = "https://example.com/datafile/seiseki/g1/example/result.html"
+    rejected(lambda: inherited_row(missing_r,alternate,key,today,current.isoformat()))
     assert not verified_evidence({"検証状態":"JRA公式結果確認・馬ID未照合"}, race=False)
     assert not verified_evidence({"検証状態":"JRA公式結果確認・掲載馬ID・本人一致判定は保留"}, race=False)
     assert not verified_evidence({"検証状態":"JRA公式結果確認"}, race=False)
