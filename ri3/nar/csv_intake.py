@@ -160,7 +160,7 @@ HEADERS = {
     "馬複組番1",
     "馬複組番2",
     "馬複払戻金（円）",
-    "馬複人気",
+    "馬複人気1",
     "馬単組番1",
     "馬単組番2",
     "馬単払戻金（円）",
@@ -216,7 +216,14 @@ def decode_csv(blob):
 
 def read_rows(blob, kind):
     rows = csv.reader(io.StringIO(decode_csv(blob), newline=""), strict=True)
-    if next(rows, None) != HEADERS[kind]:
+    header = next(rows, None)
+    # The retained real archive labels the first quinella popularity field
+    # 馬複人気1; an earlier documented spelling omits the numeric suffix.
+    # Accept only this exact positional alias, not arbitrary header changes.
+    if kind == "payback" and header is not None and len(header) == WIDTHS[kind] and header[27] == "馬複人気":
+        header = header.copy()
+        header[27] = "馬複人気1"
+    if header != HEADERS[kind]:
         raise ValueError("unverified CSV header: " + kind)
     for n, row in enumerate(rows):
         if n >= MAX_ROWS or len(row) != WIDTHS[kind]:
@@ -408,6 +415,21 @@ def self_test():
             if extra:z.writestr("../unexpected.txt","x")
         return buf.getvalue()
     result=inspect_archive(name,archive())
+    # The exact legacy spelling is the only permitted payback header alias.
+    header = HEADERS["payback"].copy()
+    header[27] = "馬複人気"
+    out = io.StringIO(newline="")
+    csv.writer(out).writerow(header)
+    assert list(read_rows(out.getvalue().encode("utf-8-sig"),"payback")) == []
+    header[28] = "unexpected"
+    out = io.StringIO(newline="")
+    csv.writer(out).writerow(header)
+    try:
+        list(read_rows(out.getvalue().encode("utf-8-sig"),"payback"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unrecognized neighboring header accepted")
     candidates=[]
     observed=datetime.fromisoformat("2026-12-16T23:00:00+09:00")
     inspect_archive(name,archive(),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
