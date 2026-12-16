@@ -330,9 +330,9 @@ def legacy_snapshot(ledger):
                               params={"valueRenderOption":"FORMATTED_VALUE"}).get("values", [])
     return values(RACE_TAB, "A:Z"), values(RUNNER_TAB, "A:AA")
 
-def run_inherited_once(*, save=False, limit=20):
+def run_inherited_once(*, save=False, limit=300):
     """One-time gated execution; never retrieve source or create scheduled jobs."""
-    if not 1 <= limit <= 20:
+    if not 1 <= limit <= 300:
         raise ValueError("INVALID_INHERITED_BATCH_LIMIT")
     ledger = Ledger()
     if sum(x["properties"]["title"] == TAB and x["properties"]["sheetId"] == TAB_ID for x in ledger.metadata()) != 1:
@@ -352,16 +352,18 @@ def run_inherited_once(*, save=False, limit=20):
     expected = dict(before)
     saved = 0
     try:
-        for key, row in list(candidates.items())[:limit]:
+        chosen = list(candidates.items())[:limit]
+        for offset in range(0,len(chosen),20):
             if now().date() != current.date():
                 raise ValueError("BATCH_DATE_CHANGED")
-            receipt = ledger.save(row)
+            batch = dict(chosen[offset:offset+20])
+            receipt = ledger.save_many(list(batch.values()))
             if receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE"):
                 raise RuntimeError("INHERITED_WRITE_CONFLICT")
-            expected[key] = row
+            expected.update(batch)
             if ledger.read() != expected:
                 raise RuntimeError("INHERITED_READBACK_UNCONFIRMED")
-            saved += 1
+            saved += len(batch)
     finally:
         print(canonical({"status":"LEGACY_INHERITED_BATCH","saved_readback_verified":saved,
                          "remaining_eligible":len(candidates)-saved,
@@ -530,15 +532,16 @@ def self_test():
     assert not plan and not matched and holds == [key]
     led.read.side_effect = None
     led.read.return_value = {}
-    led.save.reset_mock()
+    led.save_many.reset_mock()
+    led.save_many.return_value = "VERIFIED_SAVED"
     with patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch(__name__+".legacy_snapshot",return_value=(verified_r,verified_h)), patch(__name__+".retrieve_result") as source:
         run_inherited_once()
-        led.save.assert_not_called()
+        led.save_many.assert_not_called()
         led.read.side_effect = [{}, {}, {key:inherited}]
         run_inherited_once(save=True)
-        led.save.assert_called_once_with(inherited)
+        led.save_many.assert_called_once_with([inherited])
         source.assert_not_called()
-        led.save.reset_mock()
+        led.save_many.reset_mock()
         led.read.side_effect = [{}, {}, {}]
         try:
             run_inherited_once(save=True)
@@ -546,13 +549,13 @@ def self_test():
             assert str(exc) == "INHERITED_READBACK_UNCONFIRMED"
         else:
             raise AssertionError("missing readback accepted")
-        led.save.assert_called_once_with(inherited)
-        led.save.reset_mock()
+        led.save_many.assert_called_once_with([inherited])
+        led.save_many.reset_mock()
         led.read.side_effect = None
         led.read.return_value = {}
         with patch(__name__+".legacy_snapshot",side_effect=[(verified_r,verified_h),(rrows,hrows)]):
             rejected(lambda: run_inherited_once(save=True))
-        led.save.assert_not_called()
+        led.save_many.assert_not_called()
     print("RI3_LEGACY_INHERITED_ONE_TIME_SELF_TEST_OK")
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
