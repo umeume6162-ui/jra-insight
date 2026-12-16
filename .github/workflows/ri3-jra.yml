@@ -142,3 +142,28 @@ jobs:
         run: |
           set -o pipefail
           python ri3/jra_legacy_migration.py intent | tee -a "$GITHUB_STEP_SUMMARY"
+  legacy-auto:
+    needs: test
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'schedule' &&
+      vars.RI3_AUTO_MIGRATION_ENABLED == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: ri3-jra-single-writer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install google-auth requests lxml
+      - name: Bounded automatic historical migration
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_AUTO_SAVE_ENABLED: '1'
+        run: |
+          set -o pipefail
+          python ri3/jra_legacy_migration.py auto-save | tee -a "$GITHUB_STEP_SUMMARY"
