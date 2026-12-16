@@ -123,42 +123,78 @@ def read_legacy(ledger, key, today):
         return ledger.request("GET", path, params={"valueRenderOption": "FORMATTED_VALUE"}).get("values", [])
     return select_legacy(values(RACE_TAB, "A:Z"), values(RUNNER_TAB, "A:AA"), key, today)
 
+# Only fixed codes are emitted: never publish exception text or source data.
+PARSE_DIAGNOSTICS = {
+    "Unexpected JRA result structure": "RESULT_STRUCTURE_UNSUPPORTED",
+    "JRA horse weight format is unsupported": "HORSE_WEIGHT_FORMAT_UNSUPPORTED",
+    "JRA horse profile link is unsupported": "HORSE_PROFILE_LINK_UNSUPPORTED",
+    "JRA page is missing the expected race identity": "RACE_IDENTITY_MISSING",
+    "JRA URL, page and requested race do not match": "RACE_IDENTITY_MISMATCH",
+    "JRA course format is unsupported": "COURSE_FORMAT_UNSUPPORTED",
+    "JRA result has a missing or duplicate runner identity": "RUNNER_IDENTITY_INCOMPLETE",
+    "JRA dead heat needs an explicit numeric placing": "DEAD_HEAT_UNSUPPORTED",
+    "JRA corner position could not be read": "CORNER_POSITION_UNSUPPORTED",
+    "JRA result runner numbers are incomplete": "RUNNER_NUMBERS_INCOMPLETE",
+    "JRA result has a missing runner profile link": "RUNNER_PROFILE_LINK_MISSING",
+    "JRA result has no completed winning time": "WINNING_TIME_MISSING",
+}
+
 def run(mode, key):
-    if mode not in ("probe", "save"):
-        raise ValueError("INVALID_MODE")
-    today = now().date()
-    validate_past_result_write(key, today=today)
-    ledger = Ledger()
-    props = [x["properties"] for x in ledger.metadata()]
-    if sum(x["title"] == TAB and x["sheetId"] == TAB_ID for x in props) != 1:
-        raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
-    ledger.sheet_id = TAB_ID
-    before = ledger.read()
-    legacy = read_legacy(ledger, key, today)
-    if key in before:
-        obj = json.loads(before[key][7])
-        compare(legacy, obj["race"], obj["runners"])
-        print(canonical({"status":"ALREADY_PRESENT_MATCHED","race_id":key,"writes":0}))
-        return
-    url = legacy[0]["出典URL"]
-    race, runners = parse_result(retrieve_result(url), url, key, today.isoformat())
-    compare(legacy, race, runners)
-    row = row_for(key, url, race, runners, now().isoformat())
-    # Re-read the complete selected legacy snapshot after official comparison.
-    if now().date() != today or read_legacy(ledger, key, today) != legacy:
-        raise ValueError("LEGACY_CHANGED_AFTER_COMPARISON")
-    if mode == "probe":
-        print(canonical({"status":"VERIFIED_MIGRATION_CANDIDATE","race_id":key,"runner_count":len(runners),"writes":0}))
-        return
-    receipt = ledger.save(row)
-    after = ledger.read()
-    if receipt == "ALREADY_PRESENT":
-        obj = json.loads(after[key][7])
-        compare(legacy, obj["race"], obj["runners"])
-    elif receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE") or after.get(key) != row:
-        raise RuntimeError("MIGRATION_READBACK_UNCONFIRMED")
-    print(canonical({"status":receipt,"race_id":key,"runner_count":len(runners),
-                     "writes":int(receipt.startswith("VERIFIED"))}))
+    phase = "INTENT"
+    try:
+        if mode not in ("probe", "save"):
+            raise ValueError("INVALID_MODE")
+        today = now().date()
+        validate_past_result_write(key, today=today)
+        phase = "LEDGER_OPEN"
+        ledger = Ledger()
+        props = [x["properties"] for x in ledger.metadata()]
+        if sum(x["title"] == TAB and x["sheetId"] == TAB_ID for x in props) != 1:
+            raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
+        ledger.sheet_id = TAB_ID
+        phase = "LEDGER_READ"
+        before = ledger.read()
+        phase = "LEGACY_PREFLIGHT"
+        legacy = read_legacy(ledger, key, today)
+        if key in before:
+            phase = "EXISTING_ROW_COMPARE"
+            obj = json.loads(before[key][7])
+            compare(legacy, obj["race"], obj["runners"])
+            print(canonical({"status":"ALREADY_PRESENT_MATCHED","race_id":key,"writes":0}))
+            return
+        url = legacy[0]["出典URL"]
+        phase = "OFFICIAL_RETRIEVE"
+        document = retrieve_result(url)
+        phase = "OFFICIAL_PARSE"
+        race, runners = parse_result(document, url, key, today.isoformat())
+        phase = "OFFICIAL_COMPARE"
+        compare(legacy, race, runners)
+        phase = "ROW_VALIDATION"
+        row = row_for(key, url, race, runners, now().isoformat())
+        # Re-read the complete selected legacy snapshot after official comparison.
+        phase = "LEGACY_FRESH_READ"
+        if now().date() != today or read_legacy(ledger, key, today) != legacy:
+            raise ValueError("LEGACY_CHANGED_AFTER_COMPARISON")
+        if mode == "probe":
+            print(canonical({"status":"VERIFIED_MIGRATION_CANDIDATE","race_id":key,"runner_count":len(runners),"writes":0}))
+            return
+        phase = "ATOMIC_SAVE"
+        receipt = ledger.save(row)
+        phase = "POST_SAVE_READBACK"
+        after = ledger.read()
+        if receipt == "ALREADY_PRESENT":
+            obj = json.loads(after[key][7])
+            compare(legacy, obj["race"], obj["runners"])
+        elif receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE") or after.get(key) != row:
+            raise RuntimeError("MIGRATION_READBACK_UNCONFIRMED")
+        print(canonical({"status":receipt,"race_id":key,"runner_count":len(runners),
+                         "writes":int(receipt.startswith("VERIFIED"))}))
+    except (SourceRetrievalError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        reason = ("SOURCE_STOP_NO_BYPASS" if isinstance(exc, SourceRetrievalError)
+                  else PARSE_DIAGNOSTICS.get(str(exc), "UNCLASSIFIED") if phase == "OFFICIAL_PARSE"
+                  else "UNCLASSIFIED")
+        print(canonical({"status":"RI3_LEGACY_PHASE_FAILED","race_id":key,"phase":phase,"reason":reason}))
+        raise
 
 def run_batch(mode, keys):
     """One writer, explicit keys only, fail closed; prior verified rows remain."""
@@ -250,6 +286,32 @@ def self_test():
         led.read.return_value={}
         legacy_read.side_effect=[old,({**old[0],"頭数":"2"},old[1])]
         rejected(lambda:run("save",key))
+        led.save.assert_not_called()
+    # Diagnostic payload is fixed and never includes an unrecognized exception message.
+    from contextlib import redirect_stdout
+    from io import StringIO
+    led.read.return_value = {}
+    led.read.side_effect = None
+    led.save.reset_mock()
+    with patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch(__name__+".read_legacy",return_value=old), patch(__name__+".retrieve_result",return_value="synthetic") as source, patch(__name__+".parse_result") as parser:
+        for detail, reason in [("JRA result has a missing runner profile link","RUNNER_PROFILE_LINK_MISSING"),("synthetic private value","UNCLASSIFIED")]:
+            parser.side_effect=ValueError(detail)
+            captured=StringIO()
+            with redirect_stdout(captured):
+                rejected(lambda:run("probe",key))
+            diagnostic=json.loads(captured.getvalue())
+            assert diagnostic == {"status":"RI3_LEGACY_PHASE_FAILED","race_id":key,"phase":"OFFICIAL_PARSE","reason":reason}
+            assert detail not in captured.getvalue()
+        source.side_effect=SourceRetrievalError("synthetic private source detail")
+        captured=StringIO()
+        with redirect_stdout(captured):
+            try:
+                run("probe",key)
+            except SourceRetrievalError:
+                pass
+            else:
+                raise AssertionError("source stop swallowed")
+        assert json.loads(captured.getvalue()) == {"status":"RI3_LEGACY_PHASE_FAILED","race_id":key,"phase":"OFFICIAL_RETRIEVE","reason":"SOURCE_STOP_NO_BYPASS"}
         led.save.assert_not_called()
     keys = (key, "2026-12-12-HANSHIN-01", "2026-12-06-NAKAYAMA-04")
     assert parse_intent("RI3-Legacy-JRA-Save: "+",".join(keys)) == ("save",keys)
