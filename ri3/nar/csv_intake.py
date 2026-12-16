@@ -304,7 +304,7 @@ def prior_day_receipt(races, horses, payouts, observed_at):
             "formal_prerace_save_proven":False}
 
 
-def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, observed_at=None):
+def inspect_archive(filename, raw, *, candidate_sink=None, capture_sink=None, source_url=None, observed_at=None):
     match = re.fullmatch(r"(\d{6}|\d{8})_(\d{9,12})_race\.zip", filename)
     if not match or not raw or len(raw) > MAX_ZIP:
         raise ValueError("unverified race ZIP name/size")
@@ -342,13 +342,32 @@ def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, obse
     if set(horses) - set(races) or set(payouts) - set(races):
         raise ValueError("orphan horse/payback race")
     pending_candidates = []
+    pending_captures = []
+    archive_sha = hashlib.sha256(raw).hexdigest()
+    if capture_sink is not None and (observed_at is None or observed_at.utcoffset() is None):
+        raise ValueError("capture receipt time required")
     eligible, held, incomplete = 0, 0, 0
     reasons = defaultdict(int)
     runner_reasons = defaultdict(int)
     for key, row in races.items():
         roster = horses.get(key, {})
         count = row[26].strip()
-        if not count.isdecimal() or int(count) != len(roster) or not roster:
+        roster_complete = count.isdecimal() and int(count) == len(roster) and bool(roster)
+        if capture_sink is not None:
+            # Preserve every observed race, even nonstandard finishes or incomplete rosters.
+            # Source is a local archive receipt, not a claim of finality or prerace timing.
+            capture = {"race_id":key,"archive_filename":filename,"archive_sha256":archive_sha,
+                       "received_at":observed_at.isoformat(),"provenance":"local_archive_receipt",
+                       "race":dict(zip(HEADERS["racelist"],row)),
+                       "runners":[dict(zip(HEADERS["horselist"],h)) for _,h in sorted(roster.items())],
+                       "paybacks":[dict(zip(HEADERS["payback"],p)) for p in sorted(payouts.get(key,set()))],
+                       "result_fields_present":bool(payouts.get(key)),
+                       "roster_complete":roster_complete,"banei":key.split("|")[2]=="03",
+                       "quality":result_consistency(row,roster,payouts.get(key,set())) if roster_complete else "ROSTER_INCOMPLETE",
+                       "official_finality_proven":False,"prerace_observation_proven":False}
+            payload = json.dumps(capture,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            pending_captures.append({"payload":capture,"sha256":hashlib.sha256(payload.encode("utf-8")).hexdigest()})
+        if not roster_complete:
             incomplete += 1
             reasons["ROSTER_COUNT_MISMATCH_OR_MISSING"] += 1
             runner_reasons["ROSTER_COUNT_MISMATCH_OR_MISSING"] += len(roster)
@@ -375,6 +394,8 @@ def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, obse
     receipt = prior_day_receipt(races, horses, payouts, datetime.now(ZoneInfo("Asia/Tokyo")))
     if candidate_sink is not None:
         candidate_sink.extend(pending_candidates)
+    if capture_sink is not None:
+        capture_sink.extend(pending_captures)
     return {
         "status":"RI3_NAR_LOCAL_ARCHIVE_INSPECTED",
         "prior_day_local_receipt":receipt,
@@ -386,6 +407,8 @@ def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, obse
         "validation_reason_counts":dict(sorted(reasons.items())),
         "runner_rows_by_validation_reason":dict(sorted(runner_reasons.items())),
         "payout_races":len(payouts),
+        "raw_capture_races":len(pending_captures),
+        "raw_capture_runners":sum(len(x["payload"]["runners"]) for x in pending_captures),
         "distinct_tracks":len({k.split("|")[2] for k in races}),
         "banei_listed_races":sum(k.split("|")[2]=="03" for k in races),
         "prerace_observation_proven":False, "official_finality_proven":False,
@@ -433,6 +456,14 @@ def self_test():
     candidates=[]
     observed=datetime.fromisoformat("2026-12-16T23:00:00+09:00")
     inspect_archive(name,archive(),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
+    captures=[]
+    for opts in ({},{"dead_heat":True},{"bad_rank":True},{"future":True},{"banei":True},{"missing_clock":True}):
+        report=inspect_archive(name,archive(**opts),capture_sink=captures,observed_at=observed)
+        assert report["raw_capture_races"]==1 and report["raw_capture_runners"]==2
+        assert not captures[-1]["payload"]["official_finality_proven"] and not captures[-1]["payload"]["prerace_observation_proven"]
+        assert len(captures[-1]["payload"]["runners"])==2
+    assert len(captures)==6 and len(captures[1]["payload"]["paybacks"])==2
+    assert captures[3]["payload"]["result_fields_present"] is False and captures[4]["payload"]["banei"] is True
     from ledger_gate import classify
     assert len(candidates)==1 and classify(candidates[0],[])=="HOLD_UNVERIFIED_FINALITY"
     inspect_archive(name,archive(banei=True),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
