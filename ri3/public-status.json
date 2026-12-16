@@ -1,12 +1,12 @@
 {
-  "audited_at": "2026-12-17T01:02:40+09:00",
+  "audited_at": "2026-12-17T01:04:19+09:00",
   "prerace": {
     "verified_races": 0,
     "verified_runners": 0
   },
   "results": {
-    "verified_races": 18,
-    "verified_runners": 244
+    "verified_races": 21,
+    "verified_runners": 275
   },
   "scheduled_acquisition_proven": false,
   "schema": "ri3.jra.audit-status.v1",
