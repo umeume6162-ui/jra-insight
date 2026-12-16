@@ -7,8 +7,6 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 from zoneinfo import ZoneInfo
 
-from lxml import html
-
 
 HOST = "www.jra.go.jp"
 MOBILE_HOST = "app.jra.jp"
@@ -157,6 +155,7 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
                                continue_listing=None):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
+    from lxml import html
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
         raise ValueError("JRA result date limit must be 1 or 2")
     if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
@@ -264,6 +263,7 @@ def profile_id(url, anchor, *, mobile=False):
 
 
 def mobile_result_runners(document, url, token, day, race_number):
+    from lxml import html
     if result_race_token(url, mobile=True) != token:
         raise ValueError("JRA mobile result URL refers to a different race")
     root = html.fromstring(document)
@@ -294,6 +294,7 @@ def mobile_result_runners(document, url, token, day, race_number):
 
 
 def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_url=None, allow_incomplete=False):
+    from lxml import html
     token = validate_result_pair(url, mobile_result_url)
     root = html.fromstring(document)
     result = one(nodes(root, "div", "race_result_unit"))
