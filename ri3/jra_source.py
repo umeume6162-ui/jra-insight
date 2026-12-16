@@ -293,7 +293,7 @@ def mobile_result_runners(document, url, token, day, race_number):
     return runners
 
 
-def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_url=None):
+def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_url=None, allow_incomplete=False):
     token = validate_result_pair(url, mobile_result_url)
     root = html.fromstring(document)
     result = one(nodes(root, "div", "race_result_unit"))
@@ -337,38 +337,56 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
         # Accept exactly one link in either documented layout; profile_id still validates it.
         links = horse.xpath('./a | ./div[contains(concat(" ", normalize-space(@class), " "), " horse ")]/a')
         name = value(one(links)) if links else value(horse)
-        horse_id = profile_id(url, one(links)) if links else ""
+        try:
+            horse_id = profile_id(url, one(links)) if links else ""
+        except ValueError:
+            if not allow_incomplete:
+                raise
+            horse_id = ""
         age = re.fullmatch(r"(牡|牝|せん|セ)(\d+)", value(cell("age")))
         frame = re.match(r"枠([1-8])", cell("waku").xpath("string(./img/@alt)"))
-        if not age or not frame or not name or horse_number in seen_numbers:
+        if (not allow_incomplete and (not age or not frame)) or not name or horse_number in seen_numbers:
             raise ValueError("JRA result has a missing or duplicate runner identity")
         seen_numbers.add(horse_number)
         finish = value(cell("place"))
-        if finish == "同着":
+        if finish == "同着" and not allow_incomplete:
             raise ValueError("JRA dead heat needs an explicit numeric placing")
         corner = {}
+        corner_unparsed = False
         for position in cell("corner").xpath(".//li"):
             label = re.fullmatch(r"([1-4])コーナー通過順位", position.get("title", ""))
             if not label or label[1] in corner:
-                raise ValueError("JRA corner position could not be read")
+                if not allow_incomplete:
+                    raise ValueError("JRA corner position could not be read")
+                corner_unparsed = True
+                continue
             corner[label[1]] = value(position)
-        body_weight, weight_change, first_start = parse_horse_weight(value(cell("h_weight")))
+        raw_weight = value(cell("h_weight"))
+        try:
+            body_weight, weight_change, first_start = parse_horse_weight(raw_weight)
+        except ValueError:
+            if not allow_incomplete:
+                raise
+            body_weight, weight_change, first_start = "", "", False
         runners.append({
-            "レースID": key, "馬ID": horse_id, "馬番": str(horse_number), "枠番": frame[1],
-            "馬名": name, "年齢": age[2], "性別": "せん" if age[1] == "セ" else age[1],
+            "レースID": key, "馬ID": horse_id, "馬番": str(horse_number), "枠番": frame[1] if frame else "",
+            "馬名": name, "年齢": age[2] if age else "", "性別": ("せん" if age[1] == "セ" else age[1]) if age else "",
             "斤量": value(cell("weight")), "騎手": value(cell("jockey")), "調教師": value(cell("trainer")),
             "着順": finish, "走破時計": value(cell("time")), "着差": value(cell("margin")),
             **{f"{i}角": corner.get(str(i), "") for i in range(1, 5)},
             "上がり3F": value(cell("f_time")), "人気": value(cell("pop")),
             "馬体重": body_weight, "増減": weight_change,
             "取得日": retrieved_date, "出典URL": url,
-            "検証状態": "JRA公式結果・掲載馬ID" + ("・馬体重増減は初出走" if first_start else ""),
+            "検証状態": ("JRA公式結果・掲載馬ID" if horse_id else "JRA公式結果・馬ID未取得") + ("・馬体重増減は初出走" if first_start else ""),
+            **({"RI3_raw_age":value(cell("age")), "RI3_raw_frame":cell("waku").xpath("string(./img/@alt)"),
+                "RI3_raw_weight":raw_weight, "RI3_raw_corner":value(cell("corner")),
+                "RI3_corner_unparsed":corner_unparsed} if allow_incomplete else {}),
         })
 
     if not 1 <= len(runners) <= 18 or seen_numbers != set(range(1, len(runners) + 1)):
         raise ValueError("JRA result runner numbers are incomplete")
     mobile_source_note = ""
-    if any(not runner["馬ID"] for runner in runners):
+    if any(not runner["馬ID"] for runner in runners) and (not allow_incomplete or mobile_result_url):
         if not mobile_result_url:
             raise ValueError("JRA result has a missing runner profile link")
         mobile_runners = mobile_result_runners(
@@ -392,7 +410,8 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
                 runner["検証状態"] += mobile_source_note
 
     ids = {runner["馬ID"] for runner in runners if runner["馬ID"]}
-    if len(ids) != len(runners):
+    present_ids = [r["馬ID"] for r in runners if r["馬ID"]]
+    if len(ids) != len(present_ids) or (not allow_incomplete and len(ids) != len(runners)):
         raise ValueError("JRA result has a missing or duplicate runner identity")
 
     placed = {}
@@ -401,7 +420,7 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
         if rank.isascii() and rank.isdecimal():
             placed.setdefault(rank, []).append(runner)
     winners = placed.get("1", [])
-    if not winners or not all(re.fullmatch(r"\d+:\d{2}\.\d", row["走破時計"]) for row in winners):
+    if not winners or (not allow_incomplete and not all(re.fullmatch(r"\d+:\d{2}\.\d", row["走破時計"]) for row in winners)):
         raise ValueError("JRA result has no completed winning time")
 
     laps = root.xpath('.//th[normalize-space(.)="ハロンタイム"]/following-sibling::td[1]')
@@ -420,6 +439,9 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
         "勝ち時計": winners[0]["走破時計"], "取得日": retrieved_date, "出典URL": url,
         "検証状態": "JRA公式結果・掲載全頭候補" + (f"・ラップ {lap_text}" if lap_text else "") + mobile_source_note,
     }
+    if allow_incomplete:
+        race.update(RI3_quality_schema="result_capture_v1", RI3_origin="official_result",
+                    RI3_missing_horse_ids=sum(not r["馬ID"] for r in runners))
     for rank in ("1", "2", "3"):
         placed_at_rank = placed.get(rank, [])
         if len(placed_at_rank) == 1:

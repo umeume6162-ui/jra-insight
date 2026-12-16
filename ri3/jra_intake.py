@@ -10,7 +10,7 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Tokyo")
@@ -30,6 +30,16 @@ def canonical(value):
 def digest(payload):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+def legacy_alternate_result_url(url):
+    """An alternate archived official result path, not proof of race-level linkage."""
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.netloc == "www.jra.go.jp" and
+                parts.path.startswith("/datafile/seiseki/") and parts.path.endswith(".html")
+                and not parts.query and not parts.fragment and ".." not in parts.path.split("/"))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
 def row_for(key, url, race, runners, observed):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-[A-Z]+-\d{2}", key):
         raise ValueError("invalid race ID")
@@ -38,16 +48,37 @@ def row_for(key, url, race, runners, observed):
         raise ValueError("race identity mismatch")
     if not 1 <= int(number) <= 12 or not 1 <= len(runners) <= 18:
         raise ValueError("invalid race or runner count")
+    capture = race.get("RI3_quality_schema") == "result_capture_v1"
     ids = [r.get("馬ID", "") for r in runners]
+    if capture:
+        from jra_source import result_race_token, TRACKS
+        token = result_race_token(url)
+        event = date.fromisoformat(day)
+        if track not in TRACKS.values() or token[:2] != f"{tuple(TRACKS.values()).index(track)+1:02d}" or token[2:6] != str(event.year) or token[10:12] != number or token[-8:] != event.strftime("%Y%m%d"):
+            raise ValueError("captured result source key mismatch")
+        if race.get("RI3_origin") not in ("official_result", "legacy_recorded"):
+            raise ValueError("invalid capture origin")
+        if race.get("RI3_missing_horse_ids") != sum(not x for x in ids):
+            raise ValueError("capture quality count mismatch")
+    present_ids = [x for x in ids if x] if capture else ids
     nums = [int(r["馬番"]) for r in runners]
-    if (any(not re.fullmatch(r"\d{10}", x) for x in ids) or
-            len(set(ids)) != len(ids) or sorted(nums) != list(range(1, len(runners)+1)) or
+    if (any(not isinstance(x, str) or not re.fullmatch(r"\d{10}", x) for x in present_ids) or
+            len(set(present_ids)) != len(present_ids) or sorted(nums) != list(range(1, len(runners)+1)) or
             any(r.get("レースID") != key or not r.get("馬名") or
                 not r.get("着順") for r in runners) or
             not any(r.get("着順") == "1" for r in runners)):
         raise ValueError("incomplete or duplicate runner identities")
-    if race.get("出典URL") != url or any(r.get("出典URL") != url for r in runners):
+    if race.get("出典URL") != url:
         raise ValueError("source mismatch")
+    alternates = [r for r in runners if r.get("出典URL") != url]
+    if alternates:
+        if not (capture and race.get("RI3_origin") == "legacy_recorded" and
+                race.get("RI3_alternate_source_count") == len(alternates) and
+                all(legacy_alternate_result_url(r.get("出典URL", "")) and
+                    r.get("RI3_source_linkage_pending") is True for r in alternates)):
+            raise ValueError("source mismatch")
+    elif capture and race.get("RI3_alternate_source_count", 0) != 0:
+        raise ValueError("alternate source count mismatch")
     stamp = datetime.fromisoformat(observed)
     if stamp.utcoffset() is None or date.fromisoformat(day) > stamp.astimezone(TZ).date():
         raise ValueError("invalid observation time")
@@ -138,6 +169,29 @@ class Ledger:
             raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
         return "VERIFIED_SAVED"
 
+    def save_many(self, rows):
+        """Atomic bounded append for one-time migration, preserving single writer/readback."""
+        if not 1 <= len(rows) <= 20:
+            raise ValueError("INVALID_ATOMIC_BATCH_SIZE")
+        candidates = audit([HEADER, *rows])
+        before = self.read()
+        if set(candidates) & set(before):
+            raise ValueError("ATOMIC_BATCH_EXISTING_KEY")
+        expected = {**before, **candidates}
+        body = {"requests":[{"appendCells":{
+            "sheetId":self.sheet_id,"rows":[cells(row) for row in rows],"fields":"userEnteredValue"}}]}
+        if len(json.dumps(body, ensure_ascii=True).encode("utf-8")) > 1800000:
+            raise ValueError("ATOMIC_BATCH_SIZE_LIMIT")
+        try:
+            self.request("POST", ":batchUpdate", json=body)
+        except Exception:
+            if self.read() != expected:
+                raise RuntimeError("WRITE_OUTCOME_UNCONFIRMED") from None
+            return "VERIFIED_AFTER_UNKNOWN_RESPONSE"
+        if self.read() != expected:
+            raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
+        return "VERIFIED_SAVED"
+
 def coverage(listed, present, held, *, cutoff, index_complete):
     """Compare explicitly listed keys only; never claim all races were published."""
     days = {}
@@ -170,6 +224,12 @@ def read_only_audit():
     print(canonical({"status":"RI3_LEDGER_AUDIT_OK","verified_races":len(present),
                      "verified_runners":sum(int(row[4]) for row in present.values()),
                      "acceptance_key_present":ACCEPTANCE_KEY in present,
+                     "missing_horse_ids":sum(not runner.get("馬ID") for row in present.values()
+                                         for runner in json.loads(row[7])["runners"]),
+                     "capture_mode_rows":sum(json.loads(row[7])["race"].get("RI3_quality_schema") == "result_capture_v1" for row in present.values()),
+                     "legacy_recorded_rows":sum(json.loads(row[7])["race"].get("RI3_origin") == "legacy_recorded" for row in present.values()),
+                     "official_result_capture_rows":sum(json.loads(row[7])["race"].get("RI3_origin") == "official_result" for row in present.values()),
+                     "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
 def run(acceptance):
@@ -219,7 +279,7 @@ def run(acceptance):
             examined += 1
             url = listed[key]
             try:
-                race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat())
+                race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat(), allow_incomplete=True)
                 row = row_for(key, url, race, runners, now().isoformat())
             except SourceRetrievalError:
                 print("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass", flush=True)
@@ -299,6 +359,33 @@ def self_test():
         assert fake.calls == 1
     else:
         raise AssertionError("unknown missing write accepted")
+    # The same ledger writer atomically appends a batch and reconciles an ambiguous response.
+    second_key = "2026-12-13-CHUKYO-02"
+    second = row_for(second_key,url,{**race,"レースID":second_key,"R":"2"},
+                     [{**runner,"レースID":second_key}],stamp)
+    class FakeBatch(Fake):
+        def request(self,*args,**kwargs):
+            self.calls += 1
+            if self.outcome != "missing":
+                self.rows.update({key:row,second_key:second})
+            if self.outcome != "normal":
+                raise RuntimeError("synthetic")
+    for outcome,status in (("normal","VERIFIED_SAVED"),("unknown","VERIFIED_AFTER_UNKNOWN_RESPONSE")):
+        fake=FakeBatch(outcome)
+        assert Ledger.save_many(fake,[row,second]) == status and fake.calls == 1
+        try:
+            Ledger.save_many(fake,[row,second])
+        except ValueError:
+            assert fake.calls == 1
+        else:
+            raise AssertionError("existing batch key accepted")
+    fake=FakeBatch("missing")
+    try:
+        Ledger.save_many(fake,[row,second])
+    except RuntimeError:
+        assert fake.calls == 1
+    else:
+        raise AssertionError("ambiguous missing batch accepted")
     listed = {"2026-12-16-TOKYO-01":"a","2026-12-16-CHUKYO-01":"b",
               "2026-12-16-CHUKYO-02":"c","2026-12-17-NAKAYAMA-01":"d"}
     assert select_candidates(listed, {}, 2)==["2026-12-16-CHUKYO-01","2026-12-16-TOKYO-01"]
@@ -333,6 +420,49 @@ def self_test():
             assert str(exc)=="RI3_RESULT_READBACK_UNVERIFIED"
         else:
             raise AssertionError("missing readback treated as saved")
+    official_url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040120261213/1B"
+    capture_race = {**race,"出典URL":official_url,"RI3_quality_schema":"result_capture_v1",
+                    "RI3_origin":"official_result","RI3_missing_horse_ids":1}
+    missing_id = {**runner,"出典URL":official_url,"馬ID":""}
+    captured = row_for(key,official_url,capture_race,[missing_id],stamp)
+    assert audit([HEADER,captured]) == {key:captured}
+    for bad_race, bad_runners in [(dict(capture_race,RI3_missing_horse_ids=0),[missing_id]),
+                                 (capture_race,[missing_id,missing_id]),
+                                 (dict(capture_race,RI3_origin="unknown"),[missing_id])]:
+        try:
+            row_for(key,official_url,bad_race,bad_runners,stamp)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid capture accepted")
+    # An official result without a profile link, age, frame, weight parse or corner parse
+    # must survive as captured data; the strict historical path still rejects it.
+    from jra_source import parse_result
+    fixture = """<div><div class="race_result_unit"><div class="race_header">
+    <div class="date">2026年12月13日（日） 4回中京4日</div>
+    <div class="race_number"><img alt="1レース"/></div>
+    <div class="course">コース：1,200メートル（芝・左）</div>
+    <div class="baba"><ul><li class="weather"><span class="txt">晴</span></li>
+    <li><span class="cap">芝</span><span class="txt">良</span></li></ul></div>
+    <div class="rule">定量</div><div class="race_name">TEST</div>
+    <div class="category">3歳以上</div><div class="class">1勝</div></div>
+    <table><tbody><tr><td class="num">1</td><td class="horse">TEST A</td>
+    <td class="age">未掲載</td><td class="waku"></td><td class="place">1</td>
+    <td class="corner"><ul><li title="未解析">3</li></ul></td><td class="h_weight">未掲載</td>
+    <td class="weight">55</td><td class="jockey">TEST</td><td class="trainer">TEST</td>
+    <td class="time"></td><td class="margin"></td><td class="f_time"></td><td class="pop"></td>
+    </tr></tbody></table></div></div>"""
+    parsed_race, parsed_runners = parse_result(fixture,official_url,key,"2026-12-16",allow_incomplete=True)
+    assert parsed_race["RI3_missing_horse_ids"] == 1 and parsed_runners[0]["馬ID"] == ""
+    assert parsed_runners[0]["RI3_raw_weight"] == "未掲載" and parsed_runners[0]["RI3_corner_unparsed"]
+    row_for(key,official_url,parsed_race,parsed_runners,stamp)
+    try:
+        parse_result(fixture,official_url,key,"2026-12-16")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("strict caller unexpectedly accepted incomplete optional fields")
+    print("RI3_OPTIONAL_ID_CAPTURE_SELF_TEST_OK")
     print("RI3_SCHEDULED_ORCHESTRATION_SELF_TEST_OK")
     print("RI3_SCHEDULED_COVERAGE_SELF_TEST_OK")
     print("RI3_INDEPENDENT_LEDGER_SELF_TEST_OK")
