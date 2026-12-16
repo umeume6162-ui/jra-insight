@@ -219,6 +219,29 @@ def run_batch(mode, keys):
         print(canonical({"status": "RI3_LEGACY_BATCH_COMPLETE" if completed == len(keys) else "RI3_LEGACY_BATCH_STOPPED",
                          "requested": len(keys), "completed": completed, "uncompleted": len(keys)-completed}))
 
+def auto_candidates(race_rows, runner_rows, existing, today):
+    """Deterministic bounded queue; invalid legacy rows never reach source."""
+    candidates = []
+    for key in sorted({r["レースID"] for r in records(race_rows, RACE_REQUIRED)}, reverse=True):
+        if key in existing:
+            continue
+        try:
+            select_legacy(race_rows, runner_rows, key, today)
+        except (ValueError, KeyError, TypeError):
+            continue
+        candidates.append(key)
+    return candidates
+
+def auto_probe():
+    ledger = Ledger()
+    if sum(x["properties"]["title"] == TAB and x["properties"]["sheetId"] == TAB_ID for x in ledger.metadata()) != 1:
+        raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
+    ledger.sheet_id = TAB_ID
+    def values(tab, cols):
+        return ledger.request("GET", "/values/" + quote("'" + tab + "'!" + cols, safe=""), params={"valueRenderOption":"FORMATTED_VALUE"}).get("values", [])
+    keys = auto_candidates(values(RACE_TAB,"A:Z"), values(RUNNER_TAB,"A:AA"), ledger.read(), now().date())
+    print(canonical({"status":"AUTO_QUEUE_READ_ONLY","eligible":len(keys),"next_keys":keys[:MAX_RACES],"writes":0}))
+
 def self_test():
     from copy import deepcopy
     day = date(2026,12,13)
@@ -229,6 +252,9 @@ def self_test():
     hs = [[key,"2024100001","1","SYNTHETIC","1","1:00.0",today.isoformat(),url]]
     rrows, hrows = [list(RACE_REQUIRED),race], [list(RUN_REQUIRED),*hs]
     old = select_legacy(rrows,hrows,key,today)
+    assert auto_candidates(rrows,hrows,{},today) == [key]
+    assert auto_candidates(rrows,hrows,{key:True},today) == []
+    assert auto_candidates(rrows,hrows,{},day) == []
     official_race = dict(zip(RACE_REQUIRED,race))
     official_runners = [dict(zip(RUN_REQUIRED,hs[0]))]
     compare(old,official_race,official_runners)
@@ -342,10 +368,12 @@ def self_test():
 if __name__ == "__main__":
     import os
     p=argparse.ArgumentParser()
-    p.add_argument("mode", choices=["self-test", "intent"])
+    p.add_argument("mode", choices=["self-test", "intent", "auto-probe"])
     args=p.parse_args()
     if args.mode == "self-test":
         self_test()
+    elif args.mode == "auto-probe":
+        auto_probe()
     else:
         try:
             mode,keys=parse_intent(os.environ["RI3_LEGACY_INTENT"])
