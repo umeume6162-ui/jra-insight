@@ -1,7 +1,6 @@
 """Private NAR results only. No provider requests and no production write CLI.
 
-Run audit under the shared Actions lock. A future trusted source adapter must
-supply independently verified evidence before a reviewed row can be admitted.
+Audit and approved bulletin intake share the Actions single-writer lock.
 """
 import hashlib
 import json
@@ -16,9 +15,19 @@ from csv_intake import TRACKS
 
 TAB = "RI3_NAR_RESULTS"
 TAB_ID = 73150004
-# Empty until an authorized direct result capture has been independently reviewed.
-# Bind every cell including URL and timestamps, never just a caller's status flag.
-REVIEWED_ROWS = frozenset()
+# Full-row hashes reviewed against both the private CSV and official bulletin.
+REVIEWED_ROWS = frozenset((
+    "74d6399eda42928162bb2bf10fd1a4a6a203f185115626da8c57ac6b070217b1",
+    "1261f32aa6929ff6032a3774577f1defe51f36eb8805e0be52ff061ca231b0d3",
+    "db9719e260ad0cc777484c714d93e6ddf2a0ca4ecefbeb1be343916acb5fadb9",
+    "4ca6e2d75b115c6307a6421ec805c34bd830a540c1c090698feb5ab2f1f4ee85",
+    "f332327ecf9de8f30f77154e61ad0aadbd030fe2acc3e0e0efa0ffae4515fd8b",
+    "0381451917638bfb9857aad1e2d54250f1578ac524e896b5c8aad4b05524cc4a",
+    "bca9a2d6367c3009aec73ccb12f7549a1e4fb9acbc8e1536ffccc09f80addafa",
+    "14582a6d634ab7d8d70b03a02c4d112cda5ebf26f029551473e326b1b26865ab",
+    "c99497fe3905562ed504444d7699e28535287c395d9a651ced1d58577641d609",
+    "288500f90773cfb1b78f63f3899d3718097a5d08f57825585405b7c88829415c",
+))
 
 
 def fingerprint(row):
@@ -41,7 +50,11 @@ def check_result(row):
         raise ValueError("official evidence required")
     from urllib.parse import urlsplit, parse_qs
     url = urlsplit(row[5])
-    if (url.netloc != "www.keiba.go.jp" or url.path != "/KeibaWeb/TodayRaceInfo/RaceMarkTable"
+    from bulletin import URL, PDF, ARCHIVE, OBSERVED
+    if row[5] == URL:
+        if (proof["sha256"], data["archive_sha256"], row[6]) != (PDF, ARCHIVE, OBSERVED):
+            raise ValueError("bulletin provenance mismatch")
+    elif (url.netloc != "www.keiba.go.jp" or url.path != "/KeibaWeb/TodayRaceInfo/RaceMarkTable"
             or url.fragment or parse_qs(url.query, keep_blank_values=True, strict_parsing=True) != {
                 "k_raceDate":[row[1].replace("-", "/")], "k_babaCode":[row[2]],
                 "k_raceNo":[str(int(row[3]))]}):
