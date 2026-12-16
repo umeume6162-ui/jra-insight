@@ -21,3 +21,5 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile ri3/nar/csv_intake.py
       - run: python ri3/nar/csv_intake.py self-test
+      - run: python -m py_compile ri3/nar/ledger_gate.py
+      - run: python ri3/nar/ledger_gate.py
