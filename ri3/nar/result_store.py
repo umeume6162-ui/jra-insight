@@ -1,0 +1,149 @@
+"""Private NAR results only. No provider requests and no production write CLI.
+
+Run audit under the shared Actions lock. A future trusted source adapter must
+supply independently verified evidence before a reviewed row can be admitted.
+"""
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from urllib.parse import quote
+
+from ledger_gate import HEADER, inspect_row
+from csv_intake import TRACKS
+
+TAB = "RI3_NAR_RESULTS"
+TAB_ID = 73150004
+# Empty until an authorized direct result capture has been independently reviewed.
+# Bind every cell including URL and timestamps, never just a caller's status flag.
+REVIEWED_ROWS = frozenset()
+
+
+def fingerprint(row):
+    raw = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def check_result(row):
+    if not all(isinstance(v, str) for v in row) or len(row) != len(HEADER):
+        raise ValueError("invalid cell type or width")
+    key = inspect_row(row)
+    if row[2] == "03" or len(row[7].encode("utf-16-le")) > 100000:
+        raise ValueError("unsupported division or oversized payload")
+    data = json.loads(row[7])
+    proof = data.get("official_result", {})
+    if (proof.get("kind") != "direct_verified_result" or proof.get("race_id") != key
+            or proof.get("source_url") != row[5]
+            or not re.fullmatch("[0-9a-f]{64}", proof.get("sha256", ""))
+            or not re.fullmatch("[0-9a-f]{64}", data.get("archive_sha256", ""))):
+        raise ValueError("official evidence required")
+    from urllib.parse import urlsplit, parse_qs
+    url = urlsplit(row[5])
+    if (url.netloc != "www.keiba.go.jp" or url.path != "/KeibaWeb/TodayRaceInfo/RaceMarkTable"
+            or url.fragment or parse_qs(url.query, keep_blank_values=True, strict_parsing=True) != {
+                "k_raceDate":[row[1].replace("-", "/")], "k_babaCode":[row[2]],
+                "k_raceNo":[str(int(row[3]))]}):
+        raise ValueError("wrong official result URL")
+    observed = datetime.fromisoformat(row[6])
+    if observed.astimezone(ZoneInfo("Asia/Tokyo")).date().isoformat() < row[1]:
+        raise ValueError("result predates race")
+    ranks = []
+    for runner in data["runners"]:
+        csv = runner["csv"]
+        if (TRACKS.get(csv["競馬場"]) != row[2] or csv["馬名"].strip() != runner["horse_name"] or
+                int(csv["馬番"]) != runner["horse_number"] or
+                csv["競走年月日"] != row[1].replace("-", "") or
+                int(csv["レース番号"]) != int(row[3])):
+            raise ValueError("inconsistent runner")
+        ranks.append(int(csv["着順"]))
+    if sorted(ranks) != list(range(1, len(ranks)+1)):
+        raise ValueError("exceptional finish needs separate review")
+    return key
+
+
+def audit(rows):
+    if not rows or tuple(rows[0]) != HEADER:
+        raise ValueError("unexpected ledger header")
+    keys = set()
+    for row in rows[1:]:
+        key = check_result(row)
+        if fingerprint(row) not in REVIEWED_ROWS:
+            raise ValueError("unreviewed existing row")
+        if key in keys:
+            raise ValueError("duplicate race")
+        keys.add(key)
+    return keys
+
+
+def read(client):
+    props = [x["properties"] for x in client.metadata()]
+    targets = [(x["title"], x["sheetId"]) for x in props
+               if x["title"] == TAB or x["sheetId"] == TAB_ID]
+    if targets != [(TAB, TAB_ID)]:
+        raise ValueError("wrong ledger")
+    path = "/values/" + quote("'" + TAB + "'!A:I", safe="")
+    rows = client.request("GET", path, params={"valueRenderOption":"FORMULA"}).get("values", [])
+    audit(rows)
+    return rows
+
+
+def save(client, row):
+    """One invocation per owner-controlled serialized operation. Never retry POST."""
+    key = check_result(row)
+    before = read(client)
+    for old in before[1:]:
+        if old[0] == key:
+            if old != row:
+                raise ValueError("conflicting race")
+            return "IDENTICAL_REPLAY"
+    if fingerprint(row) not in REVIEWED_ROWS:
+        raise ValueError("no independently reviewed evidence")
+    if read(client) != before:
+        raise RuntimeError("ledger changed before append")
+    cells = [{"userEnteredValue":{"stringValue":v}} for v in row]
+    request = {"appendCells":{"sheetId":TAB_ID, "rows":[{"values":cells}],
+                              "fields":"userEnteredValue"}}
+    uncertain = False
+    try:
+        client.request("POST", ":batchUpdate", json={"requests":[request]})
+    except Exception:
+        uncertain = True
+    try:
+        after = read(client)
+    except Exception as exc:
+        raise RuntimeError("readback unavailable; reconcile before retry") from exc
+    if after != before + [row]:
+        raise RuntimeError("readback mismatch; reconcile before retry")
+    return "VERIFIED_AFTER_UNKNOWN_RESPONSE" if uncertain else "VERIFIED_SAVED"
+
+
+def live_audit():
+    import os
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import AuthorizedSession
+    from jra_intake import Ledger
+
+    class Reader(Ledger):
+        def __init__(self):
+            credentials = service_account.Credentials.from_service_account_info(
+                json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
+                scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+            self.session = AuthorizedSession(credentials)
+            self.base = "https://sheets.googleapis.com/v4/spreadsheets/" + os.environ["JRA_SHEET_ID"]
+
+        def request(self, method, suffix="", **kwargs):
+            if method != "GET":
+                raise ValueError("audit is read only")
+            return super().request(method, suffix, **kwargs)
+
+    rows = read(Reader())
+    print(json.dumps({"status":"NAR_RESULTS_READ_ONLY", "races":len(rows)-1,
+                      "runner_rows":sum(int(r[4]) for r in rows[1:]), "writes":0}))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["audit"]:
+        raise SystemExit("usage: result_store.py audit")
+    live_audit()
