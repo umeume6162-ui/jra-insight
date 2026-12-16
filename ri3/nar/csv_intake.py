@@ -297,7 +297,7 @@ def prior_day_receipt(races, horses, payouts, observed_at):
             "formal_prerace_save_proven":False}
 
 
-def inspect_archive(filename, raw):
+def inspect_archive(filename, raw, *, candidate_sink=None, source_url=None, observed_at=None):
     match = re.fullmatch(r"(\d{6}|\d{8})_(\d{9,12})_race\.zip", filename)
     if not match or not raw or len(raw) > MAX_ZIP:
         raise ValueError("unverified race ZIP name/size")
@@ -352,6 +352,15 @@ def inspect_archive(filename, raw):
         runner_reasons[verdict] += len(roster)
         if verdict == "ORDINARY_RESULT_STRUCTURE_MATCH":
             eligible += 1
+            if candidate_sink is not None and key.split('|')[2] != '03':
+                from ledger_gate import inspect_row
+                if observed_at is None or observed_at.utcoffset() is None:
+                    raise ValueError('candidate receipt time required')
+                _, day, track, number = key.split('|')
+                payload = json.dumps({'race_id':key, 'archive_sha256':hashlib.sha256(raw).hexdigest(), 'race':dict(zip(HEADERS['racelist'],row)), 'runners':[{'horse_number':n,'horse_name':h[6].strip(),'csv':dict(zip(HEADERS['horselist'],h))} for n,h in sorted(roster.items())], 'payback':dict(zip(HEADERS['payback'],next(iter(payouts[key]))))}, ensure_ascii=False, sort_keys=True)
+                candidate = [key,day,track,str(int(number)),str(len(roster)),source_url,observed_at.isoformat(),payload,hashlib.sha256(payload.encode('utf-8')).hexdigest()]
+                inspect_row(candidate)
+                candidate_sink.append(candidate)
         else:
             held += 1
     from zoneinfo import ZoneInfo
@@ -396,6 +405,13 @@ def self_test():
             if extra:z.writestr("../unexpected.txt","x")
         return buf.getvalue()
     result=inspect_archive(name,archive())
+    candidates=[]
+    observed=datetime.fromisoformat("2026-12-16T23:00:00+09:00")
+    inspect_archive(name,archive(),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
+    from ledger_gate import classify
+    assert len(candidates)==1 and classify(candidates[0],[])=="HOLD_UNVERIFIED_FINALITY"
+    inspect_archive(name,archive(banei=True),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
+    assert len(candidates)==1
     assert result["listed_races"]==1 and result["listed_horses"]==2
     assert result["result_structure_candidates"]==1 and result["writes"]==0
     assert not result["prerace_observation_proven"] and not result["official_finality_proven"]
