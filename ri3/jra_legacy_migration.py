@@ -262,17 +262,92 @@ def run_auto_batch(keys):
         return
     run_batch("save", tuple(keys[:MAX_RACES]))
 
+def verified_evidence(record, *, race):
+    """Conservative classification of recorded result/identity evidence."""
+    state = record.get("検証状態", "")
+    if not isinstance(state, str) or "公式" not in state:
+        return False
+    if any(x in state for x in ("候補", "保留", "不合格", "未照合", "未確認", "未取得")):
+        return False
+    if race:
+        return bool(re.search(r"全(?:[0-9]+)?頭(?:の馬ID照合済み|収録|確認|一致|照合)|掲載全頭確認", state)
+                    and re.search(r"公式馬ID|掲載馬ID|馬ID照合済み", state))
+    return bool(re.search(r"掲載馬ID|公式馬ID|馬ID(?:/父母母父|/血統|・父母母父)?照合済", state)
+                and re.search(r"結果", state))
+
 def inherited_row(race_rows, runner_rows, key, today, observed):
-    """Reuse recorded official evidence without retrieving the source again."""
+    """Reuse only recorded result/identity evidence; retain source dates and values."""
     race, runners = select_legacy(race_rows, runner_rows, key, today)
-    def accepted(record):
-        state = record.get("検証状態", "")
-        return "公式" in state and not any(x in state for x in ("候補", "保留", "不合格", "未照合"))
-    if not accepted(race) or not all(accepted(r) for r in runners):
+    if not verified_evidence(race, race=True) or not all(verified_evidence(r, race=False) for r in runners):
         raise ValueError("LEGACY_EVIDENCE_NOT_ACCEPTED")
-    # Preserve original fields and dates; the outer timestamp is migration time.
+    # The outer timestamp is migration time, not acquisition or prerace observation.
     race = dict(race, RI3_origin="legacy_verified", RI3_timestamp_kind="migration")
     return row_for(key, race["出典URL"], race, runners, observed)
+
+def inherited_plan(race_rows, runner_rows, existing, today, observed):
+    """All legacy keys partitioned into candidates, existing and held; no writes."""
+    keys = sorted({r["レースID"] for r in records(race_rows, RACE_REQUIRED)})
+    # Validate runner header before classifying individual keys.
+    all_runners = records(runner_rows, RUN_REQUIRED)
+    key_set = set(keys)
+    if any(r["レースID"] not in key_set for r in all_runners):
+        raise ValueError("LEGACY_ORPHAN_RUNNER")
+    candidates, already, held = {}, [], []
+    for key in keys:
+        try:
+            if key in existing:
+                old = select_legacy(race_rows, runner_rows, key, today)
+                obj = json.loads(existing[key][7])
+                compare(old, obj["race"], obj["runners"])
+                already.append(key)
+            else:
+                candidates[key] = inherited_row(race_rows, runner_rows, key, today, observed)
+        except (ValueError, KeyError, TypeError):
+            held.append(key)
+    return candidates, already, held
+
+def legacy_snapshot(ledger):
+    def values(tab, cols):
+        return ledger.request("GET", "/values/" + quote("'" + tab + "'!" + cols, safe=""),
+                              params={"valueRenderOption":"FORMATTED_VALUE"}).get("values", [])
+    return values(RACE_TAB, "A:Z"), values(RUNNER_TAB, "A:AA")
+
+def run_inherited_once(*, save=False, limit=20):
+    """One-time gated execution; never retrieve source or create scheduled jobs."""
+    if not 1 <= limit <= 20:
+        raise ValueError("INVALID_INHERITED_BATCH_LIMIT")
+    ledger = Ledger()
+    if sum(x["properties"]["title"] == TAB and x["properties"]["sheetId"] == TAB_ID for x in ledger.metadata()) != 1:
+        raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
+    ledger.sheet_id = TAB_ID
+    current = now()
+    before = ledger.read()
+    snapshot = legacy_snapshot(ledger)
+    candidates, already, held = inherited_plan(*snapshot, before, current.date(), current.isoformat())
+    print(canonical({"status":"LEGACY_INHERITED_PLAN","eligible":len(candidates),"already_matched":len(already),
+                     "held":len(held),"source_requests":0,"writes":0}), flush=True)
+    if not save or not candidates:
+        return
+    # Same source snapshot and timestamp date required before any mutation.
+    if now().date() != current.date() or legacy_snapshot(ledger) != snapshot or ledger.read() != before:
+        raise ValueError("MIGRATION_SNAPSHOT_CHANGED")
+    expected = dict(before)
+    saved = 0
+    try:
+        for key, row in list(candidates.items())[:limit]:
+            if now().date() != current.date():
+                raise ValueError("BATCH_DATE_CHANGED")
+            receipt = ledger.save(row)
+            if receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE"):
+                raise RuntimeError("INHERITED_WRITE_CONFLICT")
+            expected[key] = row
+            if ledger.read() != expected:
+                raise RuntimeError("INHERITED_READBACK_UNCONFIRMED")
+            saved += 1
+    finally:
+        print(canonical({"status":"LEGACY_INHERITED_BATCH","saved_readback_verified":saved,
+                         "remaining_eligible":len(candidates)-saved,
+                         "held":len(held),"source_requests":0}), flush=True)
 
 def self_test():
     from copy import deepcopy
@@ -405,20 +480,59 @@ def self_test():
     assert configured_holds(key) == frozenset({key})
     rejected(lambda: configured_holds(key+","+key))
     rejected(lambda: configured_holds("invalid"))
-    verified_r = [rrows[0]+["検証状態"], rrows[1]+["JRA公式結果確認・公式馬ID確認"]]
+    verified_r = [rrows[0]+["検証状態"], rrows[1]+["JRA公式結果確認・全1頭収録・公式馬ID確認"]]
     verified_h = [hrows[0]+["検証状態"], hrows[1]+["JRA公式結果・掲載馬ID"]]
     inherited = inherited_row(verified_r,verified_h,key,today,current.isoformat())
     assert json.loads(inherited[7])["race"]["RI3_origin"] == "legacy_verified"
     rejected(lambda: inherited_row(rrows,hrows,key,today,current.isoformat()))
+    assert not verified_evidence({"検証状態":"JRA公式結果確認・馬ID未照合"}, race=False)
+    assert not verified_evidence({"検証状態":"JRA公式結果確認・掲載馬ID・本人一致判定は保留"}, race=False)
+    assert not verified_evidence({"検証状態":"JRA公式結果確認"}, race=False)
+    plan, matched, holds = inherited_plan(verified_r, verified_h, {}, today, current.isoformat())
+    assert plan == {key: inherited} and not matched and not holds
+    plan, matched, holds = inherited_plan(verified_r, verified_h, {key:inherited}, today,current.isoformat())
+    assert not plan and matched == [key] and not holds
+    plan, matched, holds = inherited_plan(rrows,hrows,{},today,current.isoformat())
+    assert not plan and not matched and holds == [key]
+    led.read.side_effect = None
+    led.read.return_value = {}
+    led.save.reset_mock()
+    with patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch(__name__+".legacy_snapshot",return_value=(verified_r,verified_h)), patch(__name__+".retrieve_result") as source:
+        run_inherited_once()
+        led.save.assert_not_called()
+        led.read.side_effect = [{}, {}, {key:inherited}]
+        run_inherited_once(save=True)
+        led.save.assert_called_once_with(inherited)
+        source.assert_not_called()
+        led.save.reset_mock()
+        led.read.side_effect = [{}, {}, {}]
+        try:
+            run_inherited_once(save=True)
+        except RuntimeError as exc:
+            assert str(exc) == "INHERITED_READBACK_UNCONFIRMED"
+        else:
+            raise AssertionError("missing readback accepted")
+        led.save.assert_called_once_with(inherited)
+        led.save.reset_mock()
+        led.read.side_effect = None
+        led.read.return_value = {}
+        with patch(__name__+".legacy_snapshot",side_effect=[(verified_r,verified_h),(rrows,hrows)]):
+            rejected(lambda: run_inherited_once(save=True))
+        led.save.assert_not_called()
+    print("RI3_LEGACY_INHERITED_ONE_TIME_SELF_TEST_OK")
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
 if __name__ == "__main__":
     import os
     p=argparse.ArgumentParser()
-    p.add_argument("mode", choices=["self-test", "intent", "auto-probe", "auto-save"])
+    p.add_argument("mode", choices=["self-test", "intent", "auto-probe", "auto-save", "inherit-probe", "inherit-save"])
     args=p.parse_args()
     if args.mode == "self-test":
         self_test()
+    elif args.mode in ("inherit-probe", "inherit-save"):
+        if args.mode == "inherit-save" and os.environ.get("RI3_INHERIT_SAVE_ENABLED") != "1":
+            raise SystemExit("RI3_INHERIT_SAVE_DISABLED")
+        run_inherited_once(save=args.mode == "inherit-save")
     elif args.mode == "auto-probe":
         auto_probe()
     elif args.mode == "auto-save":
