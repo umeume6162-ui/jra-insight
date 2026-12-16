@@ -232,6 +232,15 @@ def auto_candidates(race_rows, runner_rows, existing, today, held=()):
         candidates.append(key)
     return candidates
 
+def configured_holds(raw):
+    """Explicit operator-reviewed holds, persistent in repository configuration."""
+    if not raw.strip():
+        return frozenset()
+    keys = raw.split(",")
+    if len(keys) != len(set(keys)) or any(not re.fullmatch(KEY_PATTERN, k) for k in keys):
+        raise ValueError("INVALID_AUTO_HOLD_CONFIGURATION")
+    return frozenset(keys)
+
 def load_auto_queue(held=()):
     ledger = Ledger()
     if sum(x["properties"]["title"] == TAB and x["properties"]["sheetId"] == TAB_ID for x in ledger.metadata()) != 1:
@@ -380,6 +389,10 @@ def self_test():
         batch.assert_not_called()
         run_auto_batch(list(keys)+["2026-12-05-CHUKYO-01"])
         batch.assert_called_once_with("save", keys)
+    assert configured_holds("") == frozenset()
+    assert configured_holds(key) == frozenset({key})
+    rejected(lambda: configured_holds(key+","+key))
+    rejected(lambda: configured_holds("invalid"))
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
 if __name__ == "__main__":
@@ -394,7 +407,7 @@ if __name__ == "__main__":
     elif args.mode == "auto-save":
         if os.environ.get("RI3_AUTO_SAVE_ENABLED") != "1":
             raise SystemExit("RI3_AUTO_SAVE_DISABLED")
-        run_auto_batch(load_auto_queue())
+        run_auto_batch(load_auto_queue(configured_holds(os.environ.get('RI3_AUTO_HELD_KEYS', ''))))
     else:
         try:
             mode,keys=parse_intent(os.environ["RI3_LEGACY_INTENT"])
