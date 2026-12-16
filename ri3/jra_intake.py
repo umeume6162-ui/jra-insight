@@ -152,29 +152,21 @@ class Ledger:
         return audit(values)
 
     def save(self, row):
-        before = self.read()
-        if row[0] in before:
-            return "ALREADY_PRESENT"
-        expected = dict(before)
-        expected[row[0]] = row
-        try:
-            self.request("POST", ":batchUpdate", json={"requests":[{"appendCells":{
-                "sheetId":self.sheet_id,"rows":[cells(row)],"fields":"userEnteredValue"}}]})
-        except Exception:
-            # One reconciliation only; never append again in the same attempt.
-            if self.read() != expected:
-                raise RuntimeError("WRITE_OUTCOME_UNCONFIRMED") from None
-            return "VERIFIED_AFTER_UNKNOWN_RESPONSE"
-        if self.read() != expected:
-            raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
-        return "VERIFIED_SAVED"
+        return self.append_verified([row], single=True)[0]
 
     def save_many(self, rows):
-        """Atomic bounded append for one-time migration, preserving single writer/readback."""
+        return self.append_verified(rows)[0]
+
+    def append_verified(self, rows, *, single=False):
+        """Return the receipt and the ledger verified by the same readback."""
+        if single and len(rows) != 1:
+            raise ValueError("EXPECTED_SINGLE_ROW")
         if not 1 <= len(rows) <= 20:
             raise ValueError("INVALID_ATOMIC_BATCH_SIZE")
         candidates = audit([HEADER, *rows])
         before = self.read()
+        if single and rows[0][0] in before:
+            return "ALREADY_PRESENT", before
         if set(candidates) & set(before):
             raise ValueError("ATOMIC_BATCH_EXISTING_KEY")
         expected = {**before, **candidates}
@@ -187,10 +179,10 @@ class Ledger:
         except Exception:
             if self.read() != expected:
                 raise RuntimeError("WRITE_OUTCOME_UNCONFIRMED") from None
-            return "VERIFIED_AFTER_UNKNOWN_RESPONSE"
+            return "VERIFIED_AFTER_UNKNOWN_RESPONSE", expected
         if self.read() != expected:
             raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
-        return "VERIFIED_SAVED"
+        return "VERIFIED_SAVED", expected
 
 def coverage(listed, present, held, *, cutoff, index_complete):
     """Compare explicitly listed keys only; never claim all races were published."""
@@ -290,11 +282,10 @@ def run(acceptance):
                 continue
             if not allowed():
                 break
-            receipt = ledger.save(row)
+            receipt, present = ledger.append_verified([row], single=True)
             print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
             if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
                 raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
-            present = ledger.read()
             if key not in present or (receipt.startswith("VERIFIED") and present[key] != row):
                 raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
             if receipt.startswith("VERIFIED"):
@@ -334,7 +325,7 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("invalid candidate accepted")
-    class Fake:
+    class Fake(Ledger):
         sheet_id = 1
         def __init__(self, outcome):
             self.rows = {}
@@ -407,13 +398,12 @@ def self_test():
     newrow=row_for(newkey,url,newrace,[newrunner],current.isoformat())
     led=Mock()
     led.ensure.return_value={}
-    led.save.return_value="VERIFIED_SAVED"
-    led.read.return_value={newkey:newrow}
+    led.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow})
     with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]), patch("jra_source.retrieve_result",return_value="synthetic"), patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
         run(False)
-        led.save.assert_called_once_with(newrow)
-        led.read.assert_called_once()
-        led.read.return_value={}
+        led.append_verified.assert_called_once_with([newrow], single=True)
+        led.read.assert_not_called()
+        led.append_verified.return_value=("VERIFIED_SAVED",{})
         try:
             run(False)
         except RuntimeError as exc:
@@ -462,6 +452,15 @@ def self_test():
         pass
     else:
         raise AssertionError("strict caller unexpectedly accepted incomplete optional fields")
+    sparse = fixture.replace('<td class="time"></td>', '').replace('<td class="waku"></td>', '')
+    _, rows = parse_result(sparse,official_url,key,"2026-12-16",allow_incomplete=True)
+    assert rows[0]["走破時計"] == rows[0]["枠番"] == ""
+    for required in ('<td class="num">1</td>', '<td class="horse">TEST A</td>', '<td class="place">1</td>'):
+        try:
+            parse_result(sparse.replace(required, ''),official_url,key,"2026-12-16",allow_incomplete=True)
+        except ValueError:
+            continue
+        raise AssertionError("missing core result accepted")
     print("RI3_OPTIONAL_ID_CAPTURE_SELF_TEST_OK")
     print("RI3_SCHEDULED_ORCHESTRATION_SELF_TEST_OK")
     print("RI3_SCHEDULED_COVERAGE_SELF_TEST_OK")
