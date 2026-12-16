@@ -314,7 +314,7 @@ def inherited_plan(race_rows, runner_rows, existing, today, observed):
     for key in keys:
         try:
             if key in existing:
-                old = select_legacy(race_rows, runner_rows, key, today)
+                old = select_legacy(race_rows, runner_rows, key, today, allow_missing_ids=True)
                 obj = json.loads(existing[key][7])
                 compare(old, obj["race"], obj["runners"])
                 already.append(key)
@@ -349,7 +349,6 @@ def run_inherited_once(*, save=False, limit=300):
     # Same source snapshot and timestamp date required before any mutation.
     if now().date() != current.date() or legacy_snapshot(ledger) != snapshot or ledger.read() != before:
         raise ValueError("MIGRATION_SNAPSHOT_CHANGED")
-    expected = dict(before)
     saved = 0
     try:
         chosen = list(candidates.items())[:limit]
@@ -357,12 +356,10 @@ def run_inherited_once(*, save=False, limit=300):
             if now().date() != current.date():
                 raise ValueError("BATCH_DATE_CHANGED")
             batch = dict(chosen[offset:offset+20])
+            # save_many verifies the full post-write ledger before returning.
             receipt = ledger.save_many(list(batch.values()))
             if receipt not in ("VERIFIED_SAVED", "VERIFIED_AFTER_UNKNOWN_RESPONSE"):
                 raise RuntimeError("INHERITED_WRITE_CONFLICT")
-            expected.update(batch)
-            if ledger.read() != expected:
-                raise RuntimeError("INHERITED_READBACK_UNCONFIRMED")
             saved += len(batch)
     finally:
         print(canonical({"status":"LEGACY_INHERITED_BATCH","saved_readback_verified":saved,
@@ -519,6 +516,7 @@ def self_test():
     payload = json.loads(alternate_row[7])
     assert payload["race"]["RI3_alternate_source_count"] == 1
     assert payload["runners"][0]["RI3_source_linkage_pending"] is True
+    assert inherited_plan(missing_r,alternate,{key:alternate_row},today,current.isoformat()) == ({},[key],[])
     alternate[1][7] = "https://example.com/datafile/seiseki/g1/example/result.html"
     rejected(lambda: inherited_row(missing_r,alternate,key,today,current.isoformat()))
     assert not verified_evidence({"検証状態":"JRA公式結果確認・馬ID未照合"}, race=False)
@@ -537,16 +535,17 @@ def self_test():
     with patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch(__name__+".legacy_snapshot",return_value=(verified_r,verified_h)), patch(__name__+".retrieve_result") as source:
         run_inherited_once()
         led.save_many.assert_not_called()
-        led.read.side_effect = [{}, {}, {key:inherited}]
+        led.read.side_effect = [{}, {}]
         run_inherited_once(save=True)
         led.save_many.assert_called_once_with([inherited])
         source.assert_not_called()
         led.save_many.reset_mock()
-        led.read.side_effect = [{}, {}, {}]
+        led.read.side_effect = [{}, {}]
+        led.save_many.return_value = "UNVERIFIED"
         try:
             run_inherited_once(save=True)
         except RuntimeError as exc:
-            assert str(exc) == "INHERITED_READBACK_UNCONFIRMED"
+            assert str(exc) == "INHERITED_WRITE_CONFLICT"
         else:
             raise AssertionError("missing readback accepted")
         led.save_many.assert_called_once_with([inherited])
