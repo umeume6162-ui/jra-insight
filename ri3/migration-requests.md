@@ -1,7 +1,11 @@
 # RI3 historical JRA migration operation requests
 
-Each entry records an explicit one-race operation request, not a successful save. Final receipts and original data remain in the private canonical ledgers; public aggregate audit is independent. The adjacent owner/main commit trailer selects the exact past race. No raw result data or credentials belong here.
+Each entry records an explicit bounded historical operation request, not a successful save. Final receipts and original data remain in the private canonical ledgers; public aggregate audit is independent. The adjacent owner/main commit trailer selects one to three exact past race keys. No raw result data or credentials belong here.
 
 - 2026-12-16: requested next one-race historical migration after verified first acceptance.
 
 - 2026-12-16: requested subsequent one-race migration after the previous automatic aggregate audit succeeded.
+
+## Bounded operation
+- The owner/main commit trailer accepts one to three distinct past JRA keys, comma-separated without spaces, e.g. `RI3-Legacy-JRA-Probe: YYYY-MM-DD-TRACK-RR,YYYY-MM-DD-TRACK-RR`. A Save trailer uses the same explicit key list. No discovery, future dates, duplicate keys, or mixed operation markers.
+- Each race follows the existing fresh official-source/legacy comparison, atomic private row save and readback, serially under the same writer lock; wait at least three seconds between races. The first error stops the batch; earlier independently verified rows remain and later races are not attempted. Check receipts and the private ledger before requesting a replay. Public auto-audit runs only on successful Save workflow completion; otherwise use the existing independent audit after ledger confirmation. Schedules and prerace acquisition unchanged.

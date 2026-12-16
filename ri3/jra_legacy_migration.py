@@ -1,4 +1,4 @@
-"""One-race, explicitly gated RI3 migration from the private JRA ledgers.
+"""Bounded, explicitly gated RI3 migration from the private JRA ledgers.
 
 No raw ledger rows leave Sheets/runner. This is not a prerace backfill.
 """
@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 from datetime import date
+from time import sleep
 from unicodedata import normalize
 from urllib.parse import quote
 from jra_intake import Ledger, TAB, TAB_ID, now, row_for, canonical
@@ -18,7 +19,9 @@ RACE_TAB = "全レース台帳"
 RUNNER_TAB = "全出走馬成績"
 RACE_REQUIRED = ("レースID", "開催日", "競馬場", "R", "頭数", "取得日", "出典URL")
 RUN_REQUIRED = ("レースID", "馬ID", "馬番", "馬名", "着順", "走破時計", "取得日", "出典URL")
-MARKER = re.compile(r"^RI3-Legacy-JRA-(Probe|Save): ([0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-[0-9]{2})$")
+MAX_RACES = 3
+KEY_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Z]+-[0-9]{2}"
+MARKER = re.compile(rf"^RI3-Legacy-JRA-(Probe|Save): ({KEY_PATTERN}(?:,{KEY_PATTERN}){{0,{MAX_RACES-1}}})$")
 
 def parse_intent(message):
     lines = [line for line in message.splitlines() if "RI3-Legacy-JRA-" in line]
@@ -27,7 +30,10 @@ def parse_intent(message):
     match = MARKER.fullmatch(lines[0])
     if not match:
         raise ValueError("INVALID_MIGRATION_INTENT")
-    return match[1].lower(), match[2]
+    keys = tuple(match[2].split(","))
+    if len(set(keys)) != len(keys):
+        raise ValueError("DUPLICATE_MIGRATION_INTENT")
+    return match[1].lower(), keys
 
 def records(rows, required):
     if not rows or not isinstance(rows[0], list):
@@ -154,6 +160,29 @@ def run(mode, key):
     print(canonical({"status":receipt,"race_id":key,"runner_count":len(runners),
                      "writes":int(receipt.startswith("VERIFIED"))}))
 
+def run_batch(mode, keys):
+    """One writer, explicit keys only, fail closed; prior verified rows remain."""
+    if mode not in ("probe", "save") or not 1 <= len(keys) <= MAX_RACES or len(set(keys)) != len(keys):
+        raise ValueError("INVALID_BATCH_INTENT")
+    today = now().date()
+    # Reject an invalid/future key anywhere in the batch before opening the writer.
+    for key in keys:
+        validate_past_result_write(key, today=today)
+        if key.rsplit("-", 2)[1] not in TRACKS.values():
+            raise ValueError("INVALID_BATCH_TRACK")
+    completed = 0
+    try:
+        for key in keys:
+            if completed:
+                sleep(3)
+            if now().date() != today:
+                raise ValueError("BATCH_DATE_CHANGED")
+            run(mode, key)
+            completed += 1
+    finally:
+        print(canonical({"status": "RI3_LEGACY_BATCH_COMPLETE" if completed == len(keys) else "RI3_LEGACY_BATCH_STOPPED",
+                         "requested": len(keys), "completed": completed, "uncompleted": len(keys)-completed}))
+
 def self_test():
     from copy import deepcopy
     day = date(2026,12,13)
@@ -167,8 +196,8 @@ def self_test():
     official_race = dict(zip(RACE_REQUIRED,race))
     official_runners = [dict(zip(RUN_REQUIRED,hs[0]))]
     compare(old,official_race,official_runners)
-    assert parse_intent("Title\n\nRI3-Legacy-JRA-Probe: "+key) == ("probe",key)
-    assert parse_intent("RI3-Legacy-JRA-Save: "+key) == ("save",key)
+    assert parse_intent("Title\n\nRI3-Legacy-JRA-Probe: "+key) == ("probe",(key,))
+    assert parse_intent("RI3-Legacy-JRA-Save: "+key) == ("save",(key,))
     def rejected(fn):
         try:
             fn()
@@ -222,6 +251,30 @@ def self_test():
         legacy_read.side_effect=[old,({**old[0],"頭数":"2"},old[1])]
         rejected(lambda:run("save",key))
         led.save.assert_not_called()
+    keys = (key, "2026-12-12-HANSHIN-01", "2026-12-06-NAKAYAMA-04")
+    assert parse_intent("RI3-Legacy-JRA-Save: "+",".join(keys)) == ("save",keys)
+    for invalid in [keys[0]+","+keys[0], ",".join(keys+("2026-12-05-CHUKYO-01",)), keys[0]+", "+keys[1], keys[0]+","]:
+        rejected(lambda:parse_intent("RI3-Legacy-JRA-Save: "+invalid))
+    with patch(__name__+".now",return_value=current), patch(__name__+".sleep") as pause, patch(__name__+".run") as one:
+        run_batch("save",keys)
+        assert [call.args for call in one.call_args_list] == [("save",k) for k in keys]
+        assert pause.call_count == 2
+        one.reset_mock(); pause.reset_mock()
+        rejected(lambda:run_batch("save",(key,"2026-12-16-HANSHIN-01")))
+        rejected(lambda:run_batch("save",(key,"2026-12-12-UNKNOWN-01")))
+        rejected(lambda:run_batch("save",(key,key)))
+        one.assert_not_called(); pause.assert_not_called()
+        one.side_effect=[None,ValueError("SYNTHETIC_HOLD"),None]
+        rejected(lambda:run_batch("save",keys))
+        assert [call.args for call in one.call_args_list] == [("save",k) for k in keys[:2]]
+        one.reset_mock(); one.side_effect=[None,SourceRetrievalError("synthetic stop"),None]
+        try:
+            run_batch("save",keys)
+        except SourceRetrievalError:
+            pass
+        else:
+            raise AssertionError("source stop accepted")
+        assert [call.args for call in one.call_args_list] == [("save",k) for k in keys[:2]]
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
 if __name__ == "__main__":
@@ -233,8 +286,8 @@ if __name__ == "__main__":
         self_test()
     else:
         try:
-            mode,key=parse_intent(os.environ["RI3_LEGACY_INTENT"])
-            run(mode,key)
+            mode,keys=parse_intent(os.environ["RI3_LEGACY_INTENT"])
+            run_batch(mode,keys)
         except SourceRetrievalError:
             raise SystemExit("RI3_LEGACY_SOURCE_STOP_NO_BYPASS") from None
         except (ValueError, KeyError, TypeError, RuntimeError) as exc:
