@@ -17,3 +17,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-16: requested read-only diagnosis of the earlier held race using fixed phase codes after PR #90 CI and main readback; no save requested.
 
 - 2026-12-16: requested three additional ordinary Chukyo historical races after the Pages gate acceptance; prior held race excluded. Actual save depends on official comparison and readback.
+
+- 2026-12-17: requested three historical races after fresh ledger preflight; official verification and readback required.
