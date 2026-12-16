@@ -232,14 +232,18 @@ def auto_candidates(race_rows, runner_rows, existing, today, held=()):
         candidates.append(key)
     return candidates
 
-def auto_probe():
+def load_auto_queue(held=()):
     ledger = Ledger()
     if sum(x["properties"]["title"] == TAB and x["properties"]["sheetId"] == TAB_ID for x in ledger.metadata()) != 1:
         raise ValueError("EXISTING_RI3_LEDGER_REQUIRED")
     ledger.sheet_id = TAB_ID
     def values(tab, cols):
         return ledger.request("GET", "/values/" + quote("'" + tab + "'!" + cols, safe=""), params={"valueRenderOption":"FORMATTED_VALUE"}).get("values", [])
-    keys = auto_candidates(values(RACE_TAB,"A:Z"), values(RUNNER_TAB,"A:AA"), ledger.read(), now().date())
+    keys = auto_candidates(values(RACE_TAB,"A:Z"), values(RUNNER_TAB,"A:AA"), ledger.read(), now().date(), held=held)
+    return keys
+
+def auto_probe():
+    keys = load_auto_queue()
     print(canonical({"status":"AUTO_QUEUE_READ_ONLY","eligible":len(keys),"next_keys":keys[:MAX_RACES],"writes":0}))
 
 def run_auto_batch(keys):
@@ -381,12 +385,16 @@ def self_test():
 if __name__ == "__main__":
     import os
     p=argparse.ArgumentParser()
-    p.add_argument("mode", choices=["self-test", "intent", "auto-probe"])
+    p.add_argument("mode", choices=["self-test", "intent", "auto-probe", "auto-save"])
     args=p.parse_args()
     if args.mode == "self-test":
         self_test()
     elif args.mode == "auto-probe":
         auto_probe()
+    elif args.mode == "auto-save":
+        if os.environ.get("RI3_AUTO_SAVE_ENABLED") != "1":
+            raise SystemExit("RI3_AUTO_SAVE_DISABLED")
+        run_auto_batch(load_auto_queue())
     else:
         try:
             mode,keys=parse_intent(os.environ["RI3_LEGACY_INTENT"])
