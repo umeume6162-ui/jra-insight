@@ -13,3 +13,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-16: requested first bounded three-race acceptance after PR #89 CI and main readback.
 
 - 2026-12-16: requested the next three ordinary historical races after verified partial acceptance; the held race is excluded pending diagnosis.
+
+- 2026-12-16: requested read-only diagnosis of the earlier held race using fixed phase codes after PR #90 CI and main readback; no save requested.
