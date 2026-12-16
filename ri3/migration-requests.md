@@ -27,3 +27,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: requested next three historical races, excluding held Kyoto 1R.
 
 - 2026-12-17: requested next three historical races after 20R ledger confirmation, excluding pending Kyoto 9R.
+
+- 2026-12-17: requested next three historical races after 24R ledger confirmation.
