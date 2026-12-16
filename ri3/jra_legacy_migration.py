@@ -242,6 +242,13 @@ def auto_probe():
     keys = auto_candidates(values(RACE_TAB,"A:Z"), values(RUNNER_TAB,"A:AA"), ledger.read(), now().date())
     print(canonical({"status":"AUTO_QUEUE_READ_ONLY","eligible":len(keys),"next_keys":keys[:MAX_RACES],"writes":0}))
 
+def run_auto_batch(keys):
+    """Bounded execution; stop on any source or write uncertainty."""
+    if not keys:
+        print(canonical({"status":"AUTO_QUEUE_EMPTY","writes":0}))
+        return
+    run_batch("save", tuple(keys[:MAX_RACES]))
+
 def self_test():
     from copy import deepcopy
     day = date(2026,12,13)
@@ -364,6 +371,11 @@ def self_test():
         else:
             raise AssertionError("source stop accepted")
         assert [call.args for call in one.call_args_list] == [("save",k) for k in keys[:2]]
+    with patch(__name__+".run_batch") as batch:
+        run_auto_batch([])
+        batch.assert_not_called()
+        run_auto_batch(list(keys)+["2026-12-05-CHUKYO-01"])
+        batch.assert_called_once_with("save", keys)
     print("RI3_LEGACY_MIGRATION_SELF_TEST_OK")
 
 if __name__ == "__main__":
