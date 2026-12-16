@@ -415,6 +415,17 @@ def self_test():
     assert len(candidates)==1 and classify(candidates[0],[])=="HOLD_UNVERIFIED_FINALITY"
     inspect_archive(name,archive(banei=True),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
     assert len(candidates)==1
+    # Inject a failure after a valid candidate has been staged.
+    from unittest.mock import patch
+    before = candidates.copy()
+    with patch(__name__ + ".prior_day_receipt", side_effect=ValueError("synthetic late failure")):
+        try:
+            inspect_archive(name,archive(),candidate_sink=candidates,source_url="https://www.keiba.go.jp/example",observed_at=observed)
+        except ValueError as exc:
+            assert str(exc) == "synthetic late failure"
+        else:
+            raise AssertionError("late failure not propagated")
+    assert candidates == before, "partial candidate escaped staging"
     assert result["listed_races"]==1 and result["listed_horses"]==2
     assert result["result_structure_candidates"]==1 and result["writes"]==0
     assert not result["prerace_observation_proven"] and not result["official_finality_proven"]
