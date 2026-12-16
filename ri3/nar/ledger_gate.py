@@ -26,8 +26,23 @@ def inspect_row(row):
         raise ValueError("source URL")
     if hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest:
         raise ValueError("payload hash mismatch")
-    if not isinstance(json.loads(payload),dict):
-        raise ValueError("payload type")
+    data = json.loads(payload)
+    if not isinstance(data,dict) or data.get("race_id") != key:
+        raise ValueError("payload race identity")
+    runners = data.get("runners")
+    if not isinstance(runners,list) or len(runners) != int(count):
+        raise ValueError("payload runner count")
+    numbers = set()
+    for runner in runners:
+        if not isinstance(runner,dict):
+            raise ValueError("runner type")
+        n = runner.get("horse_number")
+        name = runner.get("horse_name")
+        if type(n) is not int or not 1 <= n <= 18 or n in numbers:
+            raise ValueError("runner number")
+        if not isinstance(name,str) or not name.strip():
+            raise ValueError("runner name")
+        numbers.add(n)
     return key
 
 def classify(candidate, existing):
@@ -43,7 +58,7 @@ def classify(candidate, existing):
     return "HOLD_UNVERIFIED_FINALITY"
 
 def self_test():
-    payload = '{"synthetic":true}'
+    payload = json.dumps({"race_id":"NAR|2026-12-16|20|01","runners":[{"horse_number":1,"horse_name":"TEST A"},{"horse_number":2,"horse_name":"TEST B"}]})
     row = ["NAR|2026-12-16|20|01","2026-12-16","20","1","2",
            "https://www.keiba.go.jp/example","2026-12-16T20:00:00+09:00",
            payload,hashlib.sha256(payload.encode()).hexdigest()]
@@ -59,6 +74,18 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid row accepted")
+    for change in ({"runners":[]},{"race_id":"wrong"},{"runners":[{"horse_number":1,"horse_name":"A"},{"horse_number":1,"horse_name":"B"}]}):
+        data = json.loads(payload)
+        data.update(change)
+        bad = row.copy()
+        bad[7] = json.dumps(data)
+        bad[8] = hashlib.sha256(bad[7].encode()).hexdigest()
+        try:
+            inspect_row(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid payload accepted")
     print("RI3_NAR_OFFLINE_GATE_OK")
 
 if __name__ == "__main__":
