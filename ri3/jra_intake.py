@@ -169,6 +169,29 @@ class Ledger:
             raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
         return "VERIFIED_SAVED"
 
+    def save_many(self, rows):
+        """Atomic bounded append for one-time migration, preserving single writer/readback."""
+        if not 1 <= len(rows) <= 20:
+            raise ValueError("INVALID_ATOMIC_BATCH_SIZE")
+        candidates = audit([HEADER, *rows])
+        before = self.read()
+        if set(candidates) & set(before):
+            raise ValueError("ATOMIC_BATCH_EXISTING_KEY")
+        expected = {**before, **candidates}
+        body = {"requests":[{"appendCells":{
+            "sheetId":self.sheet_id,"rows":[cells(row) for row in rows],"fields":"userEnteredValue"}}]}
+        if len(json.dumps(body, ensure_ascii=True).encode("utf-8")) > 1800000:
+            raise ValueError("ATOMIC_BATCH_SIZE_LIMIT")
+        try:
+            self.request("POST", ":batchUpdate", json=body)
+        except Exception:
+            if self.read() != expected:
+                raise RuntimeError("WRITE_OUTCOME_UNCONFIRMED") from None
+            return "VERIFIED_AFTER_UNKNOWN_RESPONSE"
+        if self.read() != expected:
+            raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
+        return "VERIFIED_SAVED"
+
 def coverage(listed, present, held, *, cutoff, index_complete):
     """Compare explicitly listed keys only; never claim all races were published."""
     days = {}
@@ -204,6 +227,9 @@ def read_only_audit():
                      "missing_horse_ids":sum(not runner.get("馬ID") for row in present.values()
                                          for runner in json.loads(row[7])["runners"]),
                      "capture_mode_rows":sum(json.loads(row[7])["race"].get("RI3_quality_schema") == "result_capture_v1" for row in present.values()),
+                     "legacy_recorded_rows":sum(json.loads(row[7])["race"].get("RI3_origin") == "legacy_recorded" for row in present.values()),
+                     "official_result_capture_rows":sum(json.loads(row[7])["race"].get("RI3_origin") == "official_result" for row in present.values()),
+                     "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
 def run(acceptance):
@@ -333,6 +359,33 @@ def self_test():
         assert fake.calls == 1
     else:
         raise AssertionError("unknown missing write accepted")
+    # The same ledger writer atomically appends a batch and reconciles an ambiguous response.
+    second_key = "2026-12-13-CHUKYO-02"
+    second = row_for(second_key,url,{**race,"レースID":second_key,"R":"2"},
+                     [{**runner,"レースID":second_key}],stamp)
+    class FakeBatch(Fake):
+        def request(self,*args,**kwargs):
+            self.calls += 1
+            if self.outcome != "missing":
+                self.rows.update({key:row,second_key:second})
+            if self.outcome != "normal":
+                raise RuntimeError("synthetic")
+    for outcome,status in (("normal","VERIFIED_SAVED"),("unknown","VERIFIED_AFTER_UNKNOWN_RESPONSE")):
+        fake=FakeBatch(outcome)
+        assert Ledger.save_many(fake,[row,second]) == status and fake.calls == 1
+        try:
+            Ledger.save_many(fake,[row,second])
+        except ValueError:
+            assert fake.calls == 1
+        else:
+            raise AssertionError("existing batch key accepted")
+    fake=FakeBatch("missing")
+    try:
+        Ledger.save_many(fake,[row,second])
+    except RuntimeError:
+        assert fake.calls == 1
+    else:
+        raise AssertionError("ambiguous missing batch accepted")
     listed = {"2026-12-16-TOKYO-01":"a","2026-12-16-CHUKYO-01":"b",
               "2026-12-16-CHUKYO-02":"c","2026-12-17-NAKAYAMA-01":"d"}
     assert select_candidates(listed, {}, 2)==["2026-12-16-CHUKYO-01","2026-12-16-TOKYO-01"]
