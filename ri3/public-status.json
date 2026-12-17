@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-17T09:30:26+09:00",
+  "audited_at": "2026-12-17T09:41:59+09:00",
   "nar": {
     "prerace": {
       "audit_state": "HEADER_ONLY",
@@ -24,13 +24,13 @@
   "result_quality": {
     "legacy_recorded_races": 245,
     "missing_horse_ids": 2415,
-    "official_capture_races": 0,
+    "official_capture_races": 5,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
   },
   "results": {
-    "verified_races": 281,
-    "verified_runners": 3885
+    "verified_races": 286,
+    "verified_runners": 3963
   },
   "scheduled_acquisition_proven": false,
   "schema": "ri3.jra.audit-status.v1",
