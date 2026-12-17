@@ -87,7 +87,7 @@ PROBE_EXPECTED = {
 }
 
 
-def roster_digest(rows):
+def normalized_roster(rows):
     """Horse-number order, six values, only numeric formatting normalization."""
     from decimal import Decimal
     from unicodedata import normalize
@@ -101,10 +101,23 @@ def roster_digest(rows):
     if (not out or [r[0] for r in out] != list(range(1,len(out)+1))
             or sorted(r[3] for r in out) != list(range(1,len(out)+1))):
         raise ValueError("incomplete or exceptional roster")
-    return sha(json.dumps(out, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode())
+    return out
 
 
-def probe_text(text, expected=None):
+def digest_roster(entries):
+    return sha(json.dumps(entries, ensure_ascii=False, sort_keys=True, separators=(",",":")).encode())
+
+
+def roster_digest(rows):
+    return digest_roster(normalized_roster(rows))
+
+
+# The independent verified read-only receipt from run 50045477732.
+FUNABASHI_PDF = "1809b9a8579ddc87870dacf385a88e7399ed411ce734136680ec04e1565cd595"
+FUNABASHI_OBSERVED = "2026-12-17T20:47:25+09:00"
+
+
+def compare_probe_text(text, expected=None):
     """Compare a bounded ordinary-result bulletin without creating ledger rows."""
     if expected is None:
         expected = PROBE_EXPECTED
@@ -139,19 +152,62 @@ def probe_text(text, expected=None):
             held[number] = "ROSTER_COUNT"
             continue
         try:
-            actual = roster_digest(matches)
+            entries = normalized_roster(matches)
+            actual = digest_roster(entries)
         except ValueError:
             held[number] = "ROSTER_STRUCTURE"
             continue
         if actual != digest:
             held[number] = "ROSTER_DIGEST"
             continue
-        found[number] = n
+        found[number] = entries
     for n in expected:
         if n not in found and n not in held:
             held[n] = "MISSING_RACE"
-    return {"matched_races":len(found), "matched_runner_rows":sum(found.values()),
-            "matched_numbers":sorted(found), "held":held,"writes":0}
+    return ({"matched_races":len(found), "matched_runner_rows":sum(len(x) for x in found.values()),
+             "matched_numbers":sorted(found), "held":held,"writes":0}, found)
+
+
+def probe_text(text, expected=None):
+    return compare_probe_text(text, expected)[0]
+
+
+def funabashi_row(number, entries):
+    """Canonical six-field official result; optional race name not independently compared."""
+    from decimal import Decimal
+    n, expected = PROBE_EXPECTED[number]
+    if len(entries) != n or digest_roster(entries) != expected:
+        raise ValueError("Funabashi roster not reviewed")
+    key = f"NAR|2026-12-07|19|{number:02d}"
+    runners = []
+    for num, name, frame, rank, clock, weight in sorted(entries,key=lambda r:r[3]):
+        mark = weight[0] if weight[0] in "★☆◇▲△" else ""
+        weight = mark + format(Decimal(weight[len(mark):]),".1f")
+        csv = {"競馬場":"船橋","競走年月日":"20261207","レース番号":str(number),
+               "馬番":str(num),"枠番":str(frame),"馬名":name,"着順":str(rank),
+               "タイム":str(clock),"負担重量":weight}
+        runners.append({"horse_number":num,"horse_name":name,"csv":csv})
+    payload = {"race_id":key,"archive_sha256":ARCHIVE,"runners":runners,
+               "race":{"頭数":str(n),"競馬場":"船橋","競走年月日":"20261207","レース番号":str(number)},
+               "official_result":{"kind":"direct_verified_result","race_id":key,
+                                  "source_url":PROBE_URL,"sha256":FUNABASHI_PDF},
+               "quality":"official_pdf_csv_crosschecked_result_only"}
+    value = json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    return [key,"2026-12-07","19",str(number),str(n),PROBE_URL,FUNABASHI_OBSERVED,
+            value,sha(value.encode())]
+
+
+def extract_funabashi(raw):
+    """Re-fetch exact reviewed PDF, require all 12 rosters before any write."""
+    if not raw.startswith(b"%PDF-") or sha(raw) != FUNABASHI_PDF:
+        raise ValueError("reviewed Funabashi PDF changed")
+    text = subprocess.run(["pdftotext","-layout","-","-"],input=raw,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          check=True,timeout=25).stdout.decode("utf8")
+    report, entries = compare_probe_text(text)
+    if report["held"] or report["matched_races"] != 12 or report["matched_runner_rows"] != 147:
+        raise ValueError("Funabashi full roster comparison incomplete")
+    return [funabashi_row(n,entries[n]) for n in sorted(entries)]
 
 
 def probe(raw):
@@ -201,9 +257,9 @@ def fetch(url=URL):
     return get(url, 2000000)
 
 
-def run(client, raw, pause=4):
+def run(client, raw, pause=4, extractor=None):
     from result_store import REVIEWED_ROWS, check_result, fingerprint, read, save
-    rows = extract(raw)
+    rows = (extract if extractor is None else extractor)(raw)
     existing = {r[0]:r for r in read(client)[1:]}
     for row in rows:
         key = check_result(row)
@@ -215,14 +271,14 @@ def run(client, raw, pause=4):
             time.sleep(pause)
         receipt = save(client, row)
         added += int(receipt != "IDENTICAL_REPLAY")
-        print(json.dumps({"receipt":receipt,"runner_count":int(row[4])}), flush=True)
+        print(json.dumps({"receipt":receipt,"race_id":row[0],"runner_count":int(row[4])}), flush=True)
     print(json.dumps({"status":"NAR_BULLETIN_COMPLETE","writes":added,
                       "matched":len(rows),"runner_rows":sum(int(r[4]) for r in rows)}))
 
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
+    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
             or os.getenv("GITHUB_REF") != "refs/heads/main"
             or not os.getenv("GITHUB_ACTOR")
             or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
@@ -232,4 +288,7 @@ if __name__ == "__main__":
             raise SystemExit("review incomplete; no write")
     else:
         from jra_intake import Ledger
-        run(Ledger(), fetch())
+        if sys.argv[1:] == ["accept-funabashi"]:
+            run(Ledger(),fetch(PROBE_URL),extractor=extract_funabashi)
+        else:
+            run(Ledger(),fetch())
