@@ -224,7 +224,7 @@ def funabashi_row(number, entries):
     payload = {"race_id":key,"archive_sha256":ARCHIVE,"runners":runners,
                "race":{"頭数":str(n),"競馬場":"船橋","競走年月日":"20261207","レース番号":str(number)},
                "official_result":{"kind":"direct_verified_result","race_id":key,
-                                  "source_url":PROBE_URL if venue is None else NEXT_PROBE_URLS[venue],"sha256":FUNABASHI_PDF},
+                                  "source_url":PROBE_URL,"sha256":FUNABASHI_PDF},
                "quality":"official_pdf_csv_crosschecked_result_only"}
     value = json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":"))
     return [key,"2026-12-07","19",str(number),str(n),PROBE_URL,FUNABASHI_OBSERVED,
@@ -254,7 +254,7 @@ def probe(raw, venue=None):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           check=True, timeout=25).stdout.decode("utf8")
     result = probe_text(text) if venue is None else compare_next_probe_text(text, venue)
-    print(json.dumps({"status":"NAR_BULLETIN_PROBE", "source_url":PROBE_URL,
+    print(json.dumps({"status":"NAR_BULLETIN_PROBE", "source_url":PROBE_URL if venue is None else NEXT_PROBE_URLS[venue],
                       "source_sha256":sha(raw), "observed_at":observed,
                       "archive_sha256":ARCHIVE, **result},sort_keys=True),flush=True)
     return not result["held"]
