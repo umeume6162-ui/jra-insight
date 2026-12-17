@@ -188,7 +188,8 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     saved=0
     attempted=0
     deadline=False
-    for key in pending:
+    numbering_fallback=False
+    for index,key in enumerate(pending):
         if monotonic()-start>=210:
             deadline=True
             break
@@ -201,6 +202,15 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
         except CardNumberingPending:
             deferred.append(key)
             print(canonical({"status":"RI3_PRERACE_NUMBERING_PENDING","race_id":key,"writes":0}),flush=True)
+            # Only explicit numbering-pending (not source or integrity failure)
+            # can justify using the remaining bounded attempts on a later date.
+            if attempted==6 and len(deferred)==6 and len({k[:10] for k in deferred})==1:
+                later=pending_batch({k:v for k,v in listed.items() if k[:10]>key[:10]},present,slot)
+                remaining=len(pending)-index-1
+                if later and remaining:
+                    tail=later+[k for k in pending[index+1:] if k not in later]
+                    pending[index+1:]=tail[:remaining]
+                    numbering_fallback=True
             continue
         except (ValueError,KeyError,TypeError) as exc:
             held.append(key)
@@ -219,6 +229,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
             "verified_listed":len(listed)-len(missing),"saved":saved,
             "attempted":attempted,"deadline_reached":deadline,
             "batch_slot":slot,"selected_keys":pending,
+            "numbering_fallback":numbering_fallback,
             "pending_keys":missing,"held_keys":held,"numbering_pending_keys":deferred,
             "all_listed_verified":not missing and not held and not deadline,
             "whole_day_completion_proven":False}
@@ -374,6 +385,28 @@ def scheduled_self_test():
     # A later date must not displace eligible earlier-date pending cards.
     later={k.replace("2026-12-19","2026-12-20"):None for k in cards}
     assert all(k.startswith("2026-12-19") for k in pending_batch({**cards,**later},{},2))
+    # Earlier date numbering is unavailable, but later cards can be ready.
+    both={**cards,**{k.replace("2026-12-19","2026-12-20"):k.replace("2026-12-19","2026-12-20") for k in cards}}
+    store.clear()
+    def numbering_then_save(url, **kwargs):
+        if url.startswith("2026-12-19"):
+            raise CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")
+        return save_test(url,**kwargs)
+    with patch(__name__+".card_identity",side_effect=lambda url:url):
+        report=scheduled(discover_cards=lambda:both,ledger_factory=lambda:fake,
+                         capture_card=numbering_then_save,monotonic=lambda:0,batch_slot=0)
+        assert report["numbering_fallback"] and report["attempted"]==12
+        assert len(report["numbering_pending_keys"])==6 and report["saved"]==6
+        assert all(k.startswith("2026-12-20") for k in store)
+        assert len(report["pending_keys"])==66 and not report["all_listed_verified"]
+        assert len(set(report["selected_keys"]))==12
+        # With ready earlier cards, retain full earlier-day priority.
+        store.clear()
+        report=scheduled(discover_cards=lambda:both,ledger_factory=lambda:fake,
+                         capture_card=save_test,monotonic=lambda:0,batch_slot=0)
+        assert report["saved"]==12 and not report["numbering_fallback"]
+        assert all(k.startswith("2026-12-19") for k in store)
+    print("RI3_PRERACE_NUMBERING_FALLBACK_SELF_TEST_OK")
     print("RI3_PRERACE_BATCH_FAIRNESS_SELF_TEST_OK")
     print("RI3_PRERACE_36_RACE_BATCH_SELF_TEST_OK")
     print("RI3_PRERACE_SCHEDULED_SELF_TEST_OK")
