@@ -117,10 +117,14 @@ FUNABASHI_PDF = "1809b9a8579ddc87870dacf385a88e7399ed411ce734136680ec04e1565cd59
 FUNABASHI_OBSERVED = "2026-12-17T20:47:25+09:00"
 
 
-def compare_probe_text(text, expected=None):
+def compare_probe_text(text, expected=None, *, header_tokens=None):
     """Compare a bounded ordinary-result bulletin without creating ledger rows."""
     if expected is None:
         expected = PROBE_EXPECTED
+    if header_tokens is None:
+        header_tokens = ("競走成績表", "2026年度", "船橋競馬", "12月7日")
+    if len(header_tokens) != 4 or not all(isinstance(v, str) and v.strip() for v in header_tokens):
+        raise ValueError("invalid bulletin header tokens")
     from unicodedata import normalize
     found = {}
     held = {}
@@ -137,8 +141,7 @@ def compare_probe_text(text, expected=None):
             held[number] = "DUPLICATE_HEADER"
             continue
         header = "".join(normalize("NFKC", page[:title.start()]).split())
-        if (not all(v in header for v in ("競走成績表", "2026年度",
-                                           "船橋競馬", "12月7日"))):
+        if (not all(v in header for v in header_tokens)):
             held[number] = "HEADER"
             continue
         count = re.search(r"^ *計 *(\d+) *頭", page[title.end():], re.M)
