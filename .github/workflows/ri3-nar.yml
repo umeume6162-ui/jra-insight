@@ -78,3 +78,29 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
         run: python ri3/nar/bulletin.py accept
+
+  bulletin-probe:
+    needs: test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      contains(github.event.head_commit.message, '[ri3-nar-probe-20261207-19]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-readback]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    concurrency:
+      group: ri3-jra-single-writer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          python -m pip install requests
+      - name: One reviewed static PDF comparison, no private credentials or write
+        run: python ri3/nar/bulletin.py probe-funabashi

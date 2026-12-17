@@ -17,6 +17,25 @@ class TestBulletin(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bulletin.parse(bad)
 
+    def test_read_only_probe(self):
+        source = ("競走成績表 2026年度 船橋競馬 12月7日\n 第 1 競走 TEST\n"
+                  " 1  1  1 テスト 54.0 ★騎手  50.4   39.4\n 計 1 頭\n")
+        expected = {1:(1,bulletin.roster_digest([("1","1","1","テスト","54.0","★","50.4")]))}
+        good = bulletin.probe_text(source, expected)
+        self.assertEqual(good["matched_races"],1)
+        self.assertEqual(good["writes"],0)
+        for bad in (source.replace("12月7日","12月8日"), source.replace("テスト","別馬"),
+                    source.replace("計 1","計 2"), source+"\f"+source,
+                    source.replace("50.4","不明"), source.replace("第 1","第 2")):
+            result = bulletin.probe_text(bad,expected)
+            self.assertEqual(result["matched_races"],0)
+            self.assertEqual(result["writes"],0)
+            self.assertTrue(result["held"])
+        with self.assertRaises(ValueError):
+            bulletin.fetch("https://example.com/other.pdf")
+        with self.assertRaises(ValueError):
+            bulletin.probe(b"not a PDF")
+
     def test_digest(self):
         with self.assertRaises(ValueError):
             bulletin.extract(b"unreviewed")
