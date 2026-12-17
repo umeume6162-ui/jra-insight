@@ -28,3 +28,6 @@ Explicit one-time review only: 2026-12-07 Funabashi official static result PDF, 
 
 ## 2026-12-17 Funabashi reviewed formal acceptance (PR #104)
 Prior read-only receipt run 50045477732 / job 154278368635: all 12 races / 147 runner rows matched; no holds. Exact official PDF digest 1809b9a8579ddc87870dacf385a88e7399ed411ce734136680ec04e1565cd595 and original observation 2026-12-17T20:47:25+09:00 are pinned. Re-fetch only under the existing access policy, compare all reviewed rosters and full-row independently calculated fingerprints before any write; use existing serialized writer, exact replay and independent readback. Only six verified runner fields and known race identity/count; other fields remain unconfirmed. Result-only, not prerace or scheduled acquisition. Existing public audit on successful acceptance. No raw record publication.
+
+## 2026-12-17 bounded next PDF review (PR #107)
+Owner main marker selects Kasamatsu 2026-12-02 (9 candidate races, 96 runners) and Kanazawa 2026-12-11 (8 candidate races, 68 runners). Read-only comparison, existing robots and size limits, no credentials or formal writes. Actual match pending. Stop on source denial or incomplete comparison; second step is skipped if first fails.
