@@ -47,3 +47,5 @@ Each entry records an explicit bounded historical operation request, not a succe
 ## RI3 official horse-ID supplements (not legacy migration)
 
 - 2026-12-17: request official ID-only supplement for 2026-11-07-FUKUSHIMA-11 (16 blanks) through PR #100's existing single-writer operation. Preserve the original result and evidence; confirm independent readback before any subsequent request.
+
+- 2026-12-17: 福島11R 16/16 verified (run 50041604773). Request next official ID-only supplement for 2026-11-14-KYOTO-06 (16 blanks); preserve all original evidence, verify independently.
