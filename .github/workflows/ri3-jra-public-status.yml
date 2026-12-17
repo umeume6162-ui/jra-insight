@@ -3,10 +3,12 @@ on:
   push:
     paths:
       - 'ri3/jra_public_status.py'
+      - 'ri3/nar/**'
       - '.github/workflows/ri3-jra-public-status.yml'
   pull_request:
     paths:
       - 'ri3/jra_public_status.py'
+      - 'ri3/nar/**'
       - '.github/workflows/ri3-jra-public-status.yml'
   schedule:
     # Independent fallback audits: 09:11 / 23:51 JST.
@@ -14,7 +16,7 @@ on:
     - cron: '51 14 * * *'
   workflow_dispatch:
   workflow_run:
-    workflows: ['RI3 independent JRA intake', 'RI3 JRA prerace boundary']
+    workflows: ['RI3 independent JRA intake', 'RI3 JRA prerace boundary', 'RI3 NAR CSV local acceptance tests']
     types: [completed]
     branches: [main]
 permissions:
@@ -40,7 +42,9 @@ jobs:
          (github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.actor.login == github.repository_owner &&
           (contains(github.event.workflow_run.head_commit.message, 'RI3-Legacy-JRA-Save:') ||
-           github.event.workflow_run.head_commit.message == 'RI3: run one-time inheritance save'))) &&
+           github.event.workflow_run.head_commit.message == 'RI3: run one-time inheritance save' ||
+           (github.event.workflow_run.name == 'RI3 NAR CSV local acceptance tests' &&
+            contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]'))))) &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.conclusion == 'success') ||
@@ -77,7 +81,7 @@ jobs:
             echo 'Snapshot unchanged'
             exit 0
           fi
-          git commit -m "RI3: update verified JRA aggregate status"
+          git commit -m "RI3: update verified JRA and NAR aggregate status"
           git push origin HEAD:main
 
 # A stopped historical batch can contain already verified rows. After independent ledger readback, use the explicit audit marker without retrying the held race.

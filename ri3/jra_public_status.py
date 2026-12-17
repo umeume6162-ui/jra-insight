@@ -1,12 +1,19 @@
 """Publish only counts from audited RI3 ledgers, never private race rows."""
 import argparse
 import json
+import os
+import sys
+from urllib.parse import quote
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import jra_intake as result
 import jra_prerace_ledger as prerace
+
+# Existing NAR validator is also used by its private writer; do not duplicate it.
+sys.path.append(str(Path(__file__).with_name("nar")))
+import result_store as nar_result
 
 TZ = ZoneInfo("Asia/Tokyo")
 DEST = Path(__file__).with_name("public-status.json")
@@ -29,7 +36,7 @@ def result_quality(rows):
         counts["source_linkage_pending_runners"] += sum(r.get("RI3_source_linkage_pending") is True for r in data["runners"])
     return counts
 
-def status(results, cards, observed):
+def status(results, cards, observed, nar):
     if observed.utcoffset() is None:
         raise ValueError("timezone required")
     return {"schema":"ri3.jra.audit-status.v1",
@@ -37,6 +44,7 @@ def status(results, cards, observed):
             "results":counts(results),
             "result_quality":result_quality(results),
             "prerace":counts(cards),
+            "nar":nar,
             "scope":"RI3_VERIFIED_LEDGER_COUNTS_ONLY",
             "scheduled_acquisition_proven":False}
 
@@ -48,14 +56,54 @@ def require_tab(ledger, name, tab_id):
         raise RuntimeError("RI3 ledger identity mismatch")
 
 
+class ReadOnlyLedger(result.Ledger):
+    def __init__(self):
+        from google.oauth2 import service_account
+        from google.auth.transport.requests import AuthorizedSession
+        credentials = service_account.Credentials.from_service_account_info(
+            json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
+            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+        self.session = AuthorizedSession(credentials)
+        self.base = "https://sheets.googleapis.com/v4/spreadsheets/" + os.environ["JRA_SHEET_ID"]
+
+    def request(self, method, suffix="", **kwargs):
+        if method != "GET":
+            raise ValueError("public audit is read only")
+        return super().request(method, suffix, **kwargs)
+
+
+def nar_summary(reader):
+    result_counts = {"audit_state":"UNVERIFIED", "counts":None}
+    prerace_counts = {"audit_state":"UNVERIFIED", "counts":None}
+    try:
+        rows = nar_result.read(reader)
+        result_counts = {"audit_state":"VERIFIED",
+                         "counts":counts({row[0]:row for row in rows[1:]})}
+    except Exception:
+        # No source content or exception detail is emitted. JRA can still publish.
+        print("RI3_NAR_RESULT_AUDIT_UNVERIFIED", flush=True)
+    try:
+        require_tab(reader,"RI3_NAR_PRERACE",73150005)
+        path = "/values/" + quote("'RI3_NAR_PRERACE'!A:I", safe="")
+        rows = reader.request("GET", path, params={"valueRenderOption":"FORMULA"}).get("values", [])
+        # Only an exact header-only ledger is established here; no formal
+        # NAR prerace validator exists yet, so nonempty rows are never counted.
+        if rows == [list(nar_result.HEADER)]:
+            prerace_counts = {"audit_state":"HEADER_ONLY",
+                              "counts":{"verified_races":0,"verified_runners":0}}
+    except Exception:
+        print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
+    return {"results":result_counts, "prerace":prerace_counts,
+            "scheduled_acquisition_proven":False}
+
+
 def publish():
-    r = result.Ledger()
-    c = prerace.PreraceLedger()
-    require_tab(r,result.TAB,result.TAB_ID)
-    require_tab(c,prerace.TAB,prerace.TAB_ID)
-    results = r.read()
-    cards = c.read()
-    obj = status(results,cards,datetime.now(TZ))
+    reader = ReadOnlyLedger()
+    require_tab(reader,result.TAB,result.TAB_ID)
+    require_tab(reader,prerace.TAB,prerace.TAB_ID)
+    results = result.Ledger.read(reader)
+    cards = prerace.PreraceLedger.read(reader)
+    obj = status(results,cards,datetime.now(TZ),nar_summary(reader))
     # Fixed allowlisted fields, no arbitrary source payload, URLs, IDs or secrets.
     text = json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+"\n"
     tmp=DEST.with_suffix(".tmp")
@@ -67,13 +115,31 @@ def publish():
 
 def self_test():
     r={"PRIVATE_RACE_ID":["","","","","8","PRIVATE_SOURCE","PRIVATE_TIME",json.dumps({"race":{"RI3_origin":"legacy_recorded","private":"PRIVATE_PAYLOAD"},"runners":[{"馬ID":""}]+[{"馬ID":"PRIVATE_ID"}]*7}),"PRIVATE_HASH"]}
-    obj=status(r,{},datetime(2026,12,15,23,0,tzinfo=TZ))
+    from unittest.mock import patch
+    class Fake:
+        def metadata(self):
+            return [{"properties":{"title":"RI3_NAR_PRERACE","sheetId":73150005}}]
+        def request(self, method, path, **kwargs):
+            assert method == "GET"
+            return {"values":[list(nar_result.HEADER)]}
+    with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER),r["PRIVATE_RACE_ID"]]):
+        n = nar_summary(Fake())
+    assert n["results"] == {"audit_state":"VERIFIED","counts":{"verified_races":1,"verified_runners":8}}
+    assert n["prerace"]["audit_state"] == "HEADER_ONLY"
+    with patch.object(nar_result,"read",side_effect=ValueError("PRIVATE_ERROR")):
+        assert nar_summary(Fake())["results"] == {"audit_state":"UNVERIFIED","counts":None}
+    class Nonempty(Fake):
+        def request(self, method, path, **kwargs):
+            return {"values":[list(nar_result.HEADER),["PRIVATE_UNVERIFIED"]]}
+    with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]):
+        assert nar_summary(Nonempty())["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
+    obj=status(r,{},datetime(2026,12,15,23,0,tzinfo=TZ),n)
     assert obj["results"]=={"verified_races":1,"verified_runners":8}
     assert obj["prerace"]=={"verified_races":0,"verified_runners":0}
     assert obj["result_quality"]=={"legacy_recorded_races":1,"official_capture_races":0,"prior_unclassified_races":0,"missing_horse_ids":1,"source_linkage_pending_runners":0}
     assert "PRIVATE" not in json.dumps(obj)
     assert not obj["scheduled_acquisition_proven"]
-    assert set(obj)=={"schema","audited_at","results","prerace","scope","scheduled_acquisition_proven","result_quality"}
+    assert set(obj)=={"schema","audited_at","results","prerace","scope","scheduled_acquisition_proven","result_quality","nar"}
     print("RI3_PUBLIC_STATUS_SELF_TEST_OK")
 
 

@@ -17,7 +17,7 @@
 | JRA発走前 | ri3/jra_prerace.py, jra_prerace_ledger.py, jra_card_discovery.py | ri3-jra-prerace.yml：木〜日13:43〜23:43 JST、2時間ごと |
 | NAR | ri3/nar/ | ri3-nar.yml：CSV検査・限定受入・読取監査。定時収集・発走前正式保存は未確立 |
 | 旧JRAデータ移行 | ri3/jra_legacy_migration.py, migration-requests.md | RI3内の明示的な単発移行のみ。未移行・保留の診断に必要 |
-| 集計公開 | ri3/jra_public_status.py, public-status.json | ri3-jra-public-status.yml：監査済み集計のみ |
+| 集計公開 | ri3/jra_public_status.py, public-status.json | ri3-jra-public-status.yml：JRA・NARの監査済み集計のみ（NAR発走前は見出しのみ確認し未確立を明示） |
 | Pages | ri3/index.html, status.js, pages_gate.py | ri3-pages.yml：公開許可リスト3ファイルのみ |
 
 正本4台帳：RI3_JRA_RESULTS、RI3_JRA_PRERACE、RI3_NAR_RESULTS、RI3_NAR_PRERACE。正式収集書込はActions/Pythonの単一経路、監視タスクは読み取り・通知のみ。既存競馬研究・マスター・旧原本は削除しない。
