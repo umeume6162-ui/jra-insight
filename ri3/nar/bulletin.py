@@ -362,7 +362,7 @@ def run(client, raw, pause=4, extractor=None):
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
+    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"], ["accept-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
             or os.getenv("GITHUB_REF") != "refs/heads/main"
             or not os.getenv("GITHUB_ACTOR")
             or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
@@ -378,5 +378,8 @@ if __name__ == "__main__":
         from jra_intake import Ledger
         if sys.argv[1:] == ["accept-funabashi"]:
             run(Ledger(),fetch(PROBE_URL),extractor=extract_funabashi)
+        elif sys.argv[1] in ("accept-kasamatsu", "accept-kanazawa"):
+            venue = sys.argv[1][7:]
+            run(Ledger(), fetch(NEXT_PROBE_URLS[venue]), extractor=lambda raw: extract_next(raw, venue))
         else:
             run(Ledger(),fetch())
