@@ -1,5 +1,5 @@
 # RI3 NAR intake — 2026-12-16
-Latest owner decision: horse racing only (JRA + NAR). Keirin collection, monitoring and research discontinued. No GAS, no historical migration required.
+Current scope: JRA and NAR only, no GAS. Preserve verified historical horse-racing data; distinguish migration, archive receipt, and formal current intake. Dated sections below are historical observations, not current operating instructions.
 
 Official NAR manual (2026-05-21): https://www.keiba.go.jp/pdf/manual/data_pdf_manual.pdf
 Official monthly listing: https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop
