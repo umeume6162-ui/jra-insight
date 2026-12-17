@@ -272,6 +272,50 @@ NEXT_PROBE_URLS = {
 }
 
 
+
+# Exact read-only receipts from run 50054661791.
+NEXT_ACCEPT = {
+    "kasamatsu": ("笠松", "2026-12-02", "23", "21e83974dbdbca7e95887b29e849b77b8d00b2e525fbe85aeb0a0c3af0ab2184", "2026-12-17T21:38:43+09:00"),
+    "kanazawa": ("金沢", "2026-12-11", "22", "44ffb956025adb9135ee275f1b4dbc3b361d4607c65417ea804c862f3f3d6b58", "2026-12-17T21:38:54+09:00"),
+}
+
+
+def next_row(venue, number, entries):
+    from decimal import Decimal
+    name, date, code, pdf, observed = NEXT_ACCEPT[venue]
+    n, expected = NEXT_PROBE_CONFIG[venue][1][number]
+    if len(entries) != n or digest_roster(entries) != expected:
+        raise ValueError("next roster not reviewed")
+    key = f"NAR|{date}|{code}|{number:02d}"
+    url = NEXT_PROBE_URLS[venue]
+    runners = []
+    for num, horse, frame, rank, clock, weight in sorted(entries, key=lambda r:r[3]):
+        mark = weight[0] if weight[0] in "★☆◇▲△" else ""
+        csv = {"競馬場":name,"競走年月日":date.replace("-",""),"レース番号":str(number),
+               "馬番":str(num),"枠番":str(frame),"馬名":horse,"着順":str(rank),
+               "タイム":str(clock),"負担重量":mark+format(Decimal(weight[len(mark):]),".1f")}
+        runners.append({"horse_number":num,"horse_name":horse,"csv":csv})
+    payload = {"race_id":key,"archive_sha256":ARCHIVE,"runners":runners,
+               "race":{"頭数":str(n),"競馬場":name,"競走年月日":date.replace("-",""),"レース番号":str(number)},
+               "official_result":{"kind":"direct_verified_result","race_id":key,"source_url":url,"sha256":pdf},
+               "quality":"official_pdf_csv_crosschecked_result_only"}
+    value = json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    return [key,date,code,str(number),str(n),url,observed,value,sha(value.encode())]
+
+
+def extract_next(raw, venue):
+    if not raw.startswith(b"%PDF-") or sha(raw) != NEXT_ACCEPT[venue][3]:
+        raise ValueError("reviewed next PDF changed")
+    header, expected = NEXT_PROBE_CONFIG[venue]
+    text = subprocess.run(["pdftotext","-layout","-","-"],input=raw,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          check=True,timeout=25).stdout.decode("utf8")
+    report, entries = compare_probe_text(text, expected, header_tokens=header)
+    if report["held"] or set(entries) != set(expected):
+        raise ValueError("next full roster comparison incomplete")
+    return [next_row(venue,n,entries[n]) for n in sorted(entries)]
+
+
 def fetch(url=URL):
     if url not in (URL, PROBE_URL, *NEXT_PROBE_URLS.values()):
         raise ValueError("source not reviewed")
