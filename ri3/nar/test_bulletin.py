@@ -36,6 +36,34 @@ class TestBulletin(unittest.TestCase):
         with self.assertRaises(ValueError):
             bulletin.probe(b"not a PDF")
 
+    def test_funabashi_row_and_no_write_gate(self):
+        source = ("競走成績表 2026年度 船橋競馬 12月7日\n 第 1 競走 TEST\n"
+                  " 1  1  1 テスト 54.0 ★騎手  50.4   39.4\n 計 1 頭\n")
+        entries = bulletin.normalized_roster([("1","1","1","テスト","54.0","★","50.4")])
+        with patch.object(bulletin,"PROBE_EXPECTED",{1:(1,bulletin.digest_roster(entries))}):
+            report, matched = bulletin.compare_probe_text(source)
+            self.assertEqual(report["matched_races"],1)
+            row = bulletin.funabashi_row(1,matched[1])
+            self.assertEqual(store.check_result(row),row[0])
+            with self.assertRaises(ValueError):
+                bulletin.funabashi_row(1,[])
+            client = Fake()
+            with self.assertRaises(ValueError):
+                bulletin.run(client,b"changed",pause=0,extractor=bulletin.extract_funabashi)
+            self.assertEqual(client.posts,0)
+            with patch.object(store,"REVIEWED_ROWS",{store.fingerprint(row)}), patch("builtins.print"):
+                bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                self.assertEqual(client.posts,1)
+            altered = row.copy()
+            altered[6] = "2026-12-18T01:00:00+09:00"
+            with self.assertRaises(ValueError):
+                store.check_result(altered)
+        with patch.object(bulletin,"FUNABASHI_PDF",bulletin.sha(b"%PDF-test")), patch("bulletin.subprocess.run") as convert:
+            convert.return_value.stdout=source.encode()
+            with self.assertRaises(ValueError):
+                bulletin.extract_funabashi(b"%PDF-test")
+
     def test_digest(self):
         with self.assertRaises(ValueError):
             bulletin.extract(b"unreviewed")
