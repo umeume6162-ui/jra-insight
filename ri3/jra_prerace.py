@@ -115,6 +115,10 @@ def frame_label(cell):
     return labels.pop()
 
 
+class CardNumberingPending(ValueError):
+    """A recognized horse table has no assigned horse numbers."""
+
+
 def parse_card(document, url):
     """Extract one complete card. This parser alone never establishes prerace time."""
     from lxml import html
@@ -154,8 +158,15 @@ def parse_card(document, url):
     race_name=field(header,"*","race_name")
     if not course or not race_name:
         raise ValueError("RI3_CARD_RACE_METADATA")
-    tables=[table for table in root.xpath("//table") if nodes(table,"td","horse") and nodes(table,"td","num")]
-    table=one(tables)
+    tables=[table for table in root.xpath("//table") if nodes(table,"td","horse")]
+    if len(tables)!=1:
+        raise ValueError("RI3_CARD_RUNNER_TABLE_UNVERIFIED")
+    table=tables[0]
+    number_cells=nodes(table,"td","num")
+    if not number_cells or all(clean(value(c)) in ("", "-", "―", "ー") for c in number_cells):
+        raise CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")
+    if any(not re.fullmatch(r"\d+",clean(value(c))) for c in number_cells):
+        raise ValueError("RI3_CARD_NUMBERING_PARTIAL")
     runners=[]
     frame=None
     frame_remaining=0
@@ -251,6 +262,20 @@ def parser_self_test():
         except ValueError:
             continue
         raise AssertionError("bad card accepted")
+    for unnumbered in (sample.replace('<td class="num">1</td>','').replace('<td class="num">2</td>',''),
+                       sample.replace('<td class="num">1</td>','<td class="num"></td>').replace('<td class="num">2</td>','<td class="num"></td>')):
+        try:
+            parse_card(unnumbered,SAMPLE)
+        except CardNumberingPending:
+            pass
+        else:
+            raise AssertionError("unnumbered card accepted")
+    try:
+        parse_card(sample.replace('<td class="num">2</td>','<td class="num"></td>'),SAMPLE)
+    except ValueError as exc:
+        assert type(exc) is ValueError and str(exc)=="RI3_CARD_NUMBERING_PARTIAL"
+    else:
+        raise AssertionError("partially numbered card accepted")
     nested=sample.replace('<img alt="枠1">','<span><img alt="1枠"></span>')
     assert parse_card(nested,SAMPLE)["runners"][0]["frame"]==1
     for bad_frame in ('<span><img alt="枠1"><img alt="枠2"></span>','<span><img alt=""></span>'):
