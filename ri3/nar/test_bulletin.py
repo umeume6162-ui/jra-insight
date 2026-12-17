@@ -36,6 +36,17 @@ class TestBulletin(unittest.TestCase):
         with self.assertRaises(ValueError):
             bulletin.probe(b"not a PDF")
 
+    def test_next_probe_profiles(self):
+        for venue, races, runners in (("kasamatsu",9,96),("kanazawa",8,68)):
+            header, expected = bulletin.NEXT_PROBE_CONFIG[venue]
+            self.assertEqual(len(expected), races)
+            self.assertEqual(sum(n for n, _ in expected.values()), runners)
+            report = bulletin.compare_next_probe_text("", venue)
+            self.assertEqual(report["writes"], 0)
+            self.assertEqual(len(report["held"]), races)
+        with self.assertRaises(KeyError):
+            bulletin.compare_next_probe_text("", "unknown")
+
     def test_custom_probe_header(self):
         source = ("競走成績表 2026年度 笠松競馬 12月2日\n 第 1 競走 TEST\n"
                   " 1  1  1 テスト 54.0 ★騎手  50.4   39.4\n 計 1 頭\n")
