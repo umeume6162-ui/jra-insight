@@ -36,6 +36,21 @@ class TestBulletin(unittest.TestCase):
         with self.assertRaises(ValueError):
             bulletin.probe(b"not a PDF")
 
+    def test_custom_probe_header(self):
+        source = ("競走成績表 2026年度 笠松競馬 12月2日\n 第 1 競走 TEST\n"
+                  " 1  1  1 テスト 54.0 ★騎手  50.4   39.4\n 計 1 頭\n")
+        expected = {1:(1,bulletin.roster_digest([("1","1","1","テスト","54.0","★","50.4")]))}
+        tokens = ("競走成績表", "2026年度", "笠松競馬", "12月2日")
+        report, _ = bulletin.compare_probe_text(source, expected, header_tokens=tokens)
+        self.assertEqual(report["matched_races"], 1)
+        self.assertEqual(report["writes"], 0)
+        self.assertEqual(bulletin.probe_text(source, expected)["held"], {1:"HEADER"})
+        for bad in (source.replace("笠松競馬","金沢競馬"), source.replace("12月2日","12月3日")):
+            report, _ = bulletin.compare_probe_text(bad, expected, header_tokens=tokens)
+            self.assertEqual(report["held"], {1:"HEADER"})
+        with self.assertRaises(ValueError):
+            bulletin.compare_probe_text(source, expected, header_tokens=())
+
     def test_funabashi_row_and_no_write_gate(self):
         source = ("競走成績表 2026年度 船橋競馬 12月7日\n 第 1 競走 TEST\n"
                   " 1  1  1 テスト 54.0 ★騎手  50.4   39.4\n 計 1 頭\n")
