@@ -90,6 +90,32 @@ class TestBulletin(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bulletin.extract_funabashi(b"%PDF-test")
 
+    def test_next_acceptance(self):
+        for venue in ("kasamatsu", "kanazawa"):
+            entries = bulletin.normalized_roster([("1","1","1","テスト","54.0","★","50.4")])
+            header, _ = bulletin.NEXT_PROBE_CONFIG[venue]
+            config = {venue:(header,{1:(1,bulletin.digest_roster(entries))})}
+            with patch.object(bulletin,"NEXT_PROBE_CONFIG",config):
+                row = bulletin.next_row(venue,1,entries)
+                self.assertEqual(store.check_result(row),row[0])
+                with self.assertRaises(ValueError):
+                    bulletin.next_row(venue,1,[])
+                client = Fake()
+                with self.assertRaises(ValueError):
+                    bulletin.extract_next(b"changed",venue)
+                with patch.object(store,"REVIEWED_ROWS",set()):
+                    with self.assertRaises(ValueError):
+                        bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                self.assertEqual(client.posts,0)
+                with patch.object(store,"REVIEWED_ROWS",{store.fingerprint(row)}), patch("builtins.print"):
+                    for _ in range(2):
+                        bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                self.assertEqual(client.posts,1)
+                altered = row.copy()
+                altered[6] = "2026-12-18T01:00:00+09:00"
+                with self.assertRaises(ValueError):
+                    store.check_result(altered)
+
     def test_digest(self):
         with self.assertRaises(ValueError):
             bulletin.extract(b"unreviewed")
