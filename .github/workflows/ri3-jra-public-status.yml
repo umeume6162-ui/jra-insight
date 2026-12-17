@@ -46,7 +46,8 @@ jobs:
            (github.event.workflow_run.name == 'RI3 JRA prerace boundary' &&
             contains(github.event.workflow_run.head_commit.message, '[ri3-prerace-scheduled-accept]')) ||
            (github.event.workflow_run.name == 'RI3 independent JRA intake' &&
-            contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Backfill:')) ||
+            (contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Backfill:') ||
+             contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Horse-ID:'))) ||
            (github.event.workflow_run.name == 'RI3 NAR CSV local acceptance tests' &&
             contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]'))))) &&
         github.event.workflow_run.head_branch == 'main' &&
