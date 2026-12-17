@@ -27,6 +27,19 @@ REVIEWED_ROWS = frozenset((
     "14582a6d634ab7d8d70b03a02c4d112cda5ebf26f029551473e326b1b26865ab",
     "c99497fe3905562ed504444d7699e28535287c395d9a651ced1d58577641d609",
     "288500f90773cfb1b78f63f3899d3718097a5d08f57825585405b7c88829415c",
+    # Funabashi 2026-12-07: independent full roster comparison run 50045477732.
+    "94f4891e2b8e68b44a5d560c7f1f7fb321a4b168161000d219aaa50b4071d218",
+    "c4dbdf51edd93b1c50e3149bff6a1f392adb0b1e164506462681fb01ec1425a0",
+    "df6092fdb85bb55276b3c52d8e88d36a3a4e00824e076e67c3a0ce0228e5573b",
+    "6d526726d9ca2b77aaf1c006f1ecf28d8572cc10bc3a2cd39be15210d43528d2",
+    "d53dcb0978f5134b1b8524c73ecef3c9b42e5df4eba7c53fea7edcbfa182b18b",
+    "2f5bf037eadfe5b856fa0507a4ede88ba27c601f7ea4053e59183977eff5906a",
+    "f07fd564d5e83e328d933bb0b2c1f576bf8870985c3f830fa76ea18d1132ea6b",
+    "00b30a0bcc849eaf2194d8faeeede74f5dc150aadac86eb1653bd237abbb9fa1",
+    "ed52be9dc6ddf58bea211918f4ce88cd59a7f4fb29f01d3c39731866dcb4aac4",
+    "b7519f38279360408541cef77db28206c17d97be9957ef2f24d7e902c10e065c",
+    "cfa9e64e5f9f3ebe3501ca121a6674afe56e19d14c3da1433dbe362456f76ade",
+    "6e25f35d2565837eb1cbb201aefa9063f9ff40e130ab9c8d4e85ef03a4563b22",
 ))
 
 
@@ -50,10 +63,13 @@ def check_result(row):
         raise ValueError("official evidence required")
     from urllib.parse import urlsplit, parse_qs
     url = urlsplit(row[5])
-    from bulletin import URL, PDF, ARCHIVE, OBSERVED
+    from bulletin import URL, PDF, ARCHIVE, OBSERVED, PROBE_URL, FUNABASHI_PDF, FUNABASHI_OBSERVED
     if row[5] == URL:
         if (proof["sha256"], data["archive_sha256"], row[6]) != (PDF, ARCHIVE, OBSERVED):
             raise ValueError("bulletin provenance mismatch")
+    elif row[5] == PROBE_URL:
+        if (row[1], row[2]) != ("2026-12-07","19") or (proof["sha256"], data["archive_sha256"], row[6]) != (FUNABASHI_PDF, ARCHIVE, FUNABASHI_OBSERVED):
+            raise ValueError("Funabashi bulletin provenance mismatch")
     elif (url.netloc != "www.keiba.go.jp" or url.path != "/KeibaWeb/TodayRaceInfo/RaceMarkTable"
             or url.fragment or parse_qs(url.query, keep_blank_values=True, strict_parsing=True) != {
                 "k_raceDate":[row[1].replace("-", "/")], "k_babaCode":[row[2]],
