@@ -140,7 +140,25 @@ def capture(url, *, ledger=None, present=None):
     return receipt
 
 
-def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, monotonic=None):
+PRERACE_BATCH_LIMIT = 12
+
+
+def pending_batch(listed, present, slot):
+    """Rotate within each date's stable published-key order; earliest date first."""
+    if type(slot) is not int or slot < 0:
+        raise ValueError("RI3_PRERACE_INVALID_BATCH_SLOT")
+    days={}
+    for key in sorted(listed,key=lambda k:(k[:10],int(k[-2:]),k)):
+        days.setdefault(key[:10],[]).append(key)
+    pending=[]
+    for keys in days.values():
+        offset=(slot*PRERACE_BATCH_LIMIT)%len(keys)
+        rotated=keys[offset:]+keys[:offset]
+        pending.extend(k for k in rotated if k not in present)
+    return pending[:PRERACE_BATCH_LIMIT]
+
+
+def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, monotonic=None, batch_slot=None):
     """Same entrypoint for cron and explicit owner recovery; no fake live evidence."""
     import time
     from jra_card_discovery import discover
@@ -161,13 +179,16 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
         raise ValueError("RI3_PRERACE_DISCOVERY_KEY_MISMATCH")
     ledger=ledger_factory()
     present=ledger.ensure()
-    pending=sorted(set(listed)-set(present),key=lambda k:(k[:10],int(k[-2:]),k))
+    # Use the JST two-hour slot, never a persisted mutable cursor.
+    # Repeated holds must not permanently block the next same-day batch.
+    slot=datetime.now(TZ).hour//2 if batch_slot is None else batch_slot
+    pending=pending_batch(listed,present,slot)
     held=[]
     deferred=[]
     saved=0
     attempted=0
     deadline=False
-    for key in pending[:12]:
+    for key in pending:
         if monotonic()-start>=210:
             deadline=True
             break
@@ -197,6 +218,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     report={"status":"RI3_PRERACE_RUN_SUMMARY","listed":len(listed),
             "verified_listed":len(listed)-len(missing),"saved":saved,
             "attempted":attempted,"deadline_reached":deadline,
+            "batch_slot":slot,"selected_keys":pending,
             "pending_keys":missing,"held_keys":held,"numbering_pending_keys":deferred,
             "all_listed_verified":not missing and not held and not deadline,
             "whole_day_completion_proven":False}
@@ -323,6 +345,36 @@ def scheduled_self_test():
         report=scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
                          capture_card=save_test,monotonic=lambda:0)
         assert report["saved"]==0 and report["attempted"]==0
+    # Persistent holds in one batch must not starve other same-day cards.
+    ordered=sorted(cards,key=lambda k:(k[:10],int(k[-2:]),k))
+    blocked=set(ordered[:12])
+    assert set(pending_batch(cards,{},0))==blocked
+    assert not (set(pending_batch(cards,{},1)) & blocked)
+    assert len(set(pending_batch(cards,{},0)+pending_batch(cards,{},1)+pending_batch(cards,{},2)))==36
+    store.clear()
+    def save_except_blocked(url, **kwargs):
+        if url in blocked:
+            raise ValueError("RI3_TEST_PERSISTENT_HOLD")
+        return save_test(url,**kwargs)
+    with patch(__name__+".card_identity",side_effect=lambda url:url):
+        try:
+            scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
+                      capture_card=save_except_blocked,monotonic=lambda:0,batch_slot=0)
+        except RuntimeError as exc:
+            assert str(exc)=="RI3_PRERACE_HELD"
+        else:
+            raise AssertionError("persistent holds incorrectly accepted")
+        assert not store
+        for slot in (1,2):
+            report=scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
+                             capture_card=save_except_blocked,monotonic=lambda:0,batch_slot=slot)
+            assert report["saved"]==12 and not report["all_listed_verified"]
+        assert set(store)==set(cards)-blocked
+        assert set(report["pending_keys"])==blocked
+    # A later date must not displace eligible earlier-date pending cards.
+    later={k.replace("2026-12-19","2026-12-20"):None for k in cards}
+    assert all(k.startswith("2026-12-19") for k in pending_batch({**cards,**later},{},2))
+    print("RI3_PRERACE_BATCH_FAIRNESS_SELF_TEST_OK")
     print("RI3_PRERACE_36_RACE_BATCH_SELF_TEST_OK")
     print("RI3_PRERACE_SCHEDULED_SELF_TEST_OK")
 
