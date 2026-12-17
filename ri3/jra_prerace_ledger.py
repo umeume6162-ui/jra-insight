@@ -210,6 +210,16 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     return report
 
 
+def source_checked(action, *args, **kwargs):
+    """Classify source-policy stops at the CLI boundary without raw exception output."""
+    from jra_source import SourceRetrievalError
+    try:
+        return action(*args, **kwargs)
+    except SourceRetrievalError as exc:
+        print(canonical({**exc.diagnostic(),"stream":"JRA_PRERACE"}),flush=True)
+        raise SystemExit(1) from None
+
+
 def scheduled_self_test():
     from jra_prerace import SAMPLE
     from jra_source import SourceRetrievalError
@@ -225,6 +235,37 @@ def scheduled_self_test():
     else:
         raise AssertionError("invalid discovery key accepted")
     factory.assert_not_called()
+    # Both discovery and capture source stops must remain terminal and safe.
+    from contextlib import redirect_stdout
+    from io import StringIO
+    error=SourceRetrievalError("PRIVATE_RAW_DETAIL",phase="ROBOTS",reason="HTTP",http_status=403)
+    for stage in ("discovery","capture"):
+        output=StringIO()
+        stopped_ledger=Mock()
+        stopped_ledger.ensure.return_value={}
+        stopped_factory=Mock(return_value=stopped_ledger)
+        discover_mock=Mock(side_effect=error) if stage=="discovery" else Mock(return_value={key:SAMPLE})
+        cap_mock=Mock(side_effect=error)
+        with redirect_stdout(output):
+            try:
+                source_checked(scheduled,discover_cards=discover_mock,ledger_factory=stopped_factory,
+                               capture_card=cap_mock,monotonic=lambda:0)
+            except SystemExit as exc:
+                assert exc.code==1
+            else:
+                raise AssertionError("source stop accepted")
+        expected={**error.diagnostic(),"stream":"JRA_PRERACE"}
+        assert canonical(expected) in output.getvalue()
+        assert "PRIVATE_RAW_DETAIL" not in output.getvalue()
+        discover_mock.assert_called_once()
+        if stage=="discovery":
+            stopped_factory.assert_not_called()
+            cap_mock.assert_not_called()
+        else:
+            cap_mock.assert_called_once()
+            stopped_ledger.read.assert_not_called()
+        stopped_ledger.save.assert_not_called()
+    print("RI3_PRERACE_SOURCE_STOP_SELF_TEST_OK")
     ledger=Mock()
     ledger.ensure.return_value={}
     ledger.read.return_value={key:["test-only"]}
@@ -357,8 +398,8 @@ if __name__=="__main__":
     elif args.mode=="initialize":
         initialize()
     elif args.mode=="scheduled":
-        scheduled()
+        source_checked(scheduled)
     else:
         if not args.url:
             p.error("published future card URL required")
-        capture(args.url)
+        source_checked(capture,args.url)
