@@ -224,7 +224,7 @@ def funabashi_row(number, entries):
     payload = {"race_id":key,"archive_sha256":ARCHIVE,"runners":runners,
                "race":{"頭数":str(n),"競馬場":"船橋","競走年月日":"20261207","レース番号":str(number)},
                "official_result":{"kind":"direct_verified_result","race_id":key,
-                                  "source_url":PROBE_URL,"sha256":FUNABASHI_PDF},
+                                  "source_url":PROBE_URL if venue is None else NEXT_PROBE_URLS[venue],"sha256":FUNABASHI_PDF},
                "quality":"official_pdf_csv_crosschecked_result_only"}
     value = json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":"))
     return [key,"2026-12-07","19",str(number),str(n),PROBE_URL,FUNABASHI_OBSERVED,
@@ -244,7 +244,7 @@ def extract_funabashi(raw):
     return [funabashi_row(n,entries[n]) for n in sorted(entries)]
 
 
-def probe(raw):
+def probe(raw, venue=None):
     """Only a private-input digest comparison receipt, never formal acceptance."""
     from datetime import datetime, timezone, timedelta
     if not raw.startswith(b"%PDF-"):
@@ -253,7 +253,7 @@ def probe(raw):
     text = subprocess.run(["pdftotext","-layout","-","-"], input=raw,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           check=True, timeout=25).stdout.decode("utf8")
-    result = probe_text(text)
+    result = probe_text(text) if venue is None else compare_next_probe_text(text, venue)
     print(json.dumps({"status":"NAR_BULLETIN_PROBE", "source_url":PROBE_URL,
                       "source_sha256":sha(raw), "observed_at":observed,
                       "archive_sha256":ARCHIVE, **result},sort_keys=True),flush=True)
@@ -266,8 +266,14 @@ def extract(raw):
     return parse(subprocess.run(["pdftotext","-layout","-","-"], input=raw,
                                 stdout=subprocess.PIPE, check=True, timeout=25).stdout.decode("utf8"))
 
+NEXT_PROBE_URLS = {
+    "kasamatsu": "https://www.keiba.go.jp/seisekipdf/20261202/23/20261202_kasamatsu.pdf",
+    "kanazawa": "https://www.keiba.go.jp/seisekipdf/20261211/22/20261211_kanazawa.pdf",
+}
+
+
 def fetch(url=URL):
-    if url not in (URL, PROBE_URL):
+    if url not in (URL, PROBE_URL, *NEXT_PROBE_URLS.values()):
         raise ValueError("source not reviewed")
     import requests
     def get(url, limit):
@@ -312,13 +318,17 @@ def run(client, raw, pause=4, extractor=None):
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
+    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
             or os.getenv("GITHUB_REF") != "refs/heads/main"
             or not os.getenv("GITHUB_ACTOR")
             or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
         raise SystemExit("owner main only")
     if sys.argv[1:] == ["probe-funabashi"]:
         if not probe(fetch(PROBE_URL)):
+            raise SystemExit("review incomplete; no write")
+    elif sys.argv[1] in ("probe-kasamatsu", "probe-kanazawa"):
+        venue = sys.argv[1][6:]
+        if not probe(fetch(NEXT_PROBE_URLS[venue]), venue):
             raise SystemExit("review incomplete; no write")
     else:
         from jra_intake import Ledger
