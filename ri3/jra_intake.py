@@ -303,6 +303,76 @@ def run(acceptance):
     if not acceptance and not listed:
         print("RI3_NO_ELIGIBLE_LISTED_KEY: not a proof of entire-day completion")
 
+def backfill_targets(intent, *, today=None):
+    """Parse one explicit owner-reviewed list of 1–5 official result URLs."""
+    from jra_source import result_race_token, validate_past_result_write, TRACKS
+    lines = [line for line in intent.splitlines() if line.startswith("RI3-JRA-Backfill:")]
+    if len(lines) != 1:
+        raise ValueError("exactly one backfill intent line required")
+    urls = lines[0].split(":", 1)[1].split()
+    if not 1 <= len(urls) <= 5:
+        raise ValueError("backfill requires 1–5 reviewed result URLs")
+    targets = {}
+    for url in urls:
+        token = result_race_token(url)
+        track = int(token[:2])
+        if not 1 <= track <= len(TRACKS):
+            raise ValueError("invalid backfill track")
+        day = datetime.strptime(token[-8:], "%Y%m%d").date()
+        if token[2:6] != str(day.year):
+            raise ValueError("backfill token year mismatch")
+        key = f"{day.isoformat()}-{tuple(TRACKS.values())[track-1]}-{token[10:12]}"
+        validate_past_result_write(key, today=today or now().date())
+        if key in targets:
+            raise ValueError("duplicate backfill key")
+        targets[key] = url
+    return targets
+
+
+def run_backfill(intent):
+    """Use the normal official capture and atomic writer; never touch legacy rows."""
+    from jra_source import retrieve_result, parse_result, SourceRetrievalError
+    targets = backfill_targets(intent)
+    ledger = Ledger()
+    present = ledger.ensure()
+    started = time.monotonic()
+    saved, held, already = 0, [], 0
+    try:
+        for key, url in targets.items():
+            if key in present:
+                already += 1
+                print(canonical({"race_id":key,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}), flush=True)
+                continue
+            if time.monotonic() - started >= 240:
+                raise RuntimeError("RI3 backfill deadline reached")
+            try:
+                race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat(), allow_incomplete=True)
+                row = row_for(key, url, race, runners, now().isoformat())
+            except SourceRetrievalError:
+                print("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass", flush=True)
+                raise SystemExit(1) from None
+            except (ValueError, KeyError, TypeError):
+                held.append(key)
+                print(canonical({"race_id":key,"status":"HELD_VALIDATION"}), flush=True)
+                continue
+            if time.monotonic() - started >= 240:
+                raise RuntimeError("RI3 backfill deadline reached")
+            receipt, present = ledger.append_verified([row], single=True)
+            if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
+                raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
+            if key not in present or (receipt.startswith("VERIFIED") and present[key] != row):
+                raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
+            saved += int(receipt.startswith("VERIFIED"))
+            already += int(receipt == "ALREADY_PRESENT")
+            print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
+    finally:
+        print(canonical({"status":"RI3_BACKFILL_SUMMARY","requested":len(targets),
+                         "saved":saved,"already":already,"held":held,
+                         "pending":sorted(set(targets)-set(present))}), flush=True)
+    if held or set(targets)-set(present):
+        raise SystemExit("Backfill incomplete: inspect summary")
+
+
 def self_test():
     key = "2026-12-13-CHUKYO-01"
     url = "https://www.jra.go.jp/test"
@@ -461,6 +531,28 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("missing core result accepted")
+    # Explicit backfill verifies all targets before opening the ledger.
+    intent = "RI3-JRA-Backfill: " + official_url
+    assert backfill_targets(intent,today=date(2026,12,16)) == {key:official_url}
+    for invalid in ("", intent+" "+official_url, intent.replace("www.jra.go.jp","evil.example"),
+                    intent.replace("20261213","20261216"), intent+"\n"+intent):
+        try:
+            backfill_targets(invalid,today=date(2026,12,16))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid backfill accepted")
+    led = Mock()
+    led.ensure.return_value = {}
+    led.append_verified.return_value = ("VERIFIED_SAVED",{key:captured})
+    with patch(__name__+".now",return_value=datetime.fromisoformat(stamp)), patch(__name__+".Ledger",return_value=led), patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(capture_race,[missing_id])):
+        run_backfill(intent)
+        led.append_verified.assert_called_once_with([captured],single=True)
+        led.ensure.return_value={key:captured}
+        fetch.reset_mock()
+        run_backfill(intent)
+        fetch.assert_not_called()
+    print("RI3_BACKFILL_SELF_TEST_OK")
     print("RI3_OPTIONAL_ID_CAPTURE_SELF_TEST_OK")
     print("RI3_SCHEDULED_ORCHESTRATION_SELF_TEST_OK")
     print("RI3_SCHEDULED_COVERAGE_SELF_TEST_OK")
@@ -468,12 +560,14 @@ def self_test():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["self-test","acceptance","scheduled","audit"])
+    p.add_argument("mode", choices=["self-test","acceptance","scheduled","audit","backfill"])
     args = p.parse_args()
     if args.mode == "self-test":
         self_test()
     elif args.mode == "audit":
         read_only_audit()
+    elif args.mode == "backfill":
+        run_backfill(os.environ["RI3_BACKFILL_INTENT"])
     else:
         if args.mode == "scheduled":
             date.fromisoformat(os.environ["RI3_START_DATE"])
