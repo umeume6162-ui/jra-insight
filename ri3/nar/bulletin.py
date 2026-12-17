@@ -117,6 +117,37 @@ FUNABASHI_PDF = "1809b9a8579ddc87870dacf385a88e7399ed411ce734136680ec04e1565cd59
 FUNABASHI_OBSERVED = "2026-12-17T20:47:25+09:00"
 
 
+# Private receipt-derived comparison digests; not acceptance or fetch authorization.
+NEXT_PROBE_CONFIG = {
+    "kasamatsu": (("競走成績表", "2026年度", "笠松競馬", "12月2日"), {
+        2: (8, "7d42ef9087c3c8373bd555f3d761d2657c179fa7abd46fee0057814c3d17a460"),
+        3: (12, "1a34bbb336a652b1be54106342712e220e0efe87d87a977e4057a48499c0bb57"),
+        6: (12, "aab5ff31ecaab521360ae8c1ea9d5823751f2bb03b30667208520f70fb81c98d"),
+        7: (10, "abd162af10bdc5f9178a7fab0bd12e3cec243d3587bf7800d4200516ac9b7cce"),
+        8: (10, "b466118a43171c7a877e2cec605af23fb5180b549e3cebe823088c09ece1dc4b"),
+        9: (12, "944eb19408927a170f4db125b0c71183095d31119f49be7ccea12e580af05f1b"),
+        10: (10, "84d18780fe943cdb8b5d572c10c34916c244211ee76a734ac7a7938c13ed0a01"),
+        11: (10, "fc691486737b5c56febe8dcd56019c7b86e70077bd01def52616cc83a65a2308"),
+        12: (12, "68bfb1847635b3fecf3bb0914f6179b4f4df6b702e27a06411ef82c2036683cf"),
+    }),
+    "kanazawa": (("競走成績表", "2026年度", "金沢競馬", "12月11日"), {
+        1: (8, "79f877c842555a99f77001fa5380834c74f4536bff55b1ef163cd2a9e32e663a"),
+        2: (7, "83dea1559942c866213d4c9a466ed775de52f177ba3da936c9c4745eca1204c2"),
+        4: (7, "5780ea26cdf72f860572635d1a7e11ed0958ebdcc4447f422b873d0dc61dd59c"),
+        5: (7, "3eef809230f45c65b115b895a5cc15c1ab5b595bfdff5007d7f40a7d133ead84"),
+        6: (8, "cad79e311cd1b203636a690c11ba1c00bdfefce0328aa245b8b7612fbf04b178"),
+        8: (10, "081388793058a674c11d27fa09bd84733238ec40e3dac1a79f28a408d3b6cc1b"),
+        9: (12, "cb7e73405962a6b6ab21d2ab0d1c128f93da8920047f68efc226592afe2b2217"),
+        10: (9, "bc506d52a9285ccd42e25d634e02cccd0f2522bb14bbd8ff77586b44c9507005"),
+    }),
+}
+
+
+def compare_next_probe_text(text, venue):
+    header, expected = NEXT_PROBE_CONFIG[venue]
+    return compare_probe_text(text, expected, header_tokens=header)[0]
+
+
 def compare_probe_text(text, expected=None, *, header_tokens=None):
     """Compare a bounded ordinary-result bulletin without creating ledger rows."""
     if expected is None:
