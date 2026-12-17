@@ -5,11 +5,12 @@ No caller-supplied timestamps, past examples, or fabricated observations.
 """
 import argparse
 import json
+import re
 from datetime import date, datetime
 from urllib.parse import quote
 
 from jra_intake import Ledger, canonical, digest, cells
-from jra_prerace import TZ, card_identity, parse_card, time_gate
+from jra_prerace import TZ, card_identity, parse_card, time_gate, CardNumberingPending
 
 TAB = "RI3_JRA_PRERACE"
 TAB_ID = 73150003
@@ -66,6 +67,8 @@ def audit(rows):
 
 
 class PreraceLedger(Ledger):
+    audit_rows = staticmethod(audit)
+
     def ensure(self):
         props=[x["properties"] for x in self.metadata()]
         matches=[x for x in props if x["title"]==TAB or x["sheetId"]==TAB_ID]
@@ -160,6 +163,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     present=ledger.ensure()
     pending=sorted(set(listed)-set(present),key=lambda k:(k[:10],int(k[-2:]),k))
     held=[]
+    deferred=[]
     saved=0
     attempted=0
     deadline=False
@@ -173,9 +177,16 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
         except SourceRetrievalError:
             print(canonical({"status":"RI3_PRERACE_SOURCE_STOP","race_id":key}),flush=True)
             raise
-        except (ValueError,KeyError,TypeError):
+        except CardNumberingPending:
+            deferred.append(key)
+            print(canonical({"status":"RI3_PRERACE_NUMBERING_PENDING","race_id":key,"writes":0}),flush=True)
+            continue
+        except (ValueError,KeyError,TypeError) as exc:
             held.append(key)
-            print(canonical({"status":"RI3_PRERACE_HELD","race_id":key}),flush=True)
+            reason=str(exc)
+            if not re.fullmatch(r"RI3_[A-Z_]+",reason):
+                reason={"KeyError":"RI3_CARD_FIELD_MISSING","TypeError":"RI3_CARD_TYPE_UNVERIFIED"}.get(type(exc).__name__,"RI3_CARD_STRUCTURE_OR_LEDGER_UNVERIFIED")
+            print(canonical({"status":"RI3_PRERACE_HELD","race_id":key,"reason":reason}),flush=True)
             continue
         present=ledger.read()
         if key not in present or receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT_VERIFIED","ALREADY_PRESENT"):
@@ -186,7 +197,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     report={"status":"RI3_PRERACE_RUN_SUMMARY","listed":len(listed),
             "verified_listed":len(listed)-len(missing),"saved":saved,
             "attempted":attempted,"deadline_reached":deadline,
-            "pending_keys":missing,"held_keys":held,
+            "pending_keys":missing,"held_keys":held,"numbering_pending_keys":deferred,
             "all_listed_verified":not missing and not held and not deadline,
             "whole_day_completion_proven":False}
     print(canonical(report),flush=True)
@@ -236,6 +247,11 @@ def scheduled_self_test():
             pass
         else:
             raise AssertionError("failed or unverified capture accepted")
+    ledger.ensure.return_value={}
+    deferred_report=scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,
+        capture_card=Mock(side_effect=CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")),monotonic=lambda:0)
+    assert deferred_report["saved"]==0 and deferred_report["numbering_pending_keys"]==[key]
+    assert not deferred_report["all_listed_verified"] and not deferred_report["held_keys"]
     times=iter([0,211])
     try:
         scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:next(times))
@@ -285,6 +301,23 @@ def self_test():
           "horse_name":"TEST","frame":1,"jockey_cell_text":"TEST"}]}
     row=row_for(card,timing)
     assert audit([HEADER,row])=={key:row}
+    # Actual shared atomic writer path, including replay and readback.
+    class InMemoryPrerace(PreraceLedger):
+        def __init__(self):
+            self.sheet_id=TAB_ID
+            self.rows=[HEADER]
+            self.writes=0
+        def read(self):
+            return audit(self.rows)
+        def request(self,method,suffix="",**kwargs):
+            assert method=="POST" and suffix==":batchUpdate"
+            self.writes+=1
+            values=kwargs["json"]["requests"][0]["appendCells"]["rows"]
+            self.rows.extend([[c["userEnteredValue"]["stringValue"] for c in r["values"]] for r in values])
+    fake=InMemoryPrerace()
+    assert fake.save(row)=="VERIFIED_SAVED" and fake.read()=={key:row}
+    assert fake.save(row)=="ALREADY_PRESENT" and fake.writes==1
+    print("RI3_PRERACE_SHARED_WRITER_SELF_TEST_OK")
     for bad in ([HEADER,row,row],[HEADER,row[:-1]],[HEADER,row[:-1]+["0"*64]]):
         try:
             audit(bad)
