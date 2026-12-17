@@ -22,6 +22,24 @@ NONSTARTERS = ("取消", "除外", "出走取消", "競走除外")
 class SourceRetrievalError(ValueError):
     """The official source could not be read under its access policy."""
 
+    PHASES = frozenset(("ROBOTS", "RESULT", "UNKNOWN"))
+    REASONS = frozenset(("HTTP", "TRANSPORT", "RETRY_EXHAUSTED", "LIMIT",
+                         "INVALID_POLICY", "DISALLOWED", "ENCODING", "UNKNOWN"))
+
+    def __init__(self, message, *, phase="UNKNOWN", reason="UNKNOWN", http_status=None):
+        super().__init__(message)
+        self.phase = phase if phase in self.PHASES else "UNKNOWN"
+        self.reason = reason if reason in self.REASONS else "UNKNOWN"
+        self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+
+    def diagnostic(self):
+        """Only fixed codes and a validated HTTP status; never raw exception data."""
+        event = {"status": "RI3_SOURCE_STOP", "source_phase": self.phase,
+                 "reason": self.reason, "no_bypass": True}
+        if self.http_status is not None:
+            event["http_status"] = self.http_status
+        return event
+
 
 def validate_past_result_write(race_id, *, today=None):
     """Require one complete race ID from a past JST date before writing."""
@@ -72,6 +90,7 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
         from time import sleep
 
         stage = "robots policy" if urlsplit(target).path == "/robots.txt" else "result page"
+        phase = "ROBOTS" if stage == "robots policy" else "RESULT"
         fetch = session.get
         fields = {}
         if stage != "robots policy" and result_list_code is not None:
@@ -88,24 +107,25 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
                                 or attempt + 1 == attempts
                                 or response.headers.get("Retry-After")):
                             raise SourceRetrievalError(
-                                f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped"
+                                f"JRA {host} {stage} HTTP {response.status_code}; retrieval stopped",
+                                phase=phase, reason="HTTP", http_status=response.status_code
                             )
                     else:
                         data = bytearray()
                         for chunk in response.iter_content(8192):
                             data.extend(chunk)
                             if len(data) > limit:
-                                raise SourceRetrievalError("JRA response exceeds byte limit")
+                                raise SourceRetrievalError("JRA response exceeds byte limit", phase=phase, reason="LIMIT")
                         return bytes(data)
             except (requests.exceptions.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 if attempt + 1 == attempts:
                     raise SourceRetrievalError(
-                        f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                        f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped", phase=phase, reason="RETRY_EXHAUSTED" if attempts > 1 else "TRANSPORT"
                     ) from exc
             except requests.exceptions.RequestException as exc:
                 # No additional retries or alternate host for a transport failure.
                 raise SourceRetrievalError(
-                    f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped"
+                    f"JRA {host} {stage} {type(exc).__name__}; retrieval stopped", phase=phase, reason="TRANSPORT"
                 ) from None
             sleep(2 ** (attempt + 1))
 
@@ -125,16 +145,16 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
             try:
                 policy = policy_bytes.decode("utf-8-sig")
             except UnicodeDecodeError:
-                raise SourceRetrievalError("JRA robots rules could not be verified") from None
+                raise SourceRetrievalError("JRA robots rules could not be verified", phase="ROBOTS", reason="INVALID_POLICY") from None
             if not re.search(r"(?im)^user-agent\s*:", policy):
-                raise SourceRetrievalError("JRA robots rules could not be verified")
+                raise SourceRetrievalError("JRA robots rules could not be verified", phase="ROBOTS", reason="INVALID_POLICY")
             robots.parse(policy.splitlines())
             if _robots_cache is not None:
                 _robots_cache[host] = (monotonic(), robots)
         if not robots.can_fetch(AGENT, url):
             if _robots_cache is not None:
                 _robots_cache.pop(host, None)
-            raise SourceRetrievalError("JRA robots rules disallow result retrieval")
+            raise SourceRetrievalError("JRA robots rules disallow result retrieval", phase="ROBOTS", reason="DISALLOWED")
         try:
             raw = read(session, url, 2_000_000)
         except Exception:
@@ -149,7 +169,82 @@ def retrieve_document(url, *, result_list_code=None, _robots_cache=None):
         except UnicodeDecodeError:
             if _robots_cache is not None:
                 _robots_cache.pop(host, None)
-            raise SourceRetrievalError(f"JRA {host} result page encoding unverified; retrieval stopped") from None
+            raise SourceRetrievalError(f"JRA {host} result page encoding unverified; retrieval stopped",
+                                       phase="RESULT", reason="ENCODING") from None
+
+
+def source_stop_self_test():
+    """Offline policy/transport fixtures; no external requests."""
+    from unittest.mock import patch
+    import requests
+
+    url = "https://www.jra.go.jp/JRADB/accessS.html"
+    allow = b"User-agent: *\nDisallow:\n"
+    deny = b"User-agent: *\nDisallow: /JRADB/\n"
+
+    class Response:
+        def __init__(self, status, data=b"", headers=None):
+            self.status_code, self.data, self.headers = status, data, headers or {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def iter_content(self, chunk_size):
+            yield self.data
+
+    class Session:
+        def __init__(self, replies):
+            self.replies, self.calls, self.headers = list(replies), [], {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def get(self, target, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            self.calls.append(target)
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    def stopped(replies, phase, reason, status, expected_calls):
+        session = Session(replies)
+        with patch("requests.Session", return_value=session), patch("time.sleep"):
+            try:
+                retrieve_document(url)
+            except SourceRetrievalError as exc:
+                expected = {"status":"RI3_SOURCE_STOP","source_phase":phase,
+                            "reason":reason,"no_bypass":True}
+                if status is not None:
+                    expected["http_status"] = status
+                assert exc.diagnostic() == expected, exc.diagnostic()
+            else:
+                raise AssertionError("source stop expected")
+        assert len(session.calls) == expected_calls
+        assert session.calls[0].endswith("/robots.txt")
+        if expected_calls == 1:
+            assert session.calls == ["https://www.jra.go.jp/robots.txt"]
+
+    stopped([Response(403)], "ROBOTS", "HTTP", 403, 1)
+    stopped([Response(200, deny)], "ROBOTS", "DISALLOWED", None, 1)
+    stopped([Response(200, b"<html>invalid</html>")], "ROBOTS", "INVALID_POLICY", None, 1)
+    stopped([requests.exceptions.ConnectionError("private detail")], "ROBOTS", "TRANSPORT", None, 1)
+    stopped([requests.exceptions.Timeout()], "ROBOTS", "TRANSPORT", None, 1)
+    stopped([Response(200, allow), Response(429)], "RESULT", "HTTP", 429, 2)
+    stopped([Response(200, allow), Response(302)], "RESULT", "HTTP", 302, 2)
+    stopped([Response(200, allow), Response(503, headers={"Retry-After":"30"})], "RESULT", "HTTP", 503, 2)
+    stopped([Response(200, allow), Response(503), Response(503), Response(503)], "RESULT", "HTTP", 503, 4)
+    stopped([Response(200, allow), requests.exceptions.Timeout(), requests.exceptions.Timeout(),
+             requests.exceptions.Timeout()], "RESULT", "RETRY_EXHAUSTED", None, 4)
+    stopped([Response(200, allow), Response(200, b"\x81")], "RESULT", "ENCODING", None, 2)
+    stopped([Response(200, b"x"*128001)], "ROBOTS", "LIMIT", None, 1)
+    session = Session([Response(200, allow), Response(200, b"ok")])
+    with patch("requests.Session", return_value=session):
+        assert retrieve_document(url) == "ok"
+    assert len(session.calls) == 2
+    assert SourceRetrievalError("secret", phase="secret", reason="secret", http_status=999).diagnostic() == {
+        "status":"RI3_SOURCE_STOP","source_phase":"UNKNOWN","reason":"UNKNOWN","no_bypass":True}
+    print("RI3_SOURCE_STOP_SELF_TEST_OK")
 
 
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,

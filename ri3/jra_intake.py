@@ -370,15 +370,15 @@ def run(acceptance):
         if time.monotonic() - started >= 240:
             cutoff_reached = True
         return not cutoff_reached
-    dates = iter_published_result_days(day, check_previous_day=not acceptance,
-                                      max_lookback_days=1 if acceptance else 7,
-                                      max_dates=1 if acceptance else 2,
-                                      continue_listing=allowed)
     listed = {}
     examined = saved = 0
     held = set()
     index_complete = False
     try:
+        dates = iter_published_result_days(day, check_previous_day=not acceptance,
+                                          max_lookback_days=1 if acceptance else 7,
+                                          max_dates=1 if acceptance else 2,
+                                          continue_listing=allowed)
         for results in dates:
             for key, url in results.items():
                 if acceptance and key != ACCEPTANCE_KEY:
@@ -400,8 +400,7 @@ def run(acceptance):
                 race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat(), allow_incomplete=True)
                 row = row_for(key, url, race, runners, now().isoformat())
             except SourceRetrievalError:
-                print("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass", flush=True)
-                raise SystemExit(1) from None
+                raise
             except (ValueError, KeyError, TypeError):
                 held.add(key)
                 print(canonical({"race_id":key,"status":"HELD_VALIDATION"}), flush=True)
@@ -416,6 +415,9 @@ def run(acceptance):
                 raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
             if receipt.startswith("VERIFIED"):
                 saved += 1
+    except SourceRetrievalError as exc:
+        print(canonical(exc.diagnostic()), flush=True)
+        raise SystemExit(1) from None
     finally:
         print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
                          "held":len(held),"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}), flush=True)
@@ -474,8 +476,8 @@ def run_backfill(intent):
             try:
                 race, runners = parse_result(retrieve_result(url), url, key, now().date().isoformat(), allow_incomplete=True)
                 row = row_for(key, url, race, runners, now().isoformat())
-            except SourceRetrievalError:
-                print("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass", flush=True)
+            except SourceRetrievalError as exc:
+                print(canonical(exc.diagnostic()), flush=True)
                 raise SystemExit(1) from None
             except (ValueError, KeyError, TypeError):
                 held.append(key)
@@ -522,8 +524,9 @@ def run_horse_ids(intent):
         return
     try:
         document = retrieve_result(url)
-    except SourceRetrievalError:
-        raise SystemExit("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass") from None
+    except SourceRetrievalError as exc:
+        print(canonical(exc.diagnostic()), flush=True)
+        raise SystemExit(1) from None
     observed = now().isoformat()
     fresh_race, fresh_runners = parse_result(document,url,key,now().date().isoformat(),allow_incomplete=True)
     updated = make_enrichment(original,fresh_race,fresh_runners,document,observed)
@@ -535,6 +538,8 @@ def run_horse_ids(intent):
 
 
 def self_test():
+    from jra_source import source_stop_self_test
+    source_stop_self_test()
     key = "2026-12-13-CHUKYO-01"
     url = "https://www.jra.go.jp/test"
     race = {"レースID":key,"開催日":"2026-12-13","R":"1","出典URL":url}
@@ -713,6 +718,39 @@ def self_test():
         fetch.reset_mock()
         run_backfill(intent)
         fetch.assert_not_called()
+
+    # A classified source stop must be terminal for every result route.
+    # No parsing, replacement, append, raw detail, or second source call.
+    from jra_source import SourceRetrievalError
+    from contextlib import redirect_stdout
+    from io import StringIO
+    error = SourceRetrievalError("PRIVATE_RAW_DETAIL", phase="ROBOTS", reason="HTTP", http_status=403)
+    for mode in ("index","scheduled","backfill","horse-id"):
+        stopped_ledger = Mock()
+        stopped_ledger.ensure.return_value = {}
+        stopped_ledger.metadata.return_value = [{"properties":{"sheetId":TAB_ID,"title":TAB}}]
+        stopped_ledger.read.return_value = {key:captured}
+        output = StringIO()
+        index = Mock(side_effect=error) if mode == "index" else Mock(return_value=[{newkey:url}])
+        with patch.dict(os.environ, {"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=stopped_ledger), patch("jra_source.iter_published_result_days",new=index), patch("jra_source.retrieve_result",side_effect=error) as fetch, patch("jra_source.parse_result") as parse, redirect_stdout(output):
+            try:
+                if mode in ("index","scheduled"):
+                    run(False)
+                elif mode == "backfill":
+                    run_backfill(intent)
+                else:
+                    run_horse_ids("RI3-JRA-Horse-ID: " + official_url)
+            except SystemExit as exc:
+                assert exc.code == 1
+            else:
+                raise AssertionError("source stop treated as success")
+        assert output.getvalue().count(canonical(error.diagnostic())) == 1
+        assert "PRIVATE_RAW_DETAIL" not in output.getvalue()
+        assert fetch.call_count == (0 if mode == "index" else 1)
+        parse.assert_not_called()
+        stopped_ledger.append_verified.assert_not_called()
+        stopped_ledger.replace_ids_verified.assert_not_called()
+    print("RI3_SOURCE_STOP_ORCHESTRATION_SELF_TEST_OK")
     # Complete fresh official identities may fill blanks, but never overwrite results or existing IDs.
     from copy import deepcopy
     expected_missing = deepcopy(capture_race)
