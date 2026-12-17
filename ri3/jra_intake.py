@@ -106,6 +106,8 @@ def cells(row):
     return {"values": [{"userEnteredValue": {"stringValue": value}} for value in row]}
 
 class Ledger:
+    audit_rows = staticmethod(audit)
+
     def __init__(self):
         from google.oauth2 import service_account
         from google.auth.transport.requests import AuthorizedSession
@@ -163,7 +165,7 @@ class Ledger:
             raise ValueError("EXPECTED_SINGLE_ROW")
         if not 1 <= len(rows) <= 20:
             raise ValueError("INVALID_ATOMIC_BATCH_SIZE")
-        candidates = audit([HEADER, *rows])
+        candidates = self.audit_rows([HEADER, *rows])
         before = self.read()
         if single and rows[0][0] in before:
             return "ALREADY_PRESENT", before
