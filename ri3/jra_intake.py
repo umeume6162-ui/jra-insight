@@ -40,6 +40,102 @@ def legacy_alternate_result_url(url):
     except (ValueError, TypeError, AttributeError):
         return False
 
+def validate_enrichment(key, url, race, runners, observed):
+    """Verify a reversible supplement without changing the original observation."""
+    from copy import deepcopy
+    proof = race.get("RI3_horse_id_enrichment")
+    if proof is None:
+        return
+    required = {"source_url", "observed_at", "original_payload_sha256",
+                "decoded_document_sha256", "filled_numbers", "filled_rank_fields"}
+    if not isinstance(proof, dict) or set(proof) != required or proof["source_url"] != url:
+        raise ValueError("invalid horse ID enrichment evidence")
+    if any(not isinstance(proof[x], str) or not re.fullmatch(r"[0-9a-f]{64}", proof[x])
+           for x in ("original_payload_sha256", "decoded_document_sha256")):
+        raise ValueError("invalid horse ID enrichment hash")
+    stamp = datetime.fromisoformat(proof["observed_at"])
+    if stamp.utcoffset() is None or stamp < datetime.fromisoformat(observed) or stamp.astimezone(TZ).date() <= date.fromisoformat(key[:10]):
+        raise ValueError("invalid horse ID enrichment observation")
+    if race.get("RI3_quality_schema") != "result_capture_v1" or any(not r.get("馬ID") for r in runners):
+        raise ValueError("horse ID enrichment requires complete capture")
+    numbers = proof["filled_numbers"]
+    ranks = proof["filled_rank_fields"]
+    if (not isinstance(numbers, list) or not numbers or any(type(n) is not int for n in numbers)
+            or numbers != sorted(set(numbers)) or not isinstance(ranks, list)
+            or any(k not in ("1着馬ID","2着馬ID","3着馬ID") for k in ranks) or ranks != sorted(set(ranks))):
+        raise ValueError("invalid horse ID enrichment change list")
+    original_race, original_runners = deepcopy(race), deepcopy(runners)
+    del original_race["RI3_horse_id_enrichment"]
+    original_race["RI3_missing_horse_ids"] = len(numbers)
+    by_number = {int(r["馬番"]):r for r in original_runners}
+    if not set(numbers) <= set(by_number):
+        raise ValueError("invalid enriched runner numbers")
+    for n in numbers:
+        by_number[n]["馬ID"] = ""
+    for field in ranks:
+        matched = [r for r in runners if r["着順"] == field[0]]
+        if len(matched) != 1 or race.get(field) != matched[0]["馬ID"]:
+            raise ValueError("invalid enriched rank link")
+        original_race[field] = ""
+    if digest(canonical({"race":original_race,"runners":original_runners})) != proof["original_payload_sha256"]:
+        raise ValueError("horse ID enrichment original payload mismatch")
+
+
+def make_enrichment(original, fresh_race, fresh_runners, document, observed):
+    """Fill only genuinely blank IDs, with complete official roster agreement."""
+    from copy import deepcopy
+    before = audit([HEADER,original])[original[0]]
+    key, url = before[0], before[5]
+    obj = json.loads(before[7])
+    race, runners = obj["race"], obj["runners"]
+    if (race.get("RI3_quality_schema") != "result_capture_v1"
+            or race.get("RI3_horse_id_enrichment") is not None
+            or race.get("RI3_alternate_source_count",0) != 0):
+        raise ValueError("unsupported existing capture for ID enrichment")
+    if fresh_race.get("レースID") != key or fresh_race.get("出典URL") != url:
+        raise ValueError("fresh race identity mismatch")
+    for field in ("競馬場","開催日","R","距離m","芝ダート障害"):
+        if race.get(field) and race[field] != fresh_race.get(field):
+            raise ValueError("fresh race field mismatch")
+    fresh_row = row_for(key,url,fresh_race,fresh_runners,observed)
+    if int(fresh_row[4]) != int(before[4]) or any(not r.get("馬ID") for r in fresh_runners):
+        raise ValueError("fresh result roster or ID incomplete")
+    by_number = {int(r["馬番"]):r for r in fresh_runners}
+    filled = []
+    for prior in runners:
+        number = int(prior["馬番"])
+        fresh = by_number[number]
+        if (prior["馬名"] != fresh["馬名"] or prior["着順"] != fresh["着順"]
+                or prior.get("出典URL") != url or "馬ID" not in prior):
+            raise ValueError("fresh runner identity or placing mismatch")
+        for field in ("性別","年齢","走破時計"):
+            if prior.get(field) and prior[field] != fresh.get(field):
+                raise ValueError("fresh runner supplemental comparison mismatch")
+        if prior["馬ID"] and prior["馬ID"] != fresh["馬ID"]:
+            raise ValueError("existing horse ID conflict")
+        if not prior["馬ID"]:
+            prior["馬ID"] = fresh["馬ID"]
+            filled.append(number)
+    if not filled:
+        raise ValueError("no missing horse IDs")
+    rank_fields = []
+    for rank in ("1","2","3"):
+        field = f"{rank}着馬ID"
+        matching = [r for r in runners if r["着順"] == rank]
+        if len(matching) == 1:
+            if race.get(field) and race[field] != matching[0]["馬ID"]:
+                raise ValueError("existing rank link conflict")
+            if field in race and race[field] == "":
+                race[field] = matching[0]["馬ID"]
+                rank_fields.append(field)
+    race["RI3_missing_horse_ids"] = 0
+    race["RI3_horse_id_enrichment"] = {
+        "source_url":url,"observed_at":observed,"original_payload_sha256":before[8],
+        "decoded_document_sha256":digest(document),
+        "filled_numbers":sorted(filled),"filled_rank_fields":sorted(rank_fields)}
+    return row_for(key,url,race,runners,before[6])
+
+
 def row_for(key, url, race, runners, observed):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-[A-Z]+-\d{2}", key):
         raise ValueError("invalid race ID")
@@ -82,6 +178,7 @@ def row_for(key, url, race, runners, observed):
     stamp = datetime.fromisoformat(observed)
     if stamp.utcoffset() is None or date.fromisoformat(day) > stamp.astimezone(TZ).date():
         raise ValueError("invalid observation time")
+    validate_enrichment(key, url, race, runners, observed)
     payload = canonical({"race": race, "runners": runners})
     if len(payload.encode("utf-16-le")) // 2 > 48000:
         raise ValueError("payload exceeds safe cell size")
@@ -185,6 +282,33 @@ class Ledger:
         if self.read() != expected:
             raise RuntimeError("POST_WRITE_VERIFICATION_FAILED")
         return "VERIFIED_SAVED", expected
+
+    def replace_ids_verified(self, old, new):
+        """One bounded results-row supplement under the existing workflow writer lock."""
+        key = old[0]
+        if self.sheet_id != TAB_ID or old[:7] != new[:7] or self.audit_rows([HEADER,new]).get(key) != new:
+            raise ValueError("invalid ID replacement")
+        proof = json.loads(new[7])["race"].get("RI3_horse_id_enrichment",{})
+        if proof.get("original_payload_sha256") != old[8]:
+            raise ValueError("invalid replacement original hash")
+        before = self.read()
+        if before.get(key) != old:
+            raise ValueError("ID replacement stale row")
+        # Audit reads preserve physical row order; header is zero-based row 0.
+        index = list(before).index(key) + 1
+        expected = {**before,key:new}
+        body = {"requests":[{"updateCells":{
+            "start":{"sheetId":self.sheet_id,"rowIndex":index,"columnIndex":7},
+            "rows":[cells(new[7:9])],"fields":"userEnteredValue"}}]}
+        try:
+            self.request("POST", ":batchUpdate", json=body)
+        except Exception:
+            if self.read() != expected:
+                raise RuntimeError("ID_ENRICHMENT_WRITE_OUTCOME_UNCONFIRMED") from None
+            return "VERIFIED_IDS_AFTER_UNKNOWN_RESPONSE"
+        if self.read() != expected:
+            raise RuntimeError("ID_ENRICHMENT_POST_WRITE_VERIFICATION_FAILED")
+        return "VERIFIED_IDS_SAVED"
 
 def coverage(listed, present, held, *, cutoff, index_complete):
     """Compare explicitly listed keys only; never claim all races were published."""
@@ -375,6 +499,41 @@ def run_backfill(intent):
         raise SystemExit("Backfill incomplete: inspect summary")
 
 
+def run_horse_ids(intent):
+    """Explicit one-race enrichment using the existing official result retriever and writer."""
+    from jra_source import retrieve_result, parse_result, SourceRetrievalError
+    if any(line.startswith("RI3-JRA-Backfill:") for line in intent.splitlines()):
+        raise ValueError("mixed write intents")
+    lines = [line for line in intent.splitlines() if line.startswith("RI3-JRA-Horse-ID:")]
+    if len(lines) != 1 or len(lines[0].split(":",1)[1].split()) != 1:
+        raise ValueError("exactly one reviewed ID enrichment target required")
+    targets = backfill_targets(lines[0].replace("RI3-JRA-Horse-ID:", "RI3-JRA-Backfill:",1))
+    key,url = next(iter(targets.items()))
+    ledger = Ledger()
+    if not any(x["properties"] == {"sheetId":TAB_ID,"title":TAB} for x in ledger.metadata()):
+        raise ValueError("existing RI3 result ledger missing")
+    ledger.sheet_id = TAB_ID
+    present = ledger.read()
+    if key not in present or present[key][5] != url:
+        raise ValueError("existing exact source URL required")
+    original = present[key]
+    if all(r.get("馬ID") for r in json.loads(original[7])["runners"]):
+        print(canonical({"status":"RI3_ID_ENRICHMENT_ALREADY_COMPLETE","race_id":key,"writes":0}))
+        return
+    try:
+        document = retrieve_result(url)
+    except SourceRetrievalError:
+        raise SystemExit("RI3_SOURCE_STOP: official access unavailable or disallowed; no bypass") from None
+    observed = now().isoformat()
+    fresh_race, fresh_runners = parse_result(document,url,key,now().date().isoformat(),allow_incomplete=True)
+    updated = make_enrichment(original,fresh_race,fresh_runners,document,observed)
+    proof = json.loads(updated[7])["race"]["RI3_horse_id_enrichment"]
+    receipt = ledger.replace_ids_verified(original,updated)
+    print(canonical({"status":"RI3_ID_ENRICHMENT_COMPLETE","race_id":key,
+                     "filled_ids":len(proof["filled_numbers"]),"receipt":receipt,
+                     "original_payload_sha256":original[8],"new_payload_sha256":updated[8]}))
+
+
 def self_test():
     key = "2026-12-13-CHUKYO-01"
     url = "https://www.jra.go.jp/test"
@@ -554,6 +713,70 @@ def self_test():
         fetch.reset_mock()
         run_backfill(intent)
         fetch.assert_not_called()
+    # Complete fresh official identities may fill blanks, but never overwrite results or existing IDs.
+    from copy import deepcopy
+    expected_missing = deepcopy(capture_race)
+    expected_missing["RI3_missing_horse_ids"] = 1
+    expected_missing["1着馬ID"] = ""
+    baseline = row_for(key,official_url,expected_missing,[missing_id],stamp)
+    fresh = {**missing_id,"馬ID":"2024100001"}
+    fresh_race = {**expected_missing,"RI3_missing_horse_ids":0,"1着馬ID":"2024100001"}
+    updated = make_enrichment(baseline,fresh_race,[fresh],"fixture decoded HTML","2026-12-16T10:00:00+09:00")
+    assert updated[:7] == baseline[:7] and audit([HEADER,updated])[key] == updated
+    assert json.loads(updated[7])["runners"][0]["馬ID"] == "2024100001"
+    assert json.loads(updated[7])["race"]["RI3_origin"] == expected_missing["RI3_origin"]
+    for bad in ({**fresh,"馬名":"OTHER"},{**fresh,"着順":"2"},{**fresh,"馬ID":""}):
+        try:
+            make_enrichment(baseline,fresh_race,[bad],"fixture","2026-12-16T10:00:00+09:00")
+        except ValueError:
+            continue
+        raise AssertionError("unsafe enrichment accepted")
+    tampered = json.loads(updated[7])
+    tampered["runners"][0]["馬名"] = "changed"
+    wrong = updated[:7] + [canonical(tampered),digest(canonical(tampered))]
+    try:
+        audit([HEADER,wrong])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("historical hash check failed")
+    class FakeReplacement(Ledger):
+        sheet_id = TAB_ID
+        def __init__(self, outcome):
+            self.state = {key:baseline}
+            self.calls = 0
+            self.outcome = outcome
+        def read(self):
+            return dict(self.state)
+        def request(self, method, suffix, **kwargs):
+            self.calls += 1
+            q = kwargs["json"]["requests"][0]["updateCells"]
+            assert q["start"] == {"sheetId":TAB_ID,"rowIndex":1,"columnIndex":7}
+            assert q["rows"] == [cells(updated[7:])]
+            if self.outcome != "missing":
+                self.state[key] = updated
+            if self.outcome != "normal":
+                raise RuntimeError("simulated")
+    for outcome in ("normal","unknown"):
+        ledger = FakeReplacement(outcome)
+        assert ledger.replace_ids_verified(baseline,updated).startswith("VERIFIED_IDS")
+        assert ledger.calls == 1 and ledger.read()[key] == updated
+        try:
+            ledger.replace_ids_verified(baseline,updated)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("stale replacement accepted")
+        assert ledger.calls == 1
+    ledger = FakeReplacement("missing")
+    try:
+        ledger.replace_ids_verified(baseline,updated)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("unknown outcome accepted")
+    assert ledger.calls == 1
+    print("RI3_HORSE_ID_ENRICHMENT_SELF_TEST_OK")
     print("RI3_BACKFILL_SELF_TEST_OK")
     print("RI3_OPTIONAL_ID_CAPTURE_SELF_TEST_OK")
     print("RI3_SCHEDULED_ORCHESTRATION_SELF_TEST_OK")
@@ -569,7 +792,11 @@ if __name__ == "__main__":
     elif args.mode == "audit":
         read_only_audit()
     elif args.mode == "backfill":
-        run_backfill(os.environ["RI3_BACKFILL_INTENT"])
+        intent = os.environ["RI3_BACKFILL_INTENT"]
+        if any(line.startswith("RI3-JRA-Horse-ID:") for line in intent.splitlines()):
+            run_horse_ids(intent)
+        else:
+            run_backfill(intent)
     else:
         if args.mode == "scheduled":
             date.fromisoformat(os.environ["RI3_START_DATE"])
