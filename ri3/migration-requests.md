@@ -43,3 +43,7 @@ Each entry records an explicit bounded historical operation request, not a succe
 - 2026-12-17: Read-only comparison for the final disputed record. Do not modify master or accept an alias automatically.
 
 - 2026-12-17: Run 49855027699 verified 2/2 with nonstarters. Probe 49855092946 confirmed all 18 official result rows. Recheck and save the official result only. Keep master spelling reconciliation and cross-source identity on hold.
+
+## RI3 official horse-ID supplements (not legacy migration)
+
+- 2026-12-17: request official ID-only supplement for 2026-11-07-FUKUSHIMA-11 (16 blanks) through PR #100's existing single-writer operation. Preserve the original result and evidence; confirm independent readback before any subsequent request.
