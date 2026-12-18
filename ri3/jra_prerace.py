@@ -197,17 +197,15 @@ def parse_card(document, url):
                 continue
             links.append((ident,clean(value(anchor))))
         horse_id,horse_name=one(links)
-        jockey=field(row,"td","jockey")
-        if not horse_name or not jockey:
+        jockey=" ".join(clean(value(cell)) for cell in nodes(row,"td","jockey"))
+        if not horse_name:
             raise ValueError("RI3_CARD_RUNNER_INCOMPLETE")
         # Preserve source text without inventing parsed weights, odds or trainer.
         past={}
         for i in range(1,5):
             cells=nodes(row,"td",f"p{i}")
-            if len(cells)>1:
-                raise ValueError("RI3_CARD_PAST_AMBIGUOUS")
             if cells:
-                past[str(i)]=clean(value(cells[0]))
+                past[str(i)]=" ".join(clean(value(cell)) for cell in cells)
         runners.append({"horse_number":horse_no,"frame":frame,"horse_id":horse_id,
                         "horse_name":horse_name,"horse_cell_text":clean(value(horse)),
                         "jockey_cell_text":jockey,"past_runs_text":past})
@@ -305,6 +303,9 @@ def parser_self_test():
         else:
             raise AssertionError("ambiguous table accepted")
     print("RI3_CARD_TABLE_DIAGNOSTICS_SELF_TEST_OK")
+    optional=sample.replace('<td class="jockey">試験騎手 55.0</td>', "").replace('<td class="p1">過去走</td>', '<td class="p1">過去走</td><td class="p1">補足</td>')
+    assert parse_card(optional,SAMPLE)["runners"][0]["jockey_cell_text"]==""
+    assert parse_card(optional,SAMPLE)["runners"][0]["past_runs_text"]["1"]=="過去走 補足"
     print("RI3_CARD_PARSER_SELF_TEST_OK")
 
 
