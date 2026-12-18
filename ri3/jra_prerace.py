@@ -160,7 +160,8 @@ def parse_card(document, url):
         raise ValueError("RI3_CARD_RACE_METADATA")
     tables=[table for table in root.xpath("//table") if nodes(table,"td","horse")]
     if len(tables)!=1:
-        raise ValueError("RI3_CARD_RUNNER_TABLE_UNVERIFIED")
+        # Fixed diagnostic codes only; never emit source HTML or runner data.
+        raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
     table=tables[0]
     number_cells=nodes(table,"td","num")
     if not number_cells or all(clean(value(c)) in ("", "-", "―", "ー") for c in number_cells):
@@ -295,6 +296,15 @@ def parser_self_test():
         except ValueError:
             continue
         raise AssertionError("conflicting JRA frame number and color accepted")
+    for invalid,reason in ((header,"RI3_CARD_RUNNER_TABLE_ABSENT"),
+                           (sample+"<table>"+row1+"</table>","RI3_CARD_RUNNER_TABLE_MULTIPLE")):
+        try:
+            parse_card(invalid,SAMPLE)
+        except ValueError as exc:
+            assert str(exc)==reason
+        else:
+            raise AssertionError("ambiguous table accepted")
+    print("RI3_CARD_TABLE_DIAGNOSTICS_SELF_TEST_OK")
     print("RI3_CARD_PARSER_SELF_TEST_OK")
 
 
