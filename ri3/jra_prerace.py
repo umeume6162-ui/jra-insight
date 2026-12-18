@@ -296,7 +296,7 @@ def parser_self_test():
         except ValueError:
             continue
         raise AssertionError("conflicting JRA frame number and color accepted")
-    for invalid,reason in ((header,"RI3_CARD_RUNNER_TABLE_ABSENT"),
+    for invalid,reason in (("<div>"+header+"</div>","RI3_CARD_RUNNER_TABLE_ABSENT"),
                            (sample+"<table>"+row1+"</table>","RI3_CARD_RUNNER_TABLE_MULTIPLE")):
         try:
             parse_card(invalid,SAMPLE)
