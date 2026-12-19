@@ -371,12 +371,15 @@ def run(client, raw, pause=4, extractor=None):
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"], ["accept-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
+    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"], ["accept-kanazawa"], ["verify-kasamatsu"], ["verify-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
             or os.getenv("GITHUB_REF") != "refs/heads/main"
             or not os.getenv("GITHUB_ACTOR")
             or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
         raise SystemExit("owner main only")
-    if sys.argv[1:] == ["probe-funabashi"]:
+    if sys.argv[1:] in (["verify-kasamatsu"], ["verify-kanazawa"]):
+        venue = sys.argv[1][7:]
+        extract_next(fetch(NEXT_PROBE_URLS[venue]), venue)
+    elif sys.argv[1:] == ["probe-funabashi"]:
         if not probe(fetch(PROBE_URL)):
             raise SystemExit("review incomplete; no write")
     elif sys.argv[1] in ("probe-kasamatsu", "probe-kanazawa"):
