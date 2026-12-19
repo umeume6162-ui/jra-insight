@@ -157,3 +157,25 @@ jobs:
         run: python ri3/nar/bulletin.py verify-kasamatsu
       - name: Verify canonical Kanazawa rows without ledger access
         run: python ri3/nar/bulletin.py verify-kanazawa
+
+  pr-canonical-verify:
+    needs: test
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'ri3/nar-next-accept' &&
+      github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          python -m pip install requests
+      - run: python ri3/nar/bulletin.py verify-kasamatsu
+      - run: python ri3/nar/bulletin.py verify-kanazawa
