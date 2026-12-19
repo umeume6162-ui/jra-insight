@@ -314,10 +314,10 @@ def extract_next(raw, venue):
     if report["held"] or set(entries) != set(expected):
         raise ValueError("next full roster comparison incomplete")
     rows = [next_row(venue,n,entries[n]) for n in sorted(entries)]
-    from result_store import REVIEWED_ROWS, fingerprint, check_result
+    from result_store import reviewed_row, check_result
     for row in rows:
         check_result(row)
-        if fingerprint(row) not in REVIEWED_ROWS:
+        if not reviewed_row(row):
             raise ValueError("next canonical row fingerprint mismatch")
     print(json.dumps({"status":"NAR_NEXT_CANONICAL_VERIFIED","venue":venue,
                       "races":len(rows),"runner_rows":sum(int(r[4]) for r in rows),
@@ -351,12 +351,12 @@ def fetch(url=URL):
 
 
 def run(client, raw, pause=4, extractor=None):
-    from result_store import REVIEWED_ROWS, check_result, fingerprint, read, save
+    from result_store import reviewed_row, check_result, read, save
     rows = (extract if extractor is None else extractor)(raw)
     existing = {r[0]:r for r in read(client)[1:]}
     for row in rows:
         key = check_result(row)
-        if fingerprint(row) not in REVIEWED_ROWS or existing.get(key, row) != row:
+        if not reviewed_row(row) or existing.get(key, row) != row:
             raise ValueError("unreviewed or conflicting row")
     added = 0
     for index, row in enumerate(rows):
