@@ -153,5 +153,7 @@ jobs:
       - run: |
           command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
           python -m pip install requests
-      - run: python ri3/nar/bulletin.py probe-kasamatsu
-      - run: python ri3/nar/bulletin.py probe-kanazawa
+      - name: Verify canonical Kasamatsu rows without ledger access
+        run: python ri3/nar/bulletin.py verify-kasamatsu
+      - name: Verify canonical Kanazawa rows without ledger access
+        run: python ri3/nar/bulletin.py verify-kanazawa
