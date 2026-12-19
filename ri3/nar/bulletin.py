@@ -371,11 +371,21 @@ def run(client, raw, pause=4, extractor=None):
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"], ["accept-kanazawa"], ["verify-kasamatsu"], ["verify-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
-            or os.getenv("GITHUB_REF") != "refs/heads/main"
-            or not os.getenv("GITHUB_ACTOR")
-            or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
-        raise SystemExit("owner main only")
+    verify = sys.argv[1:] in (["verify-kasamatsu"], ["verify-kanazawa"])
+    owner_main = (os.getenv("GITHUB_EVENT_NAME") == "push"
+                  and os.getenv("GITHUB_REF") == "refs/heads/main"
+                  and bool(os.getenv("GITHUB_ACTOR"))
+                  and os.getenv("GITHUB_ACTOR") == os.getenv("GITHUB_REPOSITORY_OWNER"))
+    owner_pr = (os.getenv("GITHUB_EVENT_NAME") == "pull_request"
+                and os.getenv("GITHUB_HEAD_REF") == "ri3/nar-next-accept"
+                and bool(os.getenv("GITHUB_ACTOR"))
+                and os.getenv("GITHUB_ACTOR") == os.getenv("GITHUB_REPOSITORY_OWNER"))
+    if not (owner_main or (verify and owner_pr)):
+        raise SystemExit("owner main or read-only owner PR only")
+    if sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"],
+                            ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"],
+                            ["accept-kanazawa"], ["verify-kasamatsu"], ["verify-kanazawa"]):
+        raise SystemExit("unknown command")
     if sys.argv[1:] in (["verify-kasamatsu"], ["verify-kanazawa"]):
         venue = sys.argv[1][7:]
         extract_next(fetch(NEXT_PROBE_URLS[venue]), venue)
