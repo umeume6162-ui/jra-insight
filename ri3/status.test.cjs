@@ -1,4 +1,4 @@
-const {test}=require("node:test"),assert=require("node:assert/strict"),{validateStatus}=require("./status.js");
+const {test}=require("node:test"),assert=require("node:assert/strict"),{validateStatus,formatQuality}=require("./status.js");
 const now=Date.parse("2026-12-16T02:00:00+09:00");
 const base={schema:"ri3.jra.audit-status.v1",scope:"RI3_VERIFIED_LEDGER_COUNTS_ONLY",scheduled_acquisition_proven:false,audited_at:"2026-12-16T01:20:21+09:00",results:{verified_races:1,verified_runners:8},prerace:{verified_races:0,verified_runners:0}};
 test("valid counts",()=>{assert.equal(validateStatus(base,now).stale,false);assert.equal(validateStatus(base,now+37*3600000).stale,true)});
@@ -9,3 +9,16 @@ test("capture quality totals validated independently from storage count",()=>{co
 
 const nar={results:{audit_state:"VERIFIED",counts:{verified_races:10,verified_runners:114}},prerace:{audit_state:"HEADER_ONLY",counts:{verified_races:0,verified_runners:0}},scheduled_acquisition_proven:false};
 test("NAR verified results and empty header do not imply scheduled acquisition",()=>{assert.equal(validateStatus({...base,nar},now).nar.results.counts.verified_runners,114);assert.equal(validateStatus(base,now).nar,undefined);assert.equal(validateStatus({...base,nar:{...nar,results:{audit_state:"UNVERIFIED",counts:null}}},now).nar.results.counts,null);assert.throws(()=>validateStatus({...base,nar:{...nar,results:{audit_state:"UNVERIFIED",counts:{verified_races:0,verified_runners:0}}}},now));assert.throws(()=>validateStatus({...base,nar:{...nar,prerace:{audit_state:"HEADER_ONLY",counts:{verified_races:1,verified_runners:1}}}},now));assert.throws(()=>validateStatus({...base,nar:{...nar,scheduled_acquisition_proven:true}},now));});
+
+test("quality display preserves provenance, denominator and unavailable state",()=>{const q={legacy_recorded_races:245,official_capture_races:27,prior_unclassified_races:36,missing_horse_ids:2383,source_linkage_pending_runners:3};const v=validateStatus({...base,results:{verified_races:308,verified_runners:4305},result_quality:q},now);const f=formatQuality(v);assert.equal(f.legacy,"245R");assert.equal(f.official,"27R");assert.equal(f.prior,"36R");assert.equal(f.idRate,"44.6%");assert.equal(f.idDetail,"1,922/4,305頭行・未記録 2,383頭行");assert.equal(f.source,"出典結合保留 3頭行");assert.equal(formatQuality(base).idRate,"—");assert.equal(formatQuality(null).legacy,"—");assert.equal(formatQuality(base).state,"品質集計は未確認");const empty=validateStatus({...base,results:{verified_races:0,verified_runners:0},result_quality:Object.fromEntries(Object.keys(q).map(k=>[k,0]))},now);assert.equal(formatQuality(empty).idRate,"—");assert.equal(formatQuality(empty).official,"0R");});
+
+test("quality panel clears on failed refresh without stale values",async()=>{
+  const vm=require("node:vm"),fs=require("node:fs"),html=fs.readFileSync(__dirname+"/index.html","utf8");
+  const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],{textContent:"",disabled:false,addEventListener(_,fn){this.click=fn}}]));
+  let fail=false;
+  const v={...base,audited_at:"2026-12-16T01:20:21+09:00",result_quality:{legacy_recorded_races:0,official_capture_races:1,prior_unclassified_races:0,missing_horse_ids:2,source_linkage_pending_runners:1}};
+  vm.runInNewContext(fs.readFileSync(__dirname+"/status.js","utf8"),{document:{getElementById:id=>elements[id]},fetch:async()=>({ok:!fail,json:async()=>v}),AbortController,setTimeout,clearTimeout,Date:{now:()=>now,parse:Date.parse}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(elements["quality-official"].textContent,"1R");assert.equal(elements["quality-id-rate"].textContent,"75.0%");assert.equal(elements.refresh.disabled,false);
+  fail=true;await elements.refresh.click();assert.equal(elements["quality-official"].textContent,"—");assert.equal(elements["quality-id-rate"].textContent,"—");assert.equal(elements["quality-id-detail"].textContent,"");assert.equal(elements["quality-state"].textContent,"品質集計は未確認");assert.equal(elements.refresh.disabled,false);
+});
