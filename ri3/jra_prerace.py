@@ -247,6 +247,8 @@ def parse_card(document, url):
                           "table_count":len(tables),"shown_candidates":len(shapes),
                           "candidate_shapes":shapes},ensure_ascii=False),flush=True)
         # Live reviewed evidence (2026-12-20 CHUKYO-09, job 155744056743):
+        # Corrected read-only job 155744839471 verified all 16 card runners;
+        # owner approved one bounded acceptance before the next scheduled run.
         # a numbered current CARD and an explicitly headed HISTORY table of
         # five past entries. No heuristic based only on row count or order.
         # Continue through the unchanged complete-card validator below.
