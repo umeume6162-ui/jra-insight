@@ -250,7 +250,9 @@ def parse_card(document, url):
         # Corrected read-only job 155744839471 verified all 16 card runners;
         # owner approved one bounded acceptance before the next scheduled run.
         # a numbered current CARD and an explicitly headed HISTORY table of
-        # five past entries. No heuristic based only on row count or order.
+        # five past entries. Owner-approved acceptance job 155745858978
+        # also observed the same explicit roles in three four-row history tables.
+        # No heuristic based only on row count or order.
         # Continue through the unchanged complete-card validator below.
         def current_card_shape(v):
             return (v["heading_roles"]==["CARD"]
@@ -263,7 +265,8 @@ def parse_card(document, url):
             return (v["heading_roles"]==["HISTORY"]
                     and {"HORSE_NAME","TIME"}.issubset(v["header_roles"])
                     and "HORSE_NUMBER" not in v["header_roles"]
-                    and v["data_rows"]==v["horse_rows"]==v["direct_profile_link_rows"]==5
+                    and v["data_rows"]==v["horse_rows"]==v["direct_profile_link_rows"]
+                    and v["horse_rows"] in (4,5)
                     and v["number_cells"]==v["frame_cell_rows"]==v["nested_table_count"]==0)
         current_indexes=[i for i,v in enumerate(shapes) if current_card_shape(v)]
         history_indexes=[i for i,v in enumerate(shapes) if reviewed_history_shape(v)]
@@ -456,6 +459,8 @@ def parser_self_test():
     assert roles[1]["number_cells"]==0 and "unknown-secret" not in capture.getvalue()
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
     assert records[1]["status"]=="RI3_CARD_EXPLICIT_HISTORY_TABLE_EXCLUDED"
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert parse_card(current+historical.replace(historical_row*5,historical_row*4),SAMPLE)["runners"]==card["runners"]
     reversed_tables=header+historical+current[len(header):]
     with contextlib.redirect_stdout(io.StringIO()):
         assert parse_card(reversed_tables,SAMPLE)["runners"]==card["runners"]
@@ -466,7 +471,8 @@ def parser_self_test():
         current.replace("出馬表","別表")+historical,
         current+historical.replace("<th>タイム</th>","<th>別項目</th>"),
         current+historical.replace("<th>年</th>","<th>馬番</th>"),
-        current+historical.replace(historical_row*5,historical_row*4),
+        current+historical.replace(historical_row*5,historical_row*3),
+        current+historical.replace(historical_row*5,historical_row*6),
         current+historical.replace(historical_row,historical_row.replace('<td class="horse">','<td class="num">1</td><td class="horse">'),1),
         current+historical+historical,
         current.replace(">2</td>",">3</td>")+historical,
