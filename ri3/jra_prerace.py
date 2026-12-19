@@ -246,8 +246,35 @@ def parse_card(document, url):
         print(json.dumps({"status":"RI3_CARD_RUNNER_TABLE_SHAPE","race_id":key,
                           "table_count":len(tables),"shown_candidates":len(shapes),
                           "candidate_shapes":shapes},ensure_ascii=False),flush=True)
-        raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
-    table=tables[0]
+        # Live reviewed evidence (2026-12-20 CHUKYO-09, job 155744056743):
+        # a numbered current CARD and an explicitly headed HISTORY table of
+        # five past entries. No heuristic based only on row count or order.
+        # Continue through the unchanged complete-card validator below.
+        def current_card_shape(v):
+            return (v["heading_roles"]==["CARD"]
+                    and "HORSE_NUMBER" in v["header_roles"]
+                    and 1<=v["horse_rows"]<=18
+                    and v["data_rows"]==v["horse_rows"]==v["number_cells"]==v["numeric_cells"]==v["unique_numbers"]==v["direct_profile_link_rows"]==v["jockey_cell_rows"]
+                    and v["contiguous_from_one"] and v["frame_cell_rows"]>0
+                    and v["nested_table_count"]==0)
+        def reviewed_history_shape(v):
+            return (v["heading_roles"]==["HISTORY"]
+                    and {"HORSE_NAME","TIME"}.issubset(v["header_roles"])
+                    and "HORSE_NUMBER" not in v["header_roles"]
+                    and v["data_rows"]==v["horse_rows"]==v["direct_profile_link_rows"]==5
+                    and v["number_cells"]==v["frame_cell_rows"]==v["nested_table_count"]==0)
+        current_indexes=[i for i,v in enumerate(shapes) if current_card_shape(v)]
+        history_indexes=[i for i,v in enumerate(shapes) if reviewed_history_shape(v)]
+        if (len(tables)!=2 or len(current_indexes)!=1 or len(history_indexes)!=1
+            or current_indexes[0]==history_indexes[0]):
+            raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
+        table=tables[current_indexes[0]]
+        print(json.dumps({"status":"RI3_CARD_EXPLICIT_HISTORY_TABLE_EXCLUDED","race_id":key,
+                          "current_rows":shapes[current_indexes[0]]["horse_rows"],
+                          "history_rows":shapes[history_indexes[0]]["horse_rows"]},
+                         ensure_ascii=False),flush=True)
+    else:
+        table=tables[0]
     number_cells=[cell for row in table.xpath("./tbody/tr | ./tr") for cell in direct_cells(row,"num")]
     if not number_cells or all(clean(value(c)) in ("", "-", "―", "ー") for c in number_cells):
         raise CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")
@@ -408,26 +435,49 @@ def parser_self_test():
     assert all(v["contiguous_from_one"] for v in report["candidate_shapes"])
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
     assert "accessU" not in capture.getvalue() and "試験騎手" not in capture.getvalue()
-    # Numberless secondary history table is diagnosed, never accepted merely
-    # because one numbered table appears complete.
-    historical='<h3>過去5年の成績</h3><table class="history unknown-secret"><thead><tr><th>年</th><th>着順</th><th>馬名</th></tr></thead><tbody>'+row1.replace('<td class="num">1</td>','')+'</tbody></table>'
-    current=sample.replace('<table>','<table class="race_table"><thead><tr><th>枠番</th><th>馬番</th><th>馬名</th></tr></thead>')
+    # Only the reviewed explicit CARD + five-row HISTORY shape may resolve.
+    # Model the observed semantic headings and columns, not horse identities.
+    historical_row=row1.replace('<td class="num">1</td>','').replace('<td class="waku" rowspan="2"><img alt="枠1"></td>','')
+    historical='<h3>過去5年の成績</h3><table class="history unknown-secret"><thead><tr><th>年</th><th>着順</th><th>馬名</th><th>タイム</th></tr></thead><tbody>'+historical_row*5+'</tbody></table>'
+    current=sample.replace('<table>','<h3>出馬表</h3><table class="race_table"><thead><tr><th>枠番</th><th>馬番</th><th>馬名</th></tr></thead>')
     capture=io.StringIO()
     with contextlib.redirect_stdout(capture):
-        try:
-            parse_card(current+historical,SAMPLE)
-        except ValueError as exc:
-            assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
-        else:
-            raise AssertionError("numberless secondary table accepted")
-    roles=json.loads(capture.getvalue())["candidate_shapes"]
+        assert parse_card(current+historical,SAMPLE)["runners"]==card["runners"]
+    records=[json.loads(line) for line in capture.getvalue().splitlines()]
+    roles=records[0]["candidate_shapes"]
     assert roles[0]["header_roles"]==["FRAME","HORSE_NAME","HORSE_NUMBER"]
+    assert roles[0]["heading_roles"]==["CARD"]
     assert roles[0]["table_class_roles"]==["race_table"]
-    assert roles[1]["header_roles"]==["FINISH","HORSE_NAME","YEAR"]
+    assert roles[1]["header_roles"]==["FINISH","HORSE_NAME","TIME","YEAR"]
     assert roles[1]["heading_roles"]==["HISTORY"]
     assert roles[1]["table_class_roles"]==["history"]
     assert roles[1]["number_cells"]==0 and "unknown-secret" not in capture.getvalue()
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
+    assert records[1]["status"]=="RI3_CARD_EXPLICIT_HISTORY_TABLE_EXCLUDED"
+    reversed_tables=header+historical+current[len(header):]
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert parse_card(reversed_tables,SAMPLE)["runners"]==card["runners"]
+    # The explicit role, all structure gates, exactly two tables and original
+    # runner validation are mandatory; these cases must all remain held.
+    variants=[
+        current+historical.replace("過去5年の成績","別表"),
+        current.replace("出馬表","別表")+historical,
+        current+historical.replace("<th>タイム</th>","<th>別項目</th>"),
+        current+historical.replace("<th>年</th>","<th>馬番</th>"),
+        current+historical.replace(historical_row*5,historical_row*4),
+        current+historical.replace(historical_row,historical_row.replace('<td class="horse">','<td class="num">1</td><td class="horse">'),1),
+        current+historical+historical,
+        current.replace(">2</td>",">3</td>")+historical,
+        current.replace("2024100002","2024100001")+historical,
+    ]
+    for invalid in variants:
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                parse_card(invalid,SAMPLE)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("unverified multiple tables accepted")
     try:
         shape_probe("2026-12-20-CHUKYO-01")
     except ValueError as exc:
