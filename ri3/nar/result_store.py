@@ -58,10 +58,16 @@ def reviewed_row(row):
         return False
     try:
         data = json.loads(row[7])
-        entries = [(int(x["csv"]["馬番"]), x["horse_name"],
-                    int(x["csv"]["枠番"]), int(x["csv"]["着順"]),
-                    x["csv"]["タイム"], x["csv"]["負担重量"])
-                   for x in data["runners"]]
+        from decimal import Decimal
+        entries = []
+        for x in data["runners"]:
+            csv = x["csv"]
+            weight = csv["負担重量"]
+            mark = weight[0] if weight[0] in "★☆◇▲△" else ""
+            entries.append([int(csv["馬番"]), x["horse_name"],
+                            int(csv["枠番"]), int(csv["着順"]),
+                            int(csv["タイム"]), mark + format(Decimal(weight[len(mark):]).normalize(), "f")])
+        entries.sort()
         return next_row(venue, int(row[3]), entries) == row
     except (ValueError, KeyError, TypeError, ArithmeticError):
         return False
