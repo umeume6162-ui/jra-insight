@@ -313,7 +313,16 @@ def extract_next(raw, venue):
     report, entries = compare_probe_text(text, expected, header_tokens=header)
     if report["held"] or set(entries) != set(expected):
         raise ValueError("next full roster comparison incomplete")
-    return [next_row(venue,n,entries[n]) for n in sorted(entries)]
+    rows = [next_row(venue,n,entries[n]) for n in sorted(entries)]
+    from result_store import REVIEWED_ROWS, fingerprint, check_result
+    for row in rows:
+        check_result(row)
+        if fingerprint(row) not in REVIEWED_ROWS:
+            raise ValueError("next canonical row fingerprint mismatch")
+    print(json.dumps({"status":"NAR_NEXT_CANONICAL_VERIFIED","venue":venue,
+                      "races":len(rows),"runner_rows":sum(int(r[4]) for r in rows),
+                      "writes":0}),flush=True)
+    return rows
 
 
 def fetch(url=URL):
