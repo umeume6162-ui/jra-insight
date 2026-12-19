@@ -55,9 +55,45 @@ def time_gate(url, *, expected_key, started, completed, scheduled_post, checked_
             "time_gate":"PASS_SCHEDULED_POST_ONLY"}
 
 
-def shape_probe():
+def shape_probe(reviewed_key=None):
     from jra_source import retrieve_document, SourceRetrievalError
     from lxml import html
+    if reviewed_key is not None:
+        # Owner-selected one-time probe for the exact held race, using only
+        # future URLs discovered by the existing bounded official navigator.
+        if reviewed_key != "2026-12-20-CHUKYO-09":
+            raise ValueError("RI3_REVIEWED_SHAPE_KEY_NOT_ALLOWED")
+        from jra_card_discovery import discover
+        try:
+            eligible=discover()
+            if reviewed_key not in eligible:
+                raise ValueError("RI3_REVIEWED_SHAPE_KEY_NOT_PUBLISHED")
+            url=eligible[reviewed_key]
+            raw=retrieve_document(url)
+        except SourceRetrievalError as exc:
+            print(json.dumps(exc.diagnostic(),ensure_ascii=False),flush=True)
+            raise SystemExit(1) from None
+        except (ValueError,RuntimeError,KeyError,TypeError) as exc:
+            reason="RI3_REVIEWED_SHAPE_KEY_NOT_PUBLISHED" if str(exc)=="RI3_REVIEWED_SHAPE_KEY_NOT_PUBLISHED" else "RI3_REVIEWED_SHAPE_DISCOVERY_UNVERIFIED"
+            print(json.dumps({"status":"RI3_REVIEWED_CARD_SHAPE_HELD",
+                              "race_id":reviewed_key,"reason":reason,"writes":0}),flush=True)
+            raise ValueError(reason) from None
+        try:
+            card=parse_card(raw,url)
+        except ValueError as exc:
+            reason=str(exc)
+            if not re.fullmatch(r"RI3_[A-Z_]+",reason):
+                reason="RI3_CARD_STRUCTURE_UNVERIFIED"
+            print(json.dumps({"status":"RI3_REVIEWED_CARD_SHAPE_HELD",
+                              "race_id":reviewed_key,"reason":reason,
+                              "usage":"SCHEMA_ONLY_NOT_PRERACE","writes":0,
+                              "production_capture_enabled":False}),flush=True)
+            raise ValueError(reason) from None
+        print(json.dumps({"status":"RI3_REVIEWED_CARD_SHAPE_VERIFIED",
+                          "race_id":reviewed_key,"runner_count":len(card["runners"]),
+                          "usage":"SCHEMA_ONLY_NOT_PRERACE","writes":0,
+                          "production_capture_enabled":False}),flush=True)
+        return
     key=card_identity(SAMPLE)
     try:
         raw=retrieve_document(SAMPLE)
@@ -167,12 +203,41 @@ def parse_card(document, url):
         # Distinguish duplicate-looking layouts from partial or unrelated tables
         # without changing the acceptance rule.
         shapes=[]
+        # Fixed labels only: enough to distinguish a current numbered entry
+        # table from a past-performance or history table without exposing text.
+        header_tokens={"馬番":"HORSE_NUMBER","枠番":"FRAME","馬名":"HORSE_NAME",
+                       "性齢":"SEX_AGE","騎手":"JOCKEY","斤量":"WEIGHT",
+                       "負担重量":"WEIGHT","着順":"FINISH","タイム":"TIME",
+                       "開催日":"RACE_DATE","年月日":"RACE_DATE","年":"YEAR",
+                       "単勝人気":"POPULARITY","単勝オッズ":"ODDS",
+                       "優勝馬":"WINNER","勝馬":"WINNER","調教師":"TRAINER"}
+        heading_tokens={"出馬表":"CARD","出走馬":"ENTRIES","出走馬情報":"ENTRIES",
+                        "過去の成績":"HISTORY","過去5年":"HISTORY",
+                        "過去5年の成績":"HISTORY","過去5年の結果":"HISTORY",
+                        "過去5年間の成績":"HISTORY","過去のレース結果":"HISTORY",
+                        "過去の結果":"HISTORY"}
+        known_classes={"race_table","result_table","racecard","race_card",
+                       "shutuba","data_table","entry","past","history",
+                       "previous","result","race_result","horse_list","racecard_table"}
         for candidate in tables[:12]:
             rows=[r for r in candidate.xpath("./tbody/tr | ./tr") if r.xpath("./td")]
             horse_rows=[r for r in rows if direct_cells(r,"horse")]
             nums=[clean(value(c)) for r in horse_rows for c in direct_cells(r,"num")]
             numeric=[int(n) for n in nums if re.fullmatch(r"[0-9]{1,2}",n)]
-            shapes.append({"data_rows":len(rows),"horse_rows":len(horse_rows),
+            headings=candidate.xpath("./caption | preceding-sibling::*[1] | ../preceding-sibling::*[1]")
+            cells=candidate.xpath("./thead/tr/th | ./thead/tr/td | ./tr/th | ./tbody/tr/th")
+            header_roles=sorted({role for cell in cells for label,role in header_tokens.items()
+                                 if clean(value(cell))==label})
+            heading_roles=sorted({role for node in headings for label,role in heading_tokens.items()
+                                  if clean(value(node))==label})
+            class_roles=sorted({c.lower() for node in [candidate,candidate.getparent()]
+                                if node is not None for c in (node.get("class") or "").split()
+                                if c.lower() in known_classes})
+            shapes.append({"header_roles":header_roles,"heading_roles":heading_roles,
+                           "table_class_roles":class_roles,
+                           "frame_cell_rows":sum(bool(direct_cells(r,"waku")) for r in horse_rows),
+                           "jockey_cell_rows":sum(bool(direct_cells(r,"jockey")) for r in horse_rows),
+                           "data_rows":len(rows),"horse_rows":len(horse_rows),
                            "number_cells":len(nums),"numeric_cells":len(numeric),
                            "unique_numbers":len(set(numeric)),
                            "contiguous_from_one":bool(numeric) and sorted(numeric)==list(range(1,len(numeric)+1)),
@@ -343,6 +408,41 @@ def parser_self_test():
     assert all(v["contiguous_from_one"] for v in report["candidate_shapes"])
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
     assert "accessU" not in capture.getvalue() and "試験騎手" not in capture.getvalue()
+    # Numberless secondary history table is diagnosed, never accepted merely
+    # because one numbered table appears complete.
+    historical='<h3>過去5年の成績</h3><table class="history unknown-secret"><thead><tr><th>年</th><th>着順</th><th>馬名</th></tr></thead><tbody>'+row1.replace('<td class="num">1</td>','')+'</tbody></table>'
+    current=sample.replace('<table>','<table class="race_table"><thead><tr><th>枠番</th><th>馬番</th><th>馬名</th></tr></thead>')
+    capture=io.StringIO()
+    with contextlib.redirect_stdout(capture):
+        try:
+            parse_card(current+historical,SAMPLE)
+        except ValueError as exc:
+            assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
+        else:
+            raise AssertionError("numberless secondary table accepted")
+    roles=json.loads(capture.getvalue())["candidate_shapes"]
+    assert roles[0]["header_roles"]==["FRAME","HORSE_NAME","HORSE_NUMBER"]
+    assert roles[0]["table_class_roles"]==["race_table"]
+    assert roles[1]["header_roles"]==["FINISH","HORSE_NAME","YEAR"]
+    assert roles[1]["heading_roles"]==["HISTORY"]
+    assert roles[1]["table_class_roles"]==["history"]
+    assert roles[1]["number_cells"]==0 and "unknown-secret" not in capture.getvalue()
+    assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
+    try:
+        shape_probe("2026-12-20-CHUKYO-01")
+    except ValueError as exc:
+        assert str(exc)=="RI3_REVIEWED_SHAPE_KEY_NOT_ALLOWED"
+    else:
+        raise AssertionError("unreviewed diagnostic target accepted")
+    from unittest.mock import patch
+    with patch("jra_card_discovery.discover",return_value={}), patch("jra_source.retrieve_document") as get:
+        try:
+            shape_probe("2026-12-20-CHUKYO-09")
+        except ValueError as exc:
+            assert str(exc)=="RI3_REVIEWED_SHAPE_KEY_NOT_PUBLISHED"
+        else:
+            raise AssertionError("unpublished reviewed card retrieved")
+        get.assert_not_called()
     print("RI3_CARD_TABLE_DIAGNOSTICS_SELF_TEST_OK")
     optional=sample.replace('<td class="jockey">試験騎手 55.0</td>', "").replace('<td class="p1">過去走</td>', '<td class="p1">過去走</td><td class="p1">補足</td>')
     assert parse_card(optional,SAMPLE)["runners"][0]["jockey_cell_text"]==""
@@ -382,11 +482,14 @@ if __name__=="__main__":
     import argparse
     p=argparse.ArgumentParser()
     p.add_argument("mode",choices=["self-test","shape-probe","parser-probe"])
+    p.add_argument("--reviewed-key")
     args=p.parse_args()
+    if args.reviewed_key is not None and args.mode!="shape-probe":
+        p.error("--reviewed-key requires shape-probe")
     if args.mode=="self-test":
         self_test()
         parser_self_test()
     elif args.mode=="parser-probe":
         parser_probe()
     else:
-        shape_probe()
+        shape_probe(args.reviewed_key)
