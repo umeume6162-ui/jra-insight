@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-19T14:14:43+09:00",
+  "audited_at": "2026-12-19T16:30:42+09:00",
   "nar": {
     "prerace": {
       "audit_state": "HEADER_ONLY",
@@ -18,8 +18,8 @@
     "scheduled_acquisition_proven": false
   },
   "prerace": {
-    "verified_races": 38,
-    "verified_runners": 592
+    "verified_races": 39,
+    "verified_runners": 606
   },
   "result_quality": {
     "legacy_recorded_races": 245,
