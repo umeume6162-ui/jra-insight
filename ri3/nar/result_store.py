@@ -40,7 +40,25 @@ REVIEWED_ROWS = frozenset((
     "b7519f38279360408541cef77db28206c17d97be9957ef2f24d7e902c10e065c",
     "cfa9e64e5f9f3ebe3501ca121a6674afe56e19d14c3da1433dbe362456f76ade",
     "6e25f35d2565837eb1cbb201aefa9063f9ff40e130ab9c8d4e85ef03a4563b22",
-
+    # Kasamatsu 2026-12-02 / Kanazawa 2026-12-11: independent private CSV
+    # full-row hashes, paired with official bulletin receipt run 50054661791.
+    "813d9f105bd2d888d200a1c7a7c83d01a1eac51010dc226eb1b8a0d15b6cc909",
+    "72b248c3a36a75965103e0370471766caed30254a24869a0e1018ffb7a3943ee",
+    "44a6f05a6a72f63772c52de41d89018a71dceb3b3fda661d5f905c7b029ffeb0",
+    "211baf6e517edd3417e1d4baa4567118bf5a10801e46c0f28a2c5615f6f6f06c",
+    "9367e0d72c6cac011da1cc09d2c3a98f41f7d33238a06fc186f8dd966474a7ed",
+    "ca1c65ec31f79ce6d1daffeaffeb77b96acf6b84f4b359a878b44fcb827d850b",
+    "37e58aa024c93f27759ca0df0200b13c37d39a283d44b093a6f08f878ee78a0c",
+    "06f6d064e47f5bc4ac69ce7065d5985baa55794143e0986ab659f078e38e3f1f",
+    "f0fde113c936fee0ec866d05a0057f3f841e25f530cc5c90249ebb8ce8e18cf4",
+    "73c534297747cb769ec26f629c68558e97771ea2538d2afb00623f16b02d0328",
+    "51dc506c0271de81f319e4b99fcfbb83fab292a1a46379c36a90b9c402a94a77",
+    "1b637a8508f438e51ff4e8901882c8e243303ae3aee8014ee197198a3d1c91c1",
+    "913a910501964e378d2ea3d91c05026ef62f1cfdc7b6145e584df9405ac0b3be",
+    "3e854dd2bb75b6abf8e2d0b6bf0ed256b46924cd9fe959db1d01d0cf26639e32",
+    "0bb692d36005c093574b3894c448d78f49f6e442621e49c3d2e18f61a32ce8c4",
+    "c0cef7b244c3ea24e2ae59372d1b4d296730b930bf93f1e590f7f058f04b0e9d",
+    "9d9e62e1c36db25e440339df28e376022f9e066e35aa47eca66f1c8604c53f2b",
 ))
 
 
@@ -50,27 +68,9 @@ def fingerprint(row):
 
 
 def reviewed_row(row):
-    if fingerprint(row) in REVIEWED_ROWS:
-        return True
-    from bulletin import NEXT_PROBE_URLS, next_row
-    venue = next((k for k, v in NEXT_PROBE_URLS.items() if v == row[5]), None)
-    if venue is None:
-        return False
-    try:
-        data = json.loads(row[7])
-        from decimal import Decimal
-        entries = []
-        for x in data["runners"]:
-            csv = x["csv"]
-            weight = csv["負担重量"]
-            mark = weight[0] if weight[0] in "★☆◇▲△" else ""
-            entries.append([int(csv["馬番"]), x["horse_name"],
-                            int(csv["枠番"]), int(csv["着順"]),
-                            int(csv["タイム"]), mark + format(Decimal(weight[len(mark):]).normalize(), "f")])
-        entries.sort()
-        return next_row(venue, int(row[3]), entries) == row
-    except (ValueError, KeyError, TypeError, ArithmeticError):
-        return False
+    # A valid roster is not sufficient: the entire canonical nine-cell row
+    # must have been independently reviewed against the private archive.
+    return fingerprint(row) in REVIEWED_ROWS
 
 
 def check_result(row):
