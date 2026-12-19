@@ -19,18 +19,32 @@ function validateStatus(v, now=Date.now()){
   }
   return {...v,stale:now-t>36*3600000};
 }
-if(typeof module!=="undefined")module.exports={validateStatus};
+function formatQuality(v){
+  const q=v?.result_quality;
+  const num=n=>n.toLocaleString("ja-JP");
+  if(!q)return {legacy:"—",official:"—",prior:"—",idRate:"—",idDetail:"",source:"",state:"品質集計は未確認"};
+  const total=v.results.verified_runners, present=total-q.missing_horse_ids;
+  return {legacy:num(q.legacy_recorded_races)+"R",official:num(q.official_capture_races)+"R",prior:num(q.prior_unclassified_races)+"R",
+    idRate:total?(present/total*100).toFixed(1)+"%":"—",
+    idDetail:num(present)+"/"+num(total)+"頭行・未記録 "+num(q.missing_horse_ids)+"頭行",
+    source:"出典結合保留 "+num(q.source_linkage_pending_runners)+"頭行",
+    state:"馬ID記録率はIDの有無のみ。近走・血統の結合済み率とは異なります。"};
+}
+if(typeof module!=="undefined")module.exports={validateStatus,formatQuality};
 if(typeof document!=="undefined"){
  const el=id=>document.getElementById(id);
+ const qualityFields={legacy:"quality-legacy",official:"quality-official",prior:"quality-prior",idRate:"quality-id-rate",idDetail:"quality-id-detail",source:"quality-source",state:"quality-state"};
+ function renderQuality(v){const q=formatQuality(v);for(const [k,id] of Object.entries(qualityFields))el(id).textContent=q[k];}
  let pending=false;
  async function load(){
   if(pending)return;pending=true;el("refresh").disabled=true;
   for(const id of ["results","prerace","nar-results","nar-prerace"])el(id).textContent="—";
   for(const id of ["result-runners","card-runners","nar-result-runners","nar-card-runners"])el(id).textContent="";
+  renderQuality(null);el("quality-state").textContent="品質集計を確認中";
   el("status").textContent="監査済み集計を確認中";
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
-  try{const r=await fetch("./public-status.json",{cache:"no-store",credentials:"omit",signal:controller.signal});if(!r.ok)throw Error("HTTP");const v=validateStatus(await r.json());for(const [key,id] of [["results","result-runners"],["prerace","card-runners"]]){el(key).textContent=v[key].verified_races.toLocaleString("ja-JP")+"R";el(id).textContent=v[key].verified_runners.toLocaleString("ja-JP")+"頭行";}if(v.result_quality){const q=v.result_quality;el("result-runners").textContent+="｜旧移行 "+q.legacy_recorded_races.toLocaleString("ja-JP")+"R・馬ID未補完 "+q.missing_horse_ids.toLocaleString("ja-JP")+"頭行";}for(const [key,id,detail] of [["results","nar-results","nar-result-runners"],["prerace","nar-prerace","nar-card-runners"]]){const a=v.nar?.[key];if(a?.counts){el(id).textContent=a.counts.verified_races.toLocaleString("ja-JP")+"R";el(detail).textContent=a.counts.verified_runners.toLocaleString("ja-JP")+"頭行"+(a.audit_state==="HEADER_ONLY"?"｜見出しのみ・収集未確立":"");}else{el(detail).textContent="監査未確認";}}el("status").textContent=(v.stale?"監査情報が古くなっています。最終監査：":"最終監査：")+v.audited_at.replace("T"," ").replace("+09:00"," JST")+"｜定時収集未証明";
-  }catch(_){el("status").textContent="監査済み集計を確認できません。未確認を0件とは扱いません。";}
+  try{const r=await fetch("./public-status.json",{cache:"no-store",credentials:"omit",signal:controller.signal});if(!r.ok)throw Error("HTTP");const v=validateStatus(await r.json());for(const [key,id] of [["results","result-runners"],["prerace","card-runners"]]){el(key).textContent=v[key].verified_races.toLocaleString("ja-JP")+"R";el(id).textContent=v[key].verified_runners.toLocaleString("ja-JP")+"頭行";}renderQuality(v);for(const [key,id,detail] of [["results","nar-results","nar-result-runners"],["prerace","nar-prerace","nar-card-runners"]]){const a=v.nar?.[key];if(a?.counts){el(id).textContent=a.counts.verified_races.toLocaleString("ja-JP")+"R";el(detail).textContent=a.counts.verified_runners.toLocaleString("ja-JP")+"頭行"+(a.audit_state==="HEADER_ONLY"?"｜見出しのみ・収集未確立":"");}else{el(detail).textContent="監査未確認";}}el("status").textContent=(v.stale?"監査情報が古くなっています。最終監査：":"最終監査：")+v.audited_at.replace("T"," ").replace("+09:00"," JST")+"｜定時収集未証明";
+  }catch(_){renderQuality(null);el("status").textContent="監査済み集計を確認できません。未確認を0件とは扱いません。";}
   finally{clearTimeout(timer);pending=false;el("refresh").disabled=false;}
  }
  el("refresh").addEventListener("click",load);load();
