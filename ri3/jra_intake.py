@@ -27,6 +27,41 @@ def now():
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
+
+def validation_reason(exc):
+    """Return only fixed labels; never log exception text, URLs or source data."""
+    if isinstance(exc, KeyError):
+        return "MISSING_FIELD"
+    if isinstance(exc, TypeError):
+        return "INVALID_FIELD_TYPE"
+    if not isinstance(exc, ValueError):
+        return "UNCLASSIFIED"
+    reasons = {
+        "Unexpected JRA result structure": "SOURCE_STRUCTURE",
+        "JRA page is missing the expected race identity": "RACE_IDENTITY",
+        "JRA URL, page and requested race do not match": "RACE_IDENTITY",
+        "JRA course format is unsupported": "COURSE_FORMAT",
+        "JRA result has a missing or duplicate runner identity": "RUNNER_IDENTITY",
+        "Missing result placing or status": "PLACING_OR_STATUS",
+        "JRA dead heat needs an explicit numeric placing": "DEAD_HEAT_PLACING",
+        "JRA corner position could not be read": "CORNER_POSITION",
+        "JRA result runner numbers are incomplete": "RUNNER_NUMBERING",
+        "JRA result has a missing runner profile link": "HORSE_PROFILE_LINK",
+        "JRA horse profile link is unsupported": "HORSE_PROFILE_LINK",
+        "JRA result has no completed winning time": "WINNING_TIME",
+        "JRA horse weight format is unsupported": "WEIGHT_FORMAT",
+        "invalid race or runner count": "RUNNER_COUNT",
+        "incomplete or duplicate runner identities": "RUNNER_IDENTITY",
+        "race identity mismatch": "RACE_IDENTITY",
+        "capture quality count mismatch": "CAPTURE_QUALITY",
+        "captured result source key mismatch": "RACE_IDENTITY",
+        "source mismatch": "SOURCE_MISMATCH",
+        "invalid observation time": "OBSERVATION_TIME",
+        "payload exceeds safe cell size": "PAYLOAD_SIZE",
+    }
+    return reasons.get(str(exc), "UNCLASSIFIED")
+
+
 def digest(payload):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -401,9 +436,9 @@ def run(acceptance):
                 row = row_for(key, url, race, runners, now().isoformat())
             except SourceRetrievalError:
                 raise
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError) as exc:
                 held.add(key)
-                print(canonical({"race_id":key,"status":"HELD_VALIDATION"}), flush=True)
+                print(canonical({"race_id":key,"status":"HELD_VALIDATION","reason":validation_reason(exc)}), flush=True)
                 continue
             if not allowed():
                 break
@@ -479,9 +514,9 @@ def run_backfill(intent):
             except SourceRetrievalError as exc:
                 print(canonical(exc.diagnostic()), flush=True)
                 raise SystemExit(1) from None
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError) as exc:
                 held.append(key)
-                print(canonical({"race_id":key,"status":"HELD_VALIDATION"}), flush=True)
+                print(canonical({"race_id":key,"status":"HELD_VALIDATION","reason":validation_reason(exc)}), flush=True)
                 continue
             if time.monotonic() - started >= 240:
                 raise RuntimeError("RI3 backfill deadline reached")
@@ -540,6 +575,12 @@ def run_horse_ids(intent):
 def self_test():
     from jra_source import source_stop_self_test
     source_stop_self_test()
+    assert validation_reason(ValueError("JRA result runner numbers are incomplete")) == "RUNNER_NUMBERING"
+    assert validation_reason(ValueError("Missing result placing or status")) == "PLACING_OR_STATUS"
+    assert validation_reason(ValueError("JRA result has no completed winning time")) == "WINNING_TIME"
+    assert validation_reason(KeyError("test secret")) == "MISSING_FIELD"
+    assert validation_reason(TypeError("test secret")) == "INVALID_FIELD_TYPE"
+    assert validation_reason(ValueError("test secret https://example.invalid")) == "UNCLASSIFIED"
     key = "2026-12-13-CHUKYO-01"
     url = "https://www.jra.go.jp/test"
     race = {"レースID":key,"開催日":"2026-12-13","R":"1","出典URL":url}
