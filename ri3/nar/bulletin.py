@@ -272,6 +272,59 @@ NEXT_PROBE_URLS = {
 }
 
 
+
+# Exact read-only receipts from run 50054661791.
+NEXT_ACCEPT = {
+    "kasamatsu": ("笠松", "2026-12-02", "23", "21e83974dbdbca7e95887b29e849b77b8d00b2e525fbe85aeb0a0c3af0ab2184", "2026-12-17T21:38:43+09:00"),
+    "kanazawa": ("金沢", "2026-12-11", "22", "44ffb956025adb9135ee275f1b4dbc3b361d4607c65417ea804c862f3f3d6b58", "2026-12-17T21:38:54+09:00"),
+}
+
+
+def next_row(venue, number, entries):
+    from decimal import Decimal
+    name, date, code, pdf, observed = NEXT_ACCEPT[venue]
+    n, expected = NEXT_PROBE_CONFIG[venue][1][number]
+    if len(entries) != n or digest_roster(entries) != expected:
+        raise ValueError("next roster not reviewed")
+    key = f"NAR|{date}|{code}|{number:02d}"
+    url = NEXT_PROBE_URLS[venue]
+    runners = []
+    for num, horse, frame, rank, clock, weight in sorted(entries, key=lambda r:r[3]):
+        mark = weight[0] if weight[0] in "★☆◇▲△" else ""
+        csv = {"競馬場":name,"競走年月日":date.replace("-",""),"レース番号":str(number),
+               "馬番":str(num),"枠番":str(frame),"馬名":horse,"着順":str(rank),
+               "タイム":str(clock),"負担重量":mark+format(Decimal(weight[len(mark):]),".1f")}
+        runners.append({"horse_number":num,"horse_name":horse,"csv":csv})
+    payload = {"race_id":key,"archive_sha256":ARCHIVE,"runners":runners,
+               "race":{"頭数":str(n),"競馬場":name,"競走年月日":date.replace("-",""),"レース番号":str(number)},
+               "official_result":{"kind":"direct_verified_result","race_id":key,"source_url":url,"sha256":pdf},
+               "quality":"official_pdf_csv_crosschecked_result_only"}
+    value = json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    return [key,date,code,str(number),str(n),url,observed,value,sha(value.encode())]
+
+
+def extract_next(raw, venue):
+    if not raw.startswith(b"%PDF-") or sha(raw) != NEXT_ACCEPT[venue][3]:
+        raise ValueError("reviewed next PDF changed")
+    header, expected = NEXT_PROBE_CONFIG[venue]
+    text = subprocess.run(["pdftotext","-layout","-","-"],input=raw,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          check=True,timeout=25).stdout.decode("utf8")
+    report, entries = compare_probe_text(text, expected, header_tokens=header)
+    if report["held"] or set(entries) != set(expected):
+        raise ValueError("next full roster comparison incomplete")
+    rows = [next_row(venue,n,entries[n]) for n in sorted(entries)]
+    from result_store import reviewed_row, check_result
+    for row in rows:
+        check_result(row)
+        if not reviewed_row(row):
+            raise ValueError("next canonical row fingerprint mismatch")
+    print(json.dumps({"status":"NAR_NEXT_CANONICAL_VERIFIED","venue":venue,
+                      "races":len(rows),"runner_rows":sum(int(r[4]) for r in rows),
+                      "writes":0}),flush=True)
+    return rows
+
+
 def fetch(url=URL):
     if url not in (URL, PROBE_URL, *NEXT_PROBE_URLS.values()):
         raise ValueError("source not reviewed")
@@ -298,12 +351,12 @@ def fetch(url=URL):
 
 
 def run(client, raw, pause=4, extractor=None):
-    from result_store import REVIEWED_ROWS, check_result, fingerprint, read, save
+    from result_store import reviewed_row, check_result, read, save
     rows = (extract if extractor is None else extractor)(raw)
     existing = {r[0]:r for r in read(client)[1:]}
     for row in rows:
         key = check_result(row)
-        if fingerprint(row) not in REVIEWED_ROWS or existing.get(key, row) != row:
+        if not reviewed_row(row) or existing.get(key, row) != row:
             raise ValueError("unreviewed or conflicting row")
     added = 0
     for index, row in enumerate(rows):
@@ -318,12 +371,25 @@ def run(client, raw, pause=4, extractor=None):
 
 if __name__ == "__main__":
     import os
-    if (sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"], ["probe-kasamatsu"], ["probe-kanazawa"]) or os.getenv("GITHUB_EVENT_NAME") != "push"
-            or os.getenv("GITHUB_REF") != "refs/heads/main"
-            or not os.getenv("GITHUB_ACTOR")
-            or os.getenv("GITHUB_ACTOR") != os.getenv("GITHUB_REPOSITORY_OWNER")):
-        raise SystemExit("owner main only")
-    if sys.argv[1:] == ["probe-funabashi"]:
+    verify = sys.argv[1:] in (["verify-kasamatsu"], ["verify-kanazawa"])
+    owner_main = (os.getenv("GITHUB_EVENT_NAME") == "push"
+                  and os.getenv("GITHUB_REF") == "refs/heads/main"
+                  and bool(os.getenv("GITHUB_ACTOR"))
+                  and os.getenv("GITHUB_ACTOR") == os.getenv("GITHUB_REPOSITORY_OWNER"))
+    owner_pr = (os.getenv("GITHUB_EVENT_NAME") == "pull_request"
+                and os.getenv("GITHUB_HEAD_REF") == "ri3/nar-next-accept"
+                and bool(os.getenv("GITHUB_ACTOR"))
+                and os.getenv("GITHUB_ACTOR") == os.getenv("GITHUB_REPOSITORY_OWNER"))
+    if not (owner_main or (verify and owner_pr)):
+        raise SystemExit("owner main or read-only owner PR only")
+    if sys.argv[1:] not in (["accept"], ["probe-funabashi"], ["accept-funabashi"],
+                            ["probe-kasamatsu"], ["probe-kanazawa"], ["accept-kasamatsu"],
+                            ["accept-kanazawa"], ["verify-kasamatsu"], ["verify-kanazawa"]):
+        raise SystemExit("unknown command")
+    if sys.argv[1:] in (["verify-kasamatsu"], ["verify-kanazawa"]):
+        venue = sys.argv[1][7:]
+        extract_next(fetch(NEXT_PROBE_URLS[venue]), venue)
+    elif sys.argv[1:] == ["probe-funabashi"]:
         if not probe(fetch(PROBE_URL)):
             raise SystemExit("review incomplete; no write")
     elif sys.argv[1] in ("probe-kasamatsu", "probe-kanazawa"):
@@ -334,5 +400,8 @@ if __name__ == "__main__":
         from jra_intake import Ledger
         if sys.argv[1:] == ["accept-funabashi"]:
             run(Ledger(),fetch(PROBE_URL),extractor=extract_funabashi)
+        elif sys.argv[1] in ("accept-kasamatsu", "accept-kanazawa"):
+            venue = sys.argv[1][7:]
+            run(Ledger(), fetch(NEXT_PROBE_URLS[venue]), extractor=lambda raw: extract_next(raw, venue))
         else:
             run(Ledger(),fetch())

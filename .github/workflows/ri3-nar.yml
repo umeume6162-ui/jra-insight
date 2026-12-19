@@ -56,9 +56,21 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       ((contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
-        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]')) ||
-       (contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
-        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]'))) &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+       (!contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+        contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+       (!contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+        contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+       (!contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+        !contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+        contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]'))) &&
       !contains(github.event.head_commit.message, '[ri3-nar-probe-next]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-probe-20261207-19]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-readback]')
@@ -82,7 +94,7 @@ jobs:
           PYTHONPATH: ri3
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
-          RI3_NAR_BULLETIN_MODE: ${{ contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') && 'accept-funabashi' || 'accept' }}
+          RI3_NAR_BULLETIN_MODE: ${{ contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') && 'accept-kasamatsu' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]') && 'accept-kanazawa' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') && 'accept-funabashi' || 'accept' }}
         run: python ri3/nar/bulletin.py "$RI3_NAR_BULLETIN_MODE"
 
   bulletin-probe:
@@ -93,6 +105,8 @@ jobs:
       contains(github.event.head_commit.message, '[ri3-nar-probe-20261207-19]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-readback]')
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -120,6 +134,8 @@ jobs:
       contains(github.event.head_commit.message, '[ri3-nar-probe-next]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-probe-20261207-19]') &&
       !contains(github.event.head_commit.message, '[ri3-nar-readback]')
     runs-on: ubuntu-latest
@@ -137,5 +153,29 @@ jobs:
       - run: |
           command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
           python -m pip install requests
-      - run: python ri3/nar/bulletin.py probe-kasamatsu
-      - run: python ri3/nar/bulletin.py probe-kanazawa
+      - name: Verify canonical Kasamatsu rows without ledger access
+        run: python ri3/nar/bulletin.py verify-kasamatsu
+      - name: Verify canonical Kanazawa rows without ledger access
+        run: python ri3/nar/bulletin.py verify-kanazawa
+
+  pr-canonical-verify:
+    needs: test
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'ri3/nar-next-accept' &&
+      github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+          python -m pip install requests
+      - run: python ri3/nar/bulletin.py verify-kasamatsu
+      - run: python ri3/nar/bulletin.py verify-kanazawa
