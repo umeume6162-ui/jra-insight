@@ -41,7 +41,7 @@ def row_for(card, timing):
         or [r["horse_number"] for r in runners] != list(range(1,len(runners)+1))
         or len({r["horse_id"] for r in runners}) != len(runners)
         or any(not re.fullmatch(r"\d{10}",r["horse_id"]) or not r["horse_name"]
-               or not 1<=r["frame"]<=8 or not isinstance(r["jockey_cell_text"],str) for r in runners)
+               or (r["frame"] is not None and not 1<=r["frame"]<=8) or not isinstance(r["jockey_cell_text"],str) for r in runners)
         or not re.fullmatch(r"[0-9a-f]{64}",card["document_sha256"])):
         raise ValueError("incomplete prerace payload")
     payload = canonical({"card":card,"timing":timing,
@@ -427,7 +427,7 @@ def self_test():
           "horse_name":"TEST","frame":1,"jockey_cell_text":"TEST"}]}
     row=row_for(card,timing)
     assert audit([HEADER,row])=={key:row}
-    optional_card={**card,"runners":[{**card["runners"][0],"jockey_cell_text":""}]}
+    optional_card={**card,"runners":[{**card["runners"][0],"jockey_cell_text":"","frame":None}]}
     optional_row=row_for(optional_card,timing)
     assert audit([HEADER,optional_row])=={key:optional_row}
     # Actual shared atomic writer path, including replay and readback.

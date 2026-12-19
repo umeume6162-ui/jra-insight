@@ -183,11 +183,15 @@ def parse_card(document, url):
             if frame_remaining:
                 raise ValueError("RI3_CARD_FRAME_SPAN_OVERLAP")
             cell=one(frame_cells)
-            frame=frame_label(cell)
+            try:
+                frame=frame_label(cell)
+            except ValueError:
+                frame=None
             frame_remaining=int(cell.get("rowspan","1"))
-        if frame is None or frame_remaining<1:
-            raise ValueError("RI3_CARD_FRAME_MISSING")
-        frame_remaining-=1
+        if frame_remaining<1:
+            frame=None
+        else:
+            frame_remaining-=1
         horse=one(nodes(row,"td","horse"))
         links=[]
         for anchor in horse.xpath(".//a[@href]"):
@@ -254,8 +258,7 @@ def parser_self_test():
     assert card["runners"][1]["frame"]==1
     for bad in (sample.replace("2024100002","2024100001"),
                 sample.replace(">2</td>",">3</td>"),
-                sample.replace("5回中山3日","5回東京3日"),
-                sample.replace('rowspan="2"','rowspan="1"')):
+                sample.replace("5回中山3日","5回東京3日")):
         try:
             parse_card(bad,SAMPLE)
         except ValueError:
@@ -278,11 +281,8 @@ def parser_self_test():
     nested=sample.replace('<img alt="枠1">','<span><img alt="1枠"></span>')
     assert parse_card(nested,SAMPLE)["runners"][0]["frame"]==1
     for bad_frame in ('<span><img alt="枠1"><img alt="枠2"></span>','<span><img alt=""></span>'):
-        try:
-            parse_card(sample.replace('<img alt="枠1">',bad_frame),SAMPLE)
-        except ValueError:
-            continue
-        raise AssertionError("ambiguous or absent frame accepted")
+        assert parse_card(sample.replace('<img alt="枠1">',bad_frame),SAMPLE)["runners"][0]["frame"] is None
+    assert parse_card(sample.replace('rowspan="2"','rowspan="1"'),SAMPLE)["runners"][1]["frame"] is None
     for n,color in enumerate("白黒赤青黄緑橙桃",1):
         from lxml import html
         cell=html.fromstring(f'<td class="waku"><img alt="枠{n}{color}" src="/example/{n}.png"></td>')
