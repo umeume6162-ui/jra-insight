@@ -50,9 +50,22 @@ jobs:
              contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Horse-ID:'))) ||
            (github.event.workflow_run.name == 'RI3 NAR CSV local acceptance tests' &&
             ((contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
-              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]')) ||
-             (contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
-              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]'))) &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+             (!contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+              contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+             (!contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+              contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261211-22]')) ||
+             (!contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261209-11]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261207-19]') &&
+              !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261202-23]') &&
+              contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-20261211-22]'))) &&
+            !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-probe-next]') &&
             !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-probe-20261207-19]') &&
             !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-readback]'))))) &&
         github.event.workflow_run.head_branch == 'main' &&
