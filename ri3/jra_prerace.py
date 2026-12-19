@@ -158,12 +158,15 @@ def parse_card(document, url):
     race_name=field(header,"*","race_name")
     if not course or not race_name:
         raise ValueError("RI3_CARD_RACE_METADATA")
-    tables=[table for table in root.xpath("//table") if nodes(table,"td","horse")]
+    def direct_cells(row, cls):
+        return [cell for cell in row.xpath("./td") if cls in (cell.get("class") or "").split()]
+    tables=[table for table in root.xpath("//table")
+            if any(direct_cells(row,"horse") for row in table.xpath("./tbody/tr | ./tr"))]
     if len(tables)!=1:
         # Fixed diagnostic codes only; never emit source HTML or runner data.
         raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
     table=tables[0]
-    number_cells=nodes(table,"td","num")
+    number_cells=[cell for row in table.xpath("./tbody/tr | ./tr") for cell in direct_cells(row,"num")]
     if not number_cells or all(clean(value(c)) in ("", "-", "―", "ー") for c in number_cells):
         raise CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")
     if any(not re.fullmatch(r"\d+",clean(value(c))) for c in number_cells):
@@ -174,7 +177,7 @@ def parse_card(document, url):
     for row in table.xpath("./tbody/tr | ./tr"):
         if not row.xpath("./td"):
             continue
-        number_cells=nodes(row,"td","num")
+        number_cells=direct_cells(row,"num")
         if not number_cells:
             raise ValueError("RI3_CARD_UNRECOGNIZED_ROW")
         horse_no=int(clean(value(one(number_cells))))
@@ -192,7 +195,7 @@ def parse_card(document, url):
             frame=None
         else:
             frame_remaining-=1
-        horse=one(nodes(row,"td","horse"))
+        horse=one(direct_cells(row,"horse"))
         links=[]
         for anchor in horse.xpath(".//a[@href]"):
             try:
@@ -256,6 +259,8 @@ def parser_self_test():
     card=parse_card(sample,SAMPLE)
     assert card["race_id"]=="2026-12-12-NAKAYAMA-12" and len(card["runners"])==2
     assert card["runners"][1]["frame"]==1
+    wrapped=header+"<table><tr><td>"+sample[len(header):]+"</td></tr></table>"
+    assert parse_card(wrapped,SAMPLE)["runners"]==card["runners"]
     for bad in (sample.replace("2024100002","2024100001"),
                 sample.replace(">2</td>",">3</td>"),
                 sample.replace("5回中山3日","5回東京3日")):
