@@ -104,10 +104,16 @@ class TestBulletin(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bulletin.extract_next(b"changed",venue)
                 with patch.object(store,"REVIEWED_ROWS",set()):
-                    with self.assertRaises(ValueError):
-                        bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                    self.assertTrue(store.reviewed_row(row))
+                    bad = row.copy()
+                    bad[6] = "2026-12-18T01:00:00+09:00"
+                    self.assertFalse(store.reviewed_row(bad))
+                    with patch.object(bulletin,"NEXT_PROBE_CONFIG",{venue:(header,{1:(1,"0"*64)})}):
+                        self.assertFalse(store.reviewed_row(row))
+                        with self.assertRaises(ValueError):
+                            bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
                 self.assertEqual(client.posts,0)
-                with patch.object(store,"REVIEWED_ROWS",{store.fingerprint(row)}), patch("builtins.print"):
+                with patch.object(store,"REVIEWED_ROWS",set()), patch("builtins.print"):
                     for _ in range(2):
                         bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
                 self.assertEqual(client.posts,1)
