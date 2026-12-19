@@ -163,7 +163,24 @@ def parse_card(document, url):
     tables=[table for table in root.xpath("//table")
             if any(direct_cells(row,"horse") for row in table.xpath("./tbody/tr | ./tr"))]
     if len(tables)!=1:
-        # Fixed diagnostic codes only; never emit source HTML or runner data.
+        # Report bounded structure only. Do not emit text, IDs, URLs, markup or odds.
+        # Distinguish duplicate-looking layouts from partial or unrelated tables
+        # without changing the acceptance rule.
+        shapes=[]
+        for candidate in tables[:12]:
+            rows=[r for r in candidate.xpath("./tbody/tr | ./tr") if r.xpath("./td")]
+            horse_rows=[r for r in rows if direct_cells(r,"horse")]
+            nums=[clean(value(c)) for r in horse_rows for c in direct_cells(r,"num")]
+            numeric=[int(n) for n in nums if re.fullmatch(r"[0-9]{1,2}",n)]
+            shapes.append({"data_rows":len(rows),"horse_rows":len(horse_rows),
+                           "number_cells":len(nums),"numeric_cells":len(numeric),
+                           "unique_numbers":len(set(numeric)),
+                           "contiguous_from_one":bool(numeric) and sorted(numeric)==list(range(1,len(numeric)+1)),
+                           "direct_profile_link_rows":sum(bool(r.xpath("./td[contains(concat(' ',normalize-space(@class),' '),' horse ')]//a[@href]")) for r in horse_rows),
+                           "nested_table_count":len(candidate.xpath(".//table"))})
+        print(json.dumps({"status":"RI3_CARD_RUNNER_TABLE_SHAPE","race_id":key,
+                          "table_count":len(tables),"shown_candidates":len(shapes),
+                          "candidate_shapes":shapes},ensure_ascii=False),flush=True)
         raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
     table=tables[0]
     number_cells=[cell for row in table.xpath("./tbody/tr | ./tr") for cell in direct_cells(row,"num")]
@@ -307,6 +324,25 @@ def parser_self_test():
             assert str(exc)==reason
         else:
             raise AssertionError("ambiguous table accepted")
+    # Ambiguity diagnostics are structural only; both candidates remain held.
+    import contextlib
+    import io
+    capture=io.StringIO()
+    with contextlib.redirect_stdout(capture):
+        try:
+            parse_card(sample+"<table>"+row1+"</table>",SAMPLE)
+        except ValueError as exc:
+            assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
+        else:
+            raise AssertionError("ambiguous card accepted")
+    report=json.loads(capture.getvalue())
+    assert report["status"]=="RI3_CARD_RUNNER_TABLE_SHAPE"
+    assert report["table_count"]==2 and report["shown_candidates"]==2
+    assert [v["horse_rows"] for v in report["candidate_shapes"]]==[2,1]
+    assert [v["numeric_cells"] for v in report["candidate_shapes"]]==[2,1]
+    assert all(v["contiguous_from_one"] for v in report["candidate_shapes"])
+    assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
+    assert "accessU" not in capture.getvalue() and "試験騎手" not in capture.getvalue()
     print("RI3_CARD_TABLE_DIAGNOSTICS_SELF_TEST_OK")
     optional=sample.replace('<td class="jockey">試験騎手 55.0</td>', "").replace('<td class="p1">過去走</td>', '<td class="p1">過去走</td><td class="p1">補足</td>')
     assert parse_card(optional,SAMPLE)["runners"][0]["jockey_cell_text"]==""
