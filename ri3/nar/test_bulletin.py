@@ -103,17 +103,23 @@ class TestBulletin(unittest.TestCase):
                 client = Fake()
                 with self.assertRaises(ValueError):
                     bulletin.extract_next(b"changed",venue)
+                # Even a structurally valid canonical row requires an independent
+                # full-row fingerprint; a six-field roster digest alone is insufficient.
                 with patch.object(store,"REVIEWED_ROWS",set()):
+                    self.assertFalse(store.reviewed_row(row))
+                    with self.assertRaises(ValueError):
+                        bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
+                self.assertEqual(client.posts,0)
+                with patch.object(bulletin,"NEXT_PROBE_CONFIG",{venue:(header,{1:(1,"0"*64)})}):
+                    with self.assertRaises(ValueError):
+                        bulletin.next_row(venue,1,entries)
+                with patch.object(store,"REVIEWED_ROWS",{store.fingerprint(row)}), patch("builtins.print"):
                     self.assertTrue(store.reviewed_row(row))
                     bad = row.copy()
                     bad[6] = "2026-12-18T01:00:00+09:00"
                     self.assertFalse(store.reviewed_row(bad))
-                    with patch.object(bulletin,"NEXT_PROBE_CONFIG",{venue:(header,{1:(1,"0"*64)})}):
-                        self.assertFalse(store.reviewed_row(row))
-                        with self.assertRaises(ValueError):
-                            bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
-                self.assertEqual(client.posts,0)
-                with patch.object(store,"REVIEWED_ROWS",set()), patch("builtins.print"):
+                    with self.assertRaises(ValueError):
+                        bulletin.run(Fake(),b"",pause=0,extractor=lambda _: [bad])
                     for _ in range(2):
                         bulletin.run(client,b"",pause=0,extractor=lambda _: [row])
                 self.assertEqual(client.posts,1)
