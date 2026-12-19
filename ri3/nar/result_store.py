@@ -40,7 +40,8 @@ REVIEWED_ROWS = frozenset((
     "b7519f38279360408541cef77db28206c17d97be9957ef2f24d7e902c10e065c",
     "cfa9e64e5f9f3ebe3501ca121a6674afe56e19d14c3da1433dbe362456f76ade",
     "6e25f35d2565837eb1cbb201aefa9063f9ff40e130ab9c8d4e85ef03a4563b22",
-    # Independent private CSV full-row fingerprints, run 50054661791.
+    # Candidate full-row fingerprints; independent roster receipt run 50054661791.
+    # Full-row acceptance still requires independent verification.
     "813d9f105bd2d888d200a1c7a7c83d01a1eac51010dc226eb1b8a0d15b6cc909",
     "72b248c3a36a75965103e0370471766caed30254a24869a0e1018ffb7a3943ee",
     "44a6f05a6a72f63772c52de41d89018a71dceb3b3fda661d5f905c7b029ffeb0",
