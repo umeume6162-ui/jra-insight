@@ -458,6 +458,35 @@ def inspect_archive(filename, raw, *, candidate_sink=None, capture_sink=None, so
         "horse_id_linkage_proven":False, "source_requests":0, "writes":0,
     }
 
+def inspect_prerace_batch(filename, raw, expected_sha, received_at):
+    """Rebuild captures from actual archive bytes; aggregate only, no writes."""
+    if hashlib.sha256(raw).hexdigest() != expected_sha:
+        raise ValueError("archive hash mismatch")
+    captures = []
+    report = inspect_archive(filename, raw, capture_sink=captures, observed_at=received_at)
+    from zoneinfo import ZoneInfo
+    day = received_at.astimezone(ZoneInfo("Asia/Tokyo")).date()
+    counts = defaultdict(lambda: {"races":0,"runners":0})
+    held = 0
+    for record in captures:
+        key = record["payload"]["race_id"]
+        race_day = date.fromisoformat(key.split("|")[1])
+        if race_day <= day:
+            continue
+        try:
+            verdict = validate_local_prerace_capture(record,expected_sha,received_at)
+        except ValueError:
+            held += 1
+            continue
+        counts[race_day.isoformat()]["races"] += 1
+        counts[race_day.isoformat()]["runners"] += verdict["runners"]
+    return {"status":"HOLD_LOCAL_RECEIPT_ONLY","archive_sha256":expected_sha,
+            "supplied_receipt_at":received_at.isoformat(),"by_date":dict(sorted(counts.items())),
+            "candidate_races":sum(v["races"] for v in counts.values()),
+            "candidate_runners":sum(v["runners"] for v in counts.values()),
+            "held_future_races":held,"receipt_authenticity_proven":False,
+            "formal_prerace_save_proven":False,"writes":0}
+
 def self_test():
     period = "20261216"
     name = period+"_1797379200_race.zip"
@@ -520,6 +549,16 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid local capture accepted")
+    batch=inspect_prerace_batch(name,raw,digest,prior)
+    assert batch["candidate_races"]==1 and batch["candidate_runners"]==2 and batch["writes"]==0
+    assert not batch["receipt_authenticity_proven"]
+    assert inspect_prerace_batch(name,raw,digest,observed)["candidate_races"]==0
+    try:
+        inspect_prerace_batch(name,raw,"0"*64,prior)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong archive digest accepted")
     assert len(captures)==6 and len(captures[1]["payload"]["paybacks"])==2
     assert captures[3]["payload"]["result_fields_present"] is False and captures[4]["payload"]["banei"] is True
     from ledger_gate import classify
@@ -578,8 +617,10 @@ def self_test():
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("mode",choices=["self-test","inspect"])
+    p.add_argument("mode",choices=["self-test","inspect","inspect-prerace"])
     p.add_argument("archive",nargs="?")
+    p.add_argument("--expected-sha")
+    p.add_argument("--received-at")
     args=p.parse_args()
     if args.mode=="self-test":
         self_test()
@@ -587,4 +628,10 @@ if __name__ == "__main__":
         if not args.archive:p.error("local archive required")
         path=Path(args.archive)
         if path.stat().st_size>MAX_ZIP:p.error("archive too large")
-        print(json.dumps(inspect_archive(path.name,path.read_bytes()),ensure_ascii=False,sort_keys=True))
+        if args.mode=="inspect-prerace":
+            if not args.expected_sha or not args.received_at:
+                p.error("expected archive SHA and receipt timestamp required")
+            result=inspect_prerace_batch(path.name,path.read_bytes(),args.expected_sha,datetime.fromisoformat(args.received_at))
+        else:
+            result=inspect_archive(path.name,path.read_bytes())
+        print(json.dumps(result,ensure_ascii=False,sort_keys=True))
