@@ -25,6 +25,7 @@ jobs:
       - run: python ri3/nar/ledger_gate.py
       - run: python ri3/nar/test_result_store.py
       - run: python ri3/nar/test_bulletin.py
+      - run: python -m py_compile ri3/nar/drive_intake.py
   audit:
     needs: test
     if: >-
@@ -179,3 +180,29 @@ jobs:
           python -m pip install requests
       - run: python ri3/nar/bulletin.py verify-kasamatsu
       - run: python ri3/nar/bulletin.py verify-kanazawa
+
+  private-drive-receipt:
+    needs: test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      contains(github.event.head_commit.message, '[ri3-nar-drive-receipt]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-probe-') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-readback]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install google-auth requests
+      - name: Read private archive only
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
+          RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
+        run: python ri3/nar/drive_intake.py
