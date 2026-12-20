@@ -391,7 +391,7 @@ def inspect_archive(filename, raw, *, candidate_sink=None, capture_sink=None, so
         else:
             held += 1
     from zoneinfo import ZoneInfo
-    receipt = prior_day_receipt(races, horses, payouts, datetime.now(ZoneInfo("Asia/Tokyo")))
+    receipt = prior_day_receipt(races, horses, payouts, observed_at if observed_at is not None else datetime.now(ZoneInfo("Asia/Tokyo")))
     if candidate_sink is not None:
         candidate_sink.extend(pending_candidates)
     if capture_sink is not None:
@@ -462,6 +462,8 @@ def self_test():
         assert report["raw_capture_races"]==1 and report["raw_capture_runners"]==2
         assert not captures[-1]["payload"]["official_finality_proven"] and not captures[-1]["payload"]["prerace_observation_proven"]
         assert len(captures[-1]["payload"]["runners"])==2
+    assert inspect_archive(name,archive(future=True),observed_at=datetime.fromisoformat("2026-12-15T23:00:00+09:00"))["prior_day_local_receipt"]["candidate_races"] == 1
+    assert inspect_archive(name,archive(future=True),observed_at=observed)["prior_day_local_receipt"]["candidate_races"] == 0
     assert len(captures)==6 and len(captures[1]["payload"]["paybacks"])==2
     assert captures[3]["payload"]["result_fields_present"] is False and captures[4]["payload"]["banei"] is True
     from ledger_gate import classify
