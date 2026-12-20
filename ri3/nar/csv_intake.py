@@ -304,6 +304,49 @@ def prior_day_receipt(races, horses, payouts, observed_at):
             "formal_prerace_save_proven":False}
 
 
+def validate_local_prerace_capture(record, expected_archive_sha, trusted_received_at):
+    """Offline candidate gate only; caller must independently authenticate receipt.
+    Never grants formal save or direct provider observation status.
+    """
+    from zoneinfo import ZoneInfo
+    if trusted_received_at.utcoffset() is None:
+        raise ValueError("trusted receipt timezone")
+    data = record["payload"]
+    canonical = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+    if hashlib.sha256(canonical.encode("utf-8")).hexdigest() != record["sha256"]:
+        raise ValueError("capture hash")
+    if (not re.fullmatch(r"[0-9a-f]{64}", expected_archive_sha)
+            or data["archive_sha256"] != expected_archive_sha
+            or data["provenance"] != "local_archive_receipt"
+            or datetime.fromisoformat(data["received_at"]) != trusted_received_at
+            or data["official_finality_proven"] is not False
+            or data["prerace_observation_proven"] is not False
+            or data["roster_complete"] is not True
+            or data["result_fields_present"] is not False
+            or data["paybacks"] != []):
+        raise ValueError("capture evidence mismatch")
+    key = data["race_id"]
+    period = date.fromisoformat(key.split("|")[1]).strftime("%Y%m%d")
+    def ordered(kind, values):
+        if set(values) != set(HEADERS[kind]) or any(not isinstance(v,str) for v in values.values()):
+            raise ValueError("capture schema")
+        return [values[h] for h in HEADERS[kind]]
+    race = ordered("racelist",data["race"])
+    if race_key(race,period) != key:
+        raise ValueError("capture race identity")
+    roster = {}
+    for item in data["runners"]:
+        h = ordered("horselist",item)
+        if race_key(h,period) != key or not re.fullmatch(r"[0-9]{1,2}",h[5].strip()) or not h[6].strip():
+            raise ValueError("capture runner identity")
+        n = int(h[5])
+        if not 1 <= n <= 18 or n in roster:
+            raise ValueError("capture runner number")
+        roster[n] = h
+    if prior_day_receipt({key:race},{key:roster},{},trusted_received_at)["candidate_races"] != 1:
+        raise ValueError("capture not prior-day clean")
+    return {"status":"HOLD_LOCAL_RECEIPT_ONLY","race_id":key,"runners":len(roster),"writes":0}
+
 def inspect_archive(filename, raw, *, candidate_sink=None, capture_sink=None, source_url=None, observed_at=None):
     match = re.fullmatch(r"(\d{6}|\d{8})_(\d{9,12})_race\.zip", filename)
     if not match or not raw or len(raw) > MAX_ZIP:
@@ -464,6 +507,19 @@ def self_test():
         assert len(captures[-1]["payload"]["runners"])==2
     assert inspect_archive(name,archive(future=True),observed_at=datetime.fromisoformat("2026-12-15T23:00:00+09:00"))["prior_day_local_receipt"]["candidate_races"] == 1
     assert inspect_archive(name,archive(future=True),observed_at=observed)["prior_day_local_receipt"]["candidate_races"] == 0
+    local=[]
+    prior=datetime.fromisoformat("2026-12-15T23:00:00+09:00")
+    raw=archive(future=True)
+    inspect_archive(name,raw,capture_sink=local,observed_at=prior)
+    digest=hashlib.sha256(raw).hexdigest()
+    assert validate_local_prerace_capture(local[0],digest,prior)["status"]=="HOLD_LOCAL_RECEIPT_ONLY"
+    for rec,sha,clock in [(local[0],"0"*64,prior),(local[0],digest,observed),(captures[0],captures[0]["payload"]["archive_sha256"],observed)]:
+        try:
+            validate_local_prerace_capture(rec,sha,clock)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid local capture accepted")
     assert len(captures)==6 and len(captures[1]["payload"]["paybacks"])==2
     assert captures[3]["payload"]["result_fields_present"] is False and captures[4]["payload"]["banei"] is True
     from ledger_gate import classify
