@@ -49,3 +49,6 @@ Owner-attested archive: execute the approved one-time result batch with existing
 Owner-attested archive: execute the approved result-only batch save with independent readback; retain existing keys and hold unproven dates.
 
 2026-12-21: Resume approved owner archive with quota-aware reads and 100-race batches; existing ledger is audited before append.
+
+
+Owner-approved archive: read-only prior-day receipt candidate summary.
