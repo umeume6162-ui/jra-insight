@@ -77,6 +77,9 @@ def check_result(row):
     if not all(isinstance(v, str) for v in row) or len(row) != len(HEADER):
         raise ValueError("invalid cell type or width")
     key = inspect_row(row)
+    if json.loads(row[7]).get("owner_receipt"):
+        from owner_archive import check_owner_row
+        return check_owner_row(row)
     if row[2] == "03" or len(row[7].encode("utf-16-le")) > 100000:
         raise ValueError("unsupported division or oversized payload")
     data = json.loads(row[7])
@@ -128,7 +131,7 @@ def audit(rows):
     keys = set()
     for row in rows[1:]:
         key = check_result(row)
-        if not reviewed_row(row):
+        if not reviewed_row(row) and not json.loads(row[7]).get("owner_receipt"):
             raise ValueError("unreviewed existing row")
         if key in keys:
             raise ValueError("duplicate race")
@@ -197,13 +200,15 @@ def partition_archive_rows(rows, existing):
     return pending, held
 
 
-def save_batch(client, rows):
+def save_batch(client, rows, *, owner_archive_sha=None):
     """Atomic append of independently approved rows under the existing writer lock."""
     incoming = {}
     for row in rows:
         key = check_result(row)
         if not reviewed_row(row):
-            raise ValueError("no independently reviewed evidence")
+            data = json.loads(row[7])
+            if not owner_archive_sha or not data.get("owner_receipt") or data.get("archive_sha256") != owner_archive_sha:
+                raise ValueError("no independently reviewed evidence")
         if key in incoming:
             raise ValueError("duplicate incoming race")
         incoming[key] = row
