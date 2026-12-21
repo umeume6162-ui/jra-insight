@@ -36,3 +36,6 @@ Owner main marker selects Kasamatsu 2026-12-02 (9 candidate races, 96 runners) a
 The original private monthly ZIP SHA-256 was reread and independently matched for the 17 reviewed race rosters, payout checks and canonical nine-cell row fingerprints. The previous 22 allowlist entries remain unchanged. Latest read-only CI run 50464734559 / job 155712256340 reproduced all 9 Kasamatsu (96 runners) and 8 Kanazawa (68 runners) rows from the exact reviewed official PDFs; writes 0. Main CI passed. PR #117 links each successful exclusive acceptance mode to the existing verified aggregate publication. Owner approved limited formal acceptance on 2026-12-19. First requested execution is Kasamatsu 2026-12-02 only; completion requires actual write/readback and publication verification, not this request. No new schedule or prerace claim.
 
 Kasamatsu one-time run 50465101848 / job 155713327905 completed: 9 new rows, 96 runners; independent ledger readback matched all 9 full-row fingerprints, 31 total races and 357 runners. Owner-approved second requested execution is Kanazawa 2026-12-11 only. Verify the actual result independently; do not count this request as a save.
+
+
+Private Drive receipt: owner-configured repository secrets; explicit read-only receipt run, no ledger writes.
