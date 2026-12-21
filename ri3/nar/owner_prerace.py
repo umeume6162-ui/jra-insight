@@ -7,6 +7,20 @@ from ledger_gate import inspect_row
 from owner_archive import APPROVED_SHA, NAME, OBSERVED, SOURCE, RECEIPT
 
 APPROVAL = "RI3-20261221-NAR-PRERACE-OWNER-APPROVAL"
+# Only explicitly approved scopes belong here. No implicit approval from input.
+NAR_PRERACE_SCOPES = {APPROVAL: {"2026-12-21": (60, 628), "2026-12-22": (36, 398)}}
+
+def matches_scope(rows, approval):
+    days = {}
+    seen = set()
+    for row in rows:
+        if row[0] in seen or json.loads(row[7]).get("acceptance_approval") != approval:
+            return False
+        seen.add(row[0])
+        races, heads = days.get(row[1], (0, 0))
+        days[row[1]] = (races + 1, heads + int(row[4]))
+    return approval in NAR_PRERACE_SCOPES and days == NAR_PRERACE_SCOPES[approval]
+
 
 def check_prerace(row):
     key = inspect_row(row)
