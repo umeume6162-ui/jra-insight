@@ -33,3 +33,5 @@
 
 ## 2026-12-17 整理
 旧定時処理・旧V2アダプター・旧予想監査画面は現役から撤去する。過去の予想研究記録は正本およびGit履歴に保持し、RI3の新規研究実装と混在させない。
+
+2026-12-21: NAR owner archive quota recovery; resume missing keys only after ledger reconciliation.
