@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sys
+import unicodedata
 from urllib.parse import quote
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +38,38 @@ def result_quality(rows):
         counts["missing_horse_ids"] += sum(not r.get("馬ID") for r in data["runners"])
         counts["source_linkage_pending_runners"] += sum(r.get("RI3_source_linkage_pending") is True for r in data["runners"])
     return counts
+
+def join_quality(results, cards):
+    """Aggregate-only identity audit; never infer identity from a name alone."""
+    out = dict(card_races=len(cards), matched_races=0, card_runners=0,
+               matched_runners=0, missing_result_races=0, identity_holds=0)
+    def name(value):
+        return unicodedata.normalize("NFKC", str(value or "")).strip()
+    for key, row in cards.items():
+        runners = json.loads(row[7])["card"]["runners"]
+        out["card_runners"] += len(runners)
+        if key not in results:
+            out["missing_result_races"] += 1
+            continue
+        final = json.loads(results[key][7])["runners"]
+        by_number = {str(x["馬番"]): x for x in final}
+        numbers = {str(x["horse_number"]) for x in runners}
+        if len(by_number) != len(final) or len(numbers) != len(runners):
+            out["identity_holds"] += 1
+            continue
+        matched = 0
+        for x in runners:
+            y = by_number.get(str(x["horse_number"]), {})
+            if (x.get("horse_id") and str(x["horse_id"]) == str(y.get("馬ID"))
+                    and name(x.get("horse_name")) and name(x["horse_name"]) == name(y.get("馬名"))):
+                matched += 1
+        out["matched_runners"] += matched
+        if matched == len(runners) == len(final):
+            out["matched_races"] += 1
+        else:
+            out["identity_holds"] += 1
+    return out
+
 
 def status(results, cards, observed, nar):
     if observed.utcoffset() is None:
@@ -111,6 +144,7 @@ def publish():
     require_tab(reader,prerace.TAB,prerace.TAB_ID)
     results = result.Ledger.read(reader)
     cards = prerace.PreraceLedger.read(reader)
+    print(result.canonical({"status":"RI3_JRA_JOIN_AUDIT",**join_quality(results,cards)}),flush=True)
     obj = status(results,cards,datetime.now(TZ),nar_summary(reader))
     # Fixed allowlisted fields, no arbitrary source payload, URLs, IDs or secrets.
     text = json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+"\n"
@@ -156,6 +190,16 @@ def self_test():
     assert "PRIVATE" not in json.dumps(obj)
     assert not obj["scheduled_acquisition_proven"]
     assert set(obj)=={"schema","audited_at","results","prerace","scope","scheduled_acquisition_proven","result_quality","nar"}
+    def row(payload):
+        return [""] * 7 + [json.dumps(payload)]
+    card = row({"card":{"runners":[{"horse_number":1,"horse_id":"ID","horse_name":"Ａ"}]}})
+    final = row({"runners":[{"馬番":"1","馬ID":"ID","馬名":"A"}]})
+    assert join_quality({"r":final},{"r":card})["matched_races"] == 1
+    assert join_quality({},{"r":card})["missing_result_races"] == 1
+    wrong = row({"runners":[{"馬番":"1","馬ID":"","馬名":"A"}]})
+    assert join_quality({"r":wrong},{"r":card})["identity_holds"] == 1
+    duplicate = row({"runners":[{"馬番":"1","馬ID":"ID","馬名":"A"}]*2})
+    assert join_quality({"r":duplicate},{"r":card})["matched_runners"] == 0
     print("RI3_PUBLIC_STATUS_SELF_TEST_OK")
 
 
