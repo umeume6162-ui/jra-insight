@@ -740,6 +740,19 @@ def self_test():
     <td class="weight">55</td><td class="jockey">TEST</td><td class="trainer">TEST</td>
     <td class="time"></td><td class="margin"></td><td class="f_time"></td><td class="pop"></td>
     </tr></tbody></table></div></div>"""
+    surface_fixture = '<li><span class="cap">芝</span><span class="txt">良</span></li>'
+    for replacement, shape in (
+        ("", "EMPTY"),
+        (surface_fixture + '<li><span class="cap">ダート</span><span class="txt">良</span></li>', "TURF_DIRT"),
+        (surface_fixture * 2, "OTHER"),
+    ):
+        try:
+            parse_result(fixture.replace(surface_fixture, replacement), official_url, key,
+                         "2026-12-16", allow_incomplete=True)
+        except ValueError as exc:
+            assert validation_reason(exc) == "SOURCE_STRUCTURE_SURFACE_ROWS_" + shape
+        else:
+            raise AssertionError("ambiguous surface accepted")
     parsed_race, parsed_runners = parse_result(fixture,official_url,key,"2026-12-16",allow_incomplete=True)
     assert parsed_race["RI3_missing_horse_ids"] == 1 and parsed_runners[0]["馬ID"] == ""
     assert parsed_runners[0]["RI3_raw_weight"] == "未掲載" and parsed_runners[0]["RI3_corner_unparsed"]
