@@ -62,6 +62,9 @@ def validation_reason(exc):
     sections = ("RESULT_UNIT", "HEADER", "HEADER_FIELD", "RACE_NUMBER", "BABA", "SURFACE_ROWS", "SURFACE_LABEL", "WEATHER", "SURFACE_CONDITION", "RUNNER_CELL", "HORSE_LINK", "LAPS")
     for section in sections:
         reasons["Unexpected JRA result structure: " + section] = "SOURCE_STRUCTURE_" + section
+    for shape in ("EMPTY", "TURF_DIRT", "OTHER"):
+        section = "SURFACE_ROWS_" + shape
+        reasons["Unexpected JRA result structure: " + section] = "SOURCE_STRUCTURE_" + section
     return reasons.get(str(exc), "UNCLASSIFIED")
 
 
@@ -584,6 +587,8 @@ def self_test():
     assert validation_reason(ValueError("Unexpected JRA result structure: RACE_NUMBER")) == "SOURCE_STRUCTURE_RACE_NUMBER"
     assert validation_reason(ValueError("Unexpected JRA result structure: BABA")) == "SOURCE_STRUCTURE_BABA"
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_ROWS")) == "SOURCE_STRUCTURE_SURFACE_ROWS"
+    for shape in ("EMPTY", "TURF_DIRT", "OTHER"):
+        assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_ROWS_" + shape)) == "SOURCE_STRUCTURE_SURFACE_ROWS_" + shape
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_LABEL")) == "SOURCE_STRUCTURE_SURFACE_LABEL"
     assert validation_reason(ValueError("Unexpected JRA result structure: WEATHER")) == "SOURCE_STRUCTURE_WEATHER"
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_CONDITION")) == "SOURCE_STRUCTURE_SURFACE_CONDITION"
