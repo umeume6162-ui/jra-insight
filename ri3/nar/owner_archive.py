@@ -73,19 +73,19 @@ def main():
     from google.auth.transport.requests import AuthorizedSession
     from drive_intake import download_archive
     from jra_intake import Ledger
-    from result_store import read, save_batch, partition_archive_rows
+    from result_store import read_with_backoff, save_batch, partition_archive_rows
     expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
     creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         name,raw = download_archive(session,os.environ["RI3_NAR_DRIVE_FILE_ID"],expected)
     rows,held = build_rows(name,raw,expected)
     client = Ledger()
-    existing = read(client)
+    existing = read_with_backoff(client)
     pending, conflicts = partition_archive_rows(rows,existing[1:])
     # Limit request size; each batch is independently reread under the workflow lock.
     saved = 0
-    for i in range(0,len(pending),25):
-        saved += save_batch(client,pending[i:i+25],owner_archive_sha=expected)["saved"]
+    for i in range(0,len(pending),100):
+        saved += save_batch(client,pending[i:i+100],owner_archive_sha=expected)["saved"]
     print(json.dumps({"status":"NAR_OWNER_ARCHIVE_SAVED","saved":saved,"existing_keys":len(conflicts),"held":held}))
 
 if __name__ == "__main__":
