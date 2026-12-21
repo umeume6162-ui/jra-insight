@@ -5,6 +5,24 @@ from pathlib import Path
 
 from csv_intake import MAX_ZIP
 
+def drive_failure(response, phase):
+    # Only fixed reason labels, never raw API messages or credentials.
+    allowed = {"SERVICE_DISABLED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+               "accessNotConfigured", "insufficientPermissions",
+               "forbidden", "notFound", "rateLimitExceeded",
+               "userRateLimitExceeded", "dailyLimitExceeded"}
+    reason = "UNCLASSIFIED"
+    try:
+        error = response.json().get("error", {})
+        candidates = [x.get("reason") for x in error.get("details", [])
+                      if isinstance(x, dict)]
+        candidates += [x.get("reason") for x in error.get("errors", [])
+                       if isinstance(x, dict)]
+        reason = next((x for x in candidates if isinstance(x, str) and x in allowed), reason)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return RuntimeError(f"RI3_DRIVE_STOP phase={phase} http={response.status_code} reason={reason}")
+
 def download_archive(session, file_id, expected_sha):
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
         raise ValueError("invalid Drive file ID")
@@ -13,7 +31,7 @@ def download_archive(session, file_id, expected_sha):
     url = "https://www.googleapis.com/drive/v3/files/" + file_id
     with session.get(url, params={"fields":"name,size,sha256Checksum,trashed"}, timeout=30, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise RuntimeError(f"Drive metadata unavailable HTTP {response.status_code}")
+            raise drive_failure(response, "METADATA")
         meta = response.json()
     name = meta["name"]
     size = int(meta["size"])
@@ -24,7 +42,7 @@ def download_archive(session, file_id, expected_sha):
     raw = bytearray()
     with session.get(url, params={"alt":"media"}, timeout=30, stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise RuntimeError(f"Drive archive unavailable HTTP {response.status_code}")
+            raise drive_failure(response, "MEDIA")
         for chunk in response.iter_content(65536):
             raw.extend(chunk)
             if len(raw) > size:
