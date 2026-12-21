@@ -3,10 +3,11 @@ import re
 from fractions import Fraction
 from jra_research_baseline import rank_card
 
-def rank_distance(card, weight=Fraction(1, 4)):
+def rank_distance(card, weight=Fraction(0)):
     if not 0 <= weight <= 1:
         raise ValueError("weight outside [0,1]")
-    course = re.search(r"([\d,]+)メートル\((芝|ダート)", card.get("course_text", ""))
+    course_text = card.get("course_text", "")
+    course = None if "障害" in course_text or ("芝" in course_text and "ダート" in course_text) else re.search(r"([\d,]+)メートル\((芝|ダート)", course_text)
     base = {r["horse_number"]: r for r in rank_card(card)}
     for horse in card["runners"]:
         row = base[int(horse["horse_number"])]
@@ -29,12 +30,14 @@ def self_test():
         {"horse_number":1,"horse_id":"a","past_runs_text":{"1":"1着 12頭 1400芝 良","2":"4着 12頭 1400ダート 良"}},
         {"horse_number":2,"horse_id":"b","past_runs_text":{}}
     ]}
-    rows = rank_distance(card)
+    rows = rank_distance(card, Fraction(1, 4))
     assert rows[0]["distance_samples"] == 1
     assert rows[0]["distance_score"] == 1
     assert rows[0]["combined_score"] == Fraction(23,32)
     assert rows[1]["distance_score"] is None and rows[1]["imputed"]
-    assert rank_distance(card, Fraction(0))[0]["combined_score"] == Fraction(5,8)
+    assert rank_distance(card)[0]["combined_score"] == Fraction(5,8)
+    obstacle = dict(card, course_text="障害 コース:2,970メートル(芝・ダート)")
+    assert all(r["distance_score"] is None for r in rank_distance(obstacle, Fraction(1,4)))
 
 if __name__ == "__main__":
     self_test()
