@@ -39,3 +39,5 @@ Kasamatsu one-time run 50465101848 / job 155713327905 completed: 9 new rows, 96 
 
 
 Private Drive receipt: owner-configured repository secrets; explicit read-only receipt run, no ledger writes.
+
+Drive failure classification: one read-only diagnostic receipt after PR 127.
