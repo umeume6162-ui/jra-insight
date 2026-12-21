@@ -420,6 +420,15 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     if not course:
         raise ValueError("JRA course format is unsupported")
     surface_labels = result_one(nodes(header, "div", "baba"), "BABA").xpath(".//li[not(contains(@class, 'weather'))]")
+    if len(surface_labels) != 1:
+        # Fixed shape codes only; do not publish raw HTML or relax validation.
+        labels = []
+        for row in surface_labels:
+            caps = nodes(row, "span", "cap")
+            label = value(caps[0]).strip("：: ") if len(caps) == 1 else ""
+            labels.append({"芝": "TURF", "ダート": "DIRT", "障害": "JUMP"}.get(label, "OTHER"))
+        shape = "EMPTY" if not labels else "TURF_DIRT" if sorted(labels) == ["DIRT", "TURF"] else "OTHER"
+        raise ValueError("Unexpected JRA result structure: SURFACE_ROWS_" + shape)
     surface_row = result_one(surface_labels, "SURFACE_ROWS")
     surface = value(result_one(nodes(surface_row, "span", "cap"), "SURFACE_LABEL"))
     weather = value(result_one(nodes(result_one(nodes(header, "li", "weather"), "WEATHER"), "span", "txt"), "WEATHER"))

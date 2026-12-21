@@ -62,6 +62,9 @@ def validation_reason(exc):
     sections = ("RESULT_UNIT", "HEADER", "HEADER_FIELD", "RACE_NUMBER", "BABA", "SURFACE_ROWS", "SURFACE_LABEL", "WEATHER", "SURFACE_CONDITION", "RUNNER_CELL", "HORSE_LINK", "LAPS")
     for section in sections:
         reasons["Unexpected JRA result structure: " + section] = "SOURCE_STRUCTURE_" + section
+    for shape in ("EMPTY", "TURF_DIRT", "OTHER"):
+        section = "SURFACE_ROWS_" + shape
+        reasons["Unexpected JRA result structure: " + section] = "SOURCE_STRUCTURE_" + section
     return reasons.get(str(exc), "UNCLASSIFIED")
 
 
@@ -584,6 +587,8 @@ def self_test():
     assert validation_reason(ValueError("Unexpected JRA result structure: RACE_NUMBER")) == "SOURCE_STRUCTURE_RACE_NUMBER"
     assert validation_reason(ValueError("Unexpected JRA result structure: BABA")) == "SOURCE_STRUCTURE_BABA"
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_ROWS")) == "SOURCE_STRUCTURE_SURFACE_ROWS"
+    for shape in ("EMPTY", "TURF_DIRT", "OTHER"):
+        assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_ROWS_" + shape)) == "SOURCE_STRUCTURE_SURFACE_ROWS_" + shape
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_LABEL")) == "SOURCE_STRUCTURE_SURFACE_LABEL"
     assert validation_reason(ValueError("Unexpected JRA result structure: WEATHER")) == "SOURCE_STRUCTURE_WEATHER"
     assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_CONDITION")) == "SOURCE_STRUCTURE_SURFACE_CONDITION"
@@ -735,6 +740,19 @@ def self_test():
     <td class="weight">55</td><td class="jockey">TEST</td><td class="trainer">TEST</td>
     <td class="time"></td><td class="margin"></td><td class="f_time"></td><td class="pop"></td>
     </tr></tbody></table></div></div>"""
+    surface_fixture = '<li><span class="cap">芝</span><span class="txt">良</span></li>'
+    for replacement, shape in (
+        ("", "EMPTY"),
+        (surface_fixture + '<li><span class="cap">ダート</span><span class="txt">良</span></li>', "TURF_DIRT"),
+        (surface_fixture * 2, "OTHER"),
+    ):
+        try:
+            parse_result(fixture.replace(surface_fixture, replacement), official_url, key,
+                         "2026-12-16", allow_incomplete=True)
+        except ValueError as exc:
+            assert validation_reason(exc) == "SOURCE_STRUCTURE_SURFACE_ROWS_" + shape
+        else:
+            raise AssertionError("ambiguous surface accepted")
     parsed_race, parsed_runners = parse_result(fixture,official_url,key,"2026-12-16",allow_incomplete=True)
     assert parsed_race["RI3_missing_horse_ids"] == 1 and parsed_runners[0]["馬ID"] == ""
     assert parsed_runners[0]["RI3_raw_weight"] == "未掲載" and parsed_runners[0]["RI3_corner_unparsed"]
