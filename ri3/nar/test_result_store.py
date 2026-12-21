@@ -46,8 +46,8 @@ class Fake:
         self.posts += 1
         if self.mode == "lost":
             raise TimeoutError()
-        cells, = append["rows"]
-        self.rows.append([v["userEnteredValue"]["stringValue"] for v in cells["values"]])
+        for cells in append["rows"]:
+            self.rows.append([v["userEnteredValue"]["stringValue"] for v in cells["values"]])
         if self.mode == "duplicate":
             self.rows.append(self.rows[-1])
         if self.mode == "changed":
@@ -82,6 +82,25 @@ class Tests(unittest.TestCase):
                 with self.assertRaises((RuntimeError,ValueError)):
                     store.save(client,row)
                 self.assertEqual(client.posts,0 if mode in ("wrong","race") else 1)
+
+    def test_batch(self):
+        rows = [fixture(1), fixture(2)]
+        with patch.object(store, "REVIEWED_ROWS", {store.fingerprint(r) for r in rows}):
+            for mode in ("ok","timeout"):
+                client = Fake(mode)
+                self.assertEqual(store.save_batch(client, rows)["saved"], 2)
+                self.assertEqual(store.save_batch(client, rows)["replayed"], 2)
+                self.assertEqual(client.posts, 1)
+            for mode in ("lost","offline","duplicate","changed","wrong","race"):
+                client = Fake(mode)
+                with self.assertRaises((ValueError,RuntimeError)):
+                    store.save_batch(client, rows)
+                self.assertEqual(client.posts, 0 if mode in ("wrong","race") else 1)
+            client = Fake()
+            for invalid in ([rows[0],rows[0]], [rows[0],fixture(3)]):
+                with self.assertRaises(ValueError):
+                    store.save_batch(client, invalid)
+            self.assertEqual(client.posts,0)
 
     def test_corruption(self):
         for i, value in [(0,"wrong"),(5,fixture(2)[5]),(6,"2026-11-29T00:00:00+09:00"),(8,"x")]:
