@@ -200,6 +200,20 @@ def partition_archive_rows(rows, existing):
     return pending, held
 
 
+def read_with_backoff(client):
+    """Retry only read operations on explicit quota rejection."""
+    import time
+    for delay in (0, 15, 30, 60, 120):
+        if delay:
+            time.sleep(delay)
+        try:
+            return read(client)
+        except RuntimeError as exc:
+            if "Sheets GET HTTP 429" not in str(exc):
+                raise
+    raise RuntimeError("Sheets GET HTTP 429 after bounded read retries")
+
+
 def save_batch(client, rows, *, owner_archive_sha=None):
     """Atomic append of independently approved rows under the existing writer lock."""
     incoming = {}
@@ -212,7 +226,7 @@ def save_batch(client, rows, *, owner_archive_sha=None):
         if key in incoming:
             raise ValueError("duplicate incoming race")
         incoming[key] = row
-    before = read(client)
+    before = read_with_backoff(client)
     existing = {row[0]: row for row in before[1:]}
     pending = []
     for key, row in incoming.items():
@@ -223,7 +237,7 @@ def save_batch(client, rows, *, owner_archive_sha=None):
             pending.append(row)
     if not pending:
         return {"saved":0, "replayed":len(incoming), "status":"IDENTICAL_REPLAY"}
-    if read(client) != before:
+    if read_with_backoff(client) != before:
         raise RuntimeError("ledger changed before append")
     request = {"appendCells":{"sheetId":TAB_ID,"fields":"userEnteredValue",
                "rows":[{"values":[{"userEnteredValue":{"stringValue":v}} for v in row]}
@@ -234,7 +248,7 @@ def save_batch(client, rows, *, owner_archive_sha=None):
     except Exception:
         uncertain = True
     try:
-        after = read(client)
+        after = read_with_backoff(client)
     except Exception as exc:
         raise RuntimeError("readback unavailable; reconcile before retry") from exc
     if after != before + pending:
