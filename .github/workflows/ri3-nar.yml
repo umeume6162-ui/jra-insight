@@ -30,6 +30,7 @@ jobs:
       - run: python ri3/nar/test_owner_prerace.py
       - run: python ri3/nar/research_weight.py
       - run: python -m py_compile ri3/nar/drive_intake.py
+      - run: python ri3/nar/drive_intake.py self-test
   audit:
     needs: test
     if: >-
