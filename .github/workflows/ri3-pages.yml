@@ -92,3 +92,44 @@ jobs:
         id: deployment
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify actual public delivery against staged files
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import time
+          import urllib.request
+          from urllib.parse import urlsplit
+
+          base = os.environ["PAGE_URL"].rstrip("/") + "/"
+          parsed = urlsplit(base)
+          if (parsed.scheme, parsed.hostname, parsed.path) != ("https", "umeume6162-ui.github.io", "/jra-insight/") or parsed.query or parsed.fragment or parsed.username or parsed.password or parsed.port:
+              raise SystemExit("RI3_PUBLIC_URL_UNEXPECTED")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          names = ("index.html", "status.js", "public-status.json")
+          expected = {name: pathlib.Path("_site", name).read_bytes() for name in names}
+          for attempt in range(5):
+              try:
+                  for name in names:
+                      request = urllib.request.Request(base + name, headers={"Cache-Control": "no-cache"})
+                      with opener.open(request, timeout=5) as response:
+                          actual = response.read(len(expected[name]) + 1)
+                      if actual != expected[name]:
+                          raise ValueError("public content mismatch")
+                  for name in names:
+                      print("RI3_PUBLIC_DELIVERY_VERIFIED", name, hashlib.sha256(expected[name]).hexdigest())
+                  break
+              except (OSError, ValueError):
+                  if attempt == 4:
+                      raise SystemExit("RI3_PUBLIC_DELIVERY_UNVERIFIED") from None
+                  time.sleep(5)
+          PY
+
