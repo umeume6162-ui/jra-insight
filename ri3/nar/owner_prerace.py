@@ -50,3 +50,30 @@ def build_rows(name, raw, expected_sha):
         check_prerace(row)
         rows.append(row)
     return rows
+
+def summarize_archive(name, raw, expected_sha):
+    """Counts only; never opens a ledger or authorizes formal acceptance."""
+    rows = build_rows(name, raw, expected_sha)
+    days = {}
+    for row in rows:
+        bucket = days.setdefault(row[1], {"races":0,"runners":0})
+        bucket["races"] += 1
+        bucket["runners"] += int(row[4])
+    return {"status":"HOLD_LOCAL_RECEIPT_ONLY","races":len(rows),
+            "runners":sum(int(r[4]) for r in rows),"days":days,"writes":0}
+
+def main():
+    import os
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import AuthorizedSession
+    from drive_intake import download_archive
+    expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
+    creds = service_account.Credentials.from_service_account_info(
+        json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
+        scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    with AuthorizedSession(creds) as session:
+        name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
+    print(json.dumps(summarize_archive(name, raw, expected),sort_keys=True))
+
+if __name__ == "__main__":
+    main()
