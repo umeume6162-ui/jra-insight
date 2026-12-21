@@ -80,8 +80,7 @@ def status(results, cards, observed, nar):
             "result_quality":result_quality(results),
             "prerace":counts(cards),
             "nar":nar,
-            "scope":"RI3_VERIFIED_LEDGER_COUNTS_ONLY",
-            "scheduled_acquisition_proven":False}
+            "scope":"RI3_VERIFIED_LEDGER_COUNTS_ONLY"}
 
 
 def require_tab(ledger, name, tab_id):
@@ -140,8 +139,7 @@ def nar_summary(reader):
                 prerace_counts = {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":c}
     except Exception:
         print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
-    return {"results":result_counts, "prerace":prerace_counts,
-            "scheduled_acquisition_proven":False}
+    return {"results":result_counts, "prerace":prerace_counts}
 
 
 def publish():
@@ -201,8 +199,7 @@ def self_test():
     assert obj["prerace"]=={"verified_races":0,"verified_runners":0}
     assert obj["result_quality"]=={"legacy_recorded_races":1,"official_capture_races":0,"prior_unclassified_races":0,"missing_horse_ids":1,"source_linkage_pending_runners":0}
     assert "PRIVATE" not in json.dumps(obj)
-    assert not obj["scheduled_acquisition_proven"]
-    assert set(obj)=={"schema","audited_at","results","prerace","scope","scheduled_acquisition_proven","result_quality","nar"}
+    assert set(obj)=={"schema","audited_at","results","prerace","scope","result_quality","nar"}
     def row(payload):
         return [""] * 7 + [json.dumps(payload)]
     card = row({"card":{"runners":[{"horse_number":1,"horse_id":"ID","horse_name":"Ａ"}]}})
