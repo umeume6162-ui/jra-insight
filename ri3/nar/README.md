@@ -45,3 +45,5 @@ Drive failure classification: one read-only diagnostic receipt after PR 127.
 Owner reports Drive API enabled; verify private receipt once without ledger writes.
 
 Owner-attested archive: execute the approved one-time result batch with existing writer lock and independent readback; publish aggregate audit only after success.
+
+Owner-attested archive: execute the approved result-only batch save with independent readback; retain existing keys and hold unproven dates.
