@@ -6,11 +6,16 @@ from csv_intake import inspect_archive, validate_local_prerace_capture
 from ledger_gate import inspect_row
 from owner_archive import APPROVED_SHA, NAME, OBSERVED, SOURCE, RECEIPT
 
+APPROVAL = "RI3-20261221-NAR-PRERACE-OWNER-APPROVAL"
+
 def check_prerace(row):
     key = inspect_row(row)
     data = json.loads(row[7])
     if (row[5] != SOURCE or row[6] != OBSERVED or
             data.get("owner_receipt") != RECEIPT or
+            data.get("acceptance_approval") != APPROVAL or
+            data.get("research_eligible") is not False or
+            data.get("provenance") != "owner_attested_prior_day_receipt" or
             data.get("direct_provider_acquisition_proven") is not False or
             len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
@@ -43,6 +48,8 @@ def build_rows(name, raw, expected_sha):
             continue
         data = {"race_id":key, "owner_receipt":RECEIPT,
                 "direct_provider_acquisition_proven":False,
+                "acceptance_approval":APPROVAL, "research_eligible":False,
+                "provenance":"owner_attested_prior_day_receipt",
                 "capture":record,
                 "runners":[{"horse_number":int(h["馬番"]), "horse_name":h["馬名"].strip()} for h in p["runners"]]}
         payload = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
@@ -73,7 +80,11 @@ def main():
         scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
-    print(json.dumps(summarize_archive(name, raw, expected),sort_keys=True))
+    import sys
+    if not sys.argv[1:]:
+        print(json.dumps(summarize_archive(name, raw, expected),sort_keys=True))
+    else:
+        raise ValueError("unknown mode")
 
 if __name__ == "__main__":
     main()
