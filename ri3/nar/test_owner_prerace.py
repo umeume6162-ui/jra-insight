@@ -26,6 +26,15 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(a.check_prerace(rows[0]),p["race_id"])
             with self.assertRaises(ValueError):
                 a.build_rows(a.NAME,b"changed",sha)
+            with self.assertRaises(ValueError):
+                a.build_rows(a.NAME,raw,sha,approval="UNKNOWN")
+            altered = rows[0][:]
+            data = json.loads(altered[7])
+            data["acceptance_approval"] = "UNKNOWN"
+            altered[7] = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            altered[8] = hashlib.sha256(altered[7].encode()).hexdigest()
+            with self.assertRaises(ValueError):
+                a.check_prerace(altered)
             p["runners"][0]["着順"]="1"
             self.assertEqual(a.build_rows(a.NAME,raw,sha),[])
 if __name__=="__main__":
