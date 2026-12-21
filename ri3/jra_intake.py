@@ -59,6 +59,9 @@ def validation_reason(exc):
         "invalid observation time": "OBSERVATION_TIME",
         "payload exceeds safe cell size": "PAYLOAD_SIZE",
     }
+    sections = ("RESULT_UNIT", "HEADER", "HEADER_FIELD", "RACE_NUMBER", "BABA", "SURFACE_ROWS", "SURFACE_LABEL", "WEATHER", "SURFACE_CONDITION", "RUNNER_CELL", "HORSE_LINK", "LAPS")
+    for section in sections:
+        reasons["Unexpected JRA result structure: " + section] = "SOURCE_STRUCTURE_" + section
     return reasons.get(str(exc), "UNCLASSIFIED")
 
 
@@ -575,6 +578,19 @@ def run_horse_ids(intent):
 def self_test():
     from jra_source import source_stop_self_test
     source_stop_self_test()
+    assert validation_reason(ValueError("Unexpected JRA result structure: RESULT_UNIT")) == "SOURCE_STRUCTURE_RESULT_UNIT"
+    assert validation_reason(ValueError("Unexpected JRA result structure: HEADER")) == "SOURCE_STRUCTURE_HEADER"
+    assert validation_reason(ValueError("Unexpected JRA result structure: HEADER_FIELD")) == "SOURCE_STRUCTURE_HEADER_FIELD"
+    assert validation_reason(ValueError("Unexpected JRA result structure: RACE_NUMBER")) == "SOURCE_STRUCTURE_RACE_NUMBER"
+    assert validation_reason(ValueError("Unexpected JRA result structure: BABA")) == "SOURCE_STRUCTURE_BABA"
+    assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_ROWS")) == "SOURCE_STRUCTURE_SURFACE_ROWS"
+    assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_LABEL")) == "SOURCE_STRUCTURE_SURFACE_LABEL"
+    assert validation_reason(ValueError("Unexpected JRA result structure: WEATHER")) == "SOURCE_STRUCTURE_WEATHER"
+    assert validation_reason(ValueError("Unexpected JRA result structure: SURFACE_CONDITION")) == "SOURCE_STRUCTURE_SURFACE_CONDITION"
+    assert validation_reason(ValueError("Unexpected JRA result structure: RUNNER_CELL")) == "SOURCE_STRUCTURE_RUNNER_CELL"
+    assert validation_reason(ValueError("Unexpected JRA result structure: HORSE_LINK")) == "SOURCE_STRUCTURE_HORSE_LINK"
+    assert validation_reason(ValueError("Unexpected JRA result structure: LAPS")) == "SOURCE_STRUCTURE_LAPS"
+    assert validation_reason(ValueError("Unexpected JRA result structure: secret")) == "UNCLASSIFIED"
     assert validation_reason(ValueError("JRA result runner numbers are incomplete")) == "RUNNER_NUMBERING"
     assert validation_reason(ValueError("Missing result placing or status")) == "PLACING_OR_STATUS"
     assert validation_reason(ValueError("JRA result has no completed winning time")) == "WINNING_TIME"
