@@ -178,6 +178,25 @@ def save(client, row):
     return "VERIFIED_AFTER_UNKNOWN_RESPONSE" if uncertain else "VERIFIED_SAVED"
 
 
+def partition_archive_rows(rows, existing):
+    """Separate new keys from existing keys without replacing official history.
+    Receipt classification only; does not grant formal acceptance.
+    """
+    existing_keys = {row[0] for row in existing}
+    seen = set()
+    pending, held = [], []
+    for row in rows:
+        key = inspect_row(row)
+        if key in seen:
+            raise ValueError("duplicate incoming race")
+        seen.add(key)
+        if key in existing_keys:
+            held.append(row)
+        else:
+            pending.append(row)
+    return pending, held
+
+
 def save_batch(client, rows):
     """Atomic append of independently approved rows under the existing writer lock."""
     incoming = {}

@@ -83,6 +83,15 @@ class Tests(unittest.TestCase):
                     store.save(client,row)
                 self.assertEqual(client.posts,0 if mode in ("wrong","race") else 1)
 
+    def test_archive_partition(self):
+        first, second = fixture(1), fixture(2)
+        pending, held = store.partition_archive_rows([first,second], [first])
+        self.assertEqual(pending,[second])
+        self.assertEqual(held,[first])
+        with self.assertRaises(ValueError):
+            store.partition_archive_rows([first,first], [])
+        self.assertEqual(store.partition_archive_rows([], [first]), ([],[]))
+
     def test_batch(self):
         rows = [fixture(1), fixture(2)]
         with patch.object(store, "REVIEWED_ROWS", {store.fingerprint(r) for r in rows}):
