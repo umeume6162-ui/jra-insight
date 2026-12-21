@@ -178,6 +178,47 @@ def save(client, row):
     return "VERIFIED_AFTER_UNKNOWN_RESPONSE" if uncertain else "VERIFIED_SAVED"
 
 
+def save_batch(client, rows):
+    """Atomic append of independently approved rows under the existing writer lock."""
+    incoming = {}
+    for row in rows:
+        key = check_result(row)
+        if not reviewed_row(row):
+            raise ValueError("no independently reviewed evidence")
+        if key in incoming:
+            raise ValueError("duplicate incoming race")
+        incoming[key] = row
+    before = read(client)
+    existing = {row[0]: row for row in before[1:]}
+    pending = []
+    for key, row in incoming.items():
+        if key in existing:
+            if existing[key] != row:
+                raise ValueError("conflicting race")
+        else:
+            pending.append(row)
+    if not pending:
+        return {"saved":0, "replayed":len(incoming), "status":"IDENTICAL_REPLAY"}
+    if read(client) != before:
+        raise RuntimeError("ledger changed before append")
+    request = {"appendCells":{"sheetId":TAB_ID,"fields":"userEnteredValue",
+               "rows":[{"values":[{"userEnteredValue":{"stringValue":v}} for v in row]}
+                       for row in pending]}}
+    uncertain = False
+    try:
+        client.request("POST", ":batchUpdate", json={"requests":[request]})
+    except Exception:
+        uncertain = True
+    try:
+        after = read(client)
+    except Exception as exc:
+        raise RuntimeError("readback unavailable; reconcile before retry") from exc
+    if after != before + pending:
+        raise RuntimeError("readback mismatch; reconcile before retry")
+    return {"saved":len(pending),"replayed":len(incoming)-len(pending),
+            "status":"VERIFIED_AFTER_UNKNOWN_RESPONSE" if uncertain else "VERIFIED_SAVED"}
+
+
 def live_audit():
     import os
     from google.oauth2 import service_account
