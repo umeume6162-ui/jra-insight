@@ -241,3 +241,31 @@ jobs:
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
           RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
         run: python ri3/nar/owner_archive.py
+
+  owner-prerace-receipt:
+    needs: test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      contains(github.event.head_commit.message, '[ri3-nar-prerace-receipt]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-owner-save]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-accept-') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-probe-') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-readback]') &&
+      !contains(github.event.head_commit.message, '[ri3-nar-drive-receipt]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install google-auth requests
+      - name: Read private archive and summarize held candidates only
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
+          RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
+        run: python ri3/nar/owner_prerace.py
