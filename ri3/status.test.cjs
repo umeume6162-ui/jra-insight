@@ -22,3 +22,5 @@ test("quality panel clears on failed refresh without stale values",async()=>{
   assert.equal(elements["quality-official"].textContent,"1R");assert.equal(elements["quality-id-rate"].textContent,"75.0%");assert.equal(elements.refresh.disabled,false);
   fail=true;await elements.refresh.click();assert.equal(elements["quality-official"].textContent,"—");assert.equal(elements["quality-id-rate"].textContent,"—");assert.equal(elements["quality-id-detail"].textContent,"");assert.equal(elements["quality-state"].textContent,"品質集計は未確認");assert.equal(elements.refresh.disabled,false);
 });
+
+ test("Only complete owner-approved NAR receipt counts are accepted",()=>{const limited={audit_state:"LIMITED_RECEIPT_VERIFIED",counts:{verified_races:96,verified_runners:1026}};assert.equal(validateStatus({...base,nar:{...nar,prerace:limited}},now).nar.prerace.counts.verified_runners,1026);for(const a of [{...limited,counts:{verified_races:95,verified_runners:1015}},{...limited,counts:null},{...limited,audit_state:"VERIFIED"}])assert.throws(()=>validateStatus({...base,nar:{...nar,prerace:a}},now));assert.throws(()=>validateStatus({...base,nar:{...nar,results:limited}},now));});
