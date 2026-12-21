@@ -392,15 +392,20 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     from lxml import html
     token = validate_result_pair(url, mobile_result_url)
     root = html.fromstring(document)
-    result = one(nodes(root, "div", "race_result_unit"))
-    header = one(nodes(result, "div", "race_header"))
+    def result_one(matches, section):
+        if len(matches) != 1:
+            raise ValueError("Unexpected JRA result structure: " + section)
+        return matches[0]
+
+    result = result_one(nodes(root, "div", "race_result_unit"), "RESULT_UNIT")
+    header = result_one(nodes(result, "div", "race_header"), "HEADER")
 
     def header_value(cls):
-        return value(one(nodes(header, "*", cls)))
+        return value(result_one(nodes(header, "*", cls), "HEADER_FIELD"))
 
     day = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日（[^）]+） (\d+)回(\D+)(\d+)日",
                        header_value("date"))
-    number = re.fullmatch(r"(\d+)レース", one(nodes(header, "div", "race_number")).xpath("string(./img/@alt)"))
+    number = re.fullmatch(r"(\d+)レース", result_one(nodes(header, "div", "race_number"), "RACE_NUMBER").xpath("string(./img/@alt)"))
     if not day or not number or day[5] not in TRACKS:
         raise ValueError("JRA page is missing the expected race identity")
     event = date(int(day[1]), int(day[2]), int(day[3]))
@@ -414,11 +419,11 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     course = re.fullmatch(r"コース：([\d,]+)メートル（(.+)）", header_value("course"))
     if not course:
         raise ValueError("JRA course format is unsupported")
-    surface_labels = one(nodes(header, "div", "baba")).xpath(".//li[not(contains(@class, 'weather'))]")
-    surface_row = one(surface_labels)
-    surface = value(one(nodes(surface_row, "span", "cap")))
-    weather = value(one(nodes(one(nodes(header, "li", "weather")), "span", "txt")))
-    condition = value(one(nodes(surface_row, "span", "txt")))
+    surface_labels = result_one(nodes(header, "div", "baba"), "BABA").xpath(".//li[not(contains(@class, 'weather'))]")
+    surface_row = result_one(surface_labels, "SURFACE_ROWS")
+    surface = value(result_one(nodes(surface_row, "span", "cap"), "SURFACE_LABEL"))
+    weather = value(result_one(nodes(result_one(nodes(header, "li", "weather"), "WEATHER"), "span", "txt"), "WEATHER"))
+    condition = value(result_one(nodes(surface_row, "span", "txt"), "SURFACE_CONDITION"))
     distance = int(course[1].replace(",", ""))
 
     runners = []
@@ -428,14 +433,14 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
             matches = nodes(row, "td", cls)
             if not matches and allow_incomplete and cls not in {"num", "horse", "place"}:
                 return html.Element("td")
-            return one(matches)
+            return result_one(matches, "RUNNER_CELL")
 
         horse_number = int(value(cell("num")))
         horse = cell("horse")
         # Blinkers and similar official display icons wrap the horse link in div.horse.
         # Accept exactly one link in either documented layout; profile_id still validates it.
         links = horse.xpath('./a | ./div[contains(concat(" ", normalize-space(@class), " "), " horse ")]/a')
-        name = value(one(links)) if links else value(horse)
+        name = value(result_one(links, "HORSE_LINK")) if links else value(horse)
         try:
             horse_id = profile_id(url, one(links)) if links else ""
         except ValueError:
@@ -525,7 +530,7 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
         raise ValueError("JRA result has no completed winning time")
 
     laps = root.xpath('.//th[normalize-space(.)="ハロンタイム"]/following-sibling::td[1]')
-    lap_text = value(one(laps)) if laps else ""
+    lap_text = value(result_one(laps, "LAPS")) if laps else ""
     lap_times = [Decimal(part) for part in re.findall(r"\d+\.\d", lap_text)]
     rule = header_value("rule")
     race = {
