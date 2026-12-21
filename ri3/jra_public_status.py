@@ -16,10 +16,7 @@ import jra_prerace_ledger as prerace
 sys.path.append(str(Path(__file__).with_name("nar")))
 import result_store as nar_result
 import prerace_store as nar_prerace
-from owner_prerace import APPROVAL
-
-# Explicit approved receipt scopes; new entries require separate owner approval.
-NAR_PRERACE_SCOPES = {APPROVAL: {"2026-12-21": (60, 628), "2026-12-22": (36, 398)}}
+from owner_prerace import APPROVAL, NAR_PRERACE_SCOPES, matches_scope
 
 TZ = ZoneInfo("Asia/Tokyo")
 DEST = Path(__file__).with_name("public-status.json")
@@ -117,11 +114,9 @@ def approved_prerace_scopes(rows):
         approval = json.loads(row[7]).get("acceptance_approval")
         if approval not in NAR_PRERACE_SCOPES:
             return False
-        days = groups.setdefault(approval, {})
-        races, heads = days.get(row[1], (0, 0))
-        days[row[1]] = (races + 1, heads + int(row[4]))
-    return bool(groups) and all(days == NAR_PRERACE_SCOPES[key]
-                                for key, days in groups.items())
+        groups.setdefault(approval, []).append(row)
+    return bool(groups) and all(matches_scope(group, key)
+                                for key, group in groups.items())
 
 
 def nar_summary(reader):
