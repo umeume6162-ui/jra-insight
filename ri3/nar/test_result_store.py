@@ -92,6 +92,18 @@ class Tests(unittest.TestCase):
             store.partition_archive_rows([first,first], [])
         self.assertEqual(store.partition_archive_rows([], [first]), ([],[]))
 
+    def test_quota_read_retry(self):
+        client = Fake()
+        with patch.object(store, "read", side_effect=[RuntimeError("Sheets GET HTTP 429"), [list(store.HEADER)]]) as read, patch("time.sleep") as sleep:
+            self.assertEqual(store.read_with_backoff(client), [list(store.HEADER)])
+            self.assertEqual(read.call_count, 2)
+            sleep.assert_called_once_with(15)
+        self.assertEqual(client.posts, 0)
+        with patch.object(store, "read", side_effect=RuntimeError("Sheets GET HTTP 403")) as read:
+            with self.assertRaises(RuntimeError):
+                store.read_with_backoff(client)
+            self.assertEqual(read.call_count, 1)
+
     def test_batch(self):
         rows = [fixture(1), fixture(2)]
         with patch.object(store, "REVIEWED_ROWS", {store.fingerprint(r) for r in rows}):
