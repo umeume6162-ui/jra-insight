@@ -753,6 +753,22 @@ def self_test():
             assert validation_reason(exc) == "SOURCE_STRUCTURE_SURFACE_ROWS_" + shape
         else:
             raise AssertionError("ambiguous surface accepted")
+    obstacle_fixture = fixture.replace("3歳以上</div>", "障害3歳以上</div>").replace(
+        surface_fixture, surface_fixture + '<li><span class="cap">ダート</span><span class="txt">重</span></li>')
+    obstacle_race, obstacle_runners = parse_result(obstacle_fixture, official_url, key,
+                                                   "2026-12-16", allow_incomplete=True)
+    assert obstacle_race["芝ダート障害"] == "障害"
+    assert obstacle_race["馬場状態"] == "芝:良／ダート:重"
+    assert obstacle_race["RI3_surface_conditions"] == {"芝": "良", "ダート": "重"}
+    row_for(key, official_url, obstacle_race, obstacle_runners, stamp)
+    for invalid in (obstacle_fixture.replace(">重</span>", ">未知</span>"),
+                    obstacle_fixture.replace(">重</span>", "></span>")):
+        try:
+            parse_result(invalid, official_url, key, "2026-12-16", allow_incomplete=True)
+        except ValueError as exc:
+            assert validation_reason(exc) == "SOURCE_STRUCTURE_SURFACE_CONDITION"
+        else:
+            raise AssertionError("invalid obstacle surface condition accepted")
     parsed_race, parsed_runners = parse_result(fixture,official_url,key,"2026-12-16",allow_incomplete=True)
     assert parsed_race["RI3_missing_horse_ids"] == 1 and parsed_runners[0]["馬ID"] == ""
     assert parsed_runners[0]["RI3_raw_weight"] == "未掲載" and parsed_runners[0]["RI3_corner_unparsed"]
