@@ -16,7 +16,10 @@ import jra_prerace_ledger as prerace
 sys.path.append(str(Path(__file__).with_name("nar")))
 import result_store as nar_result
 import prerace_store as nar_prerace
-from collections import Counter
+from owner_prerace import APPROVAL
+
+# Explicit approved receipt scopes; new entries require separate owner approval.
+NAR_PRERACE_SCOPES = {APPROVAL: {"2026-12-21": (60, 628), "2026-12-22": (36, 398)}}
 
 TZ = ZoneInfo("Asia/Tokyo")
 DEST = Path(__file__).with_name("public-status.json")
@@ -107,6 +110,20 @@ class ReadOnlyLedger(result.Ledger):
         return super().request(method, suffix, **kwargs)
 
 
+def approved_prerace_scopes(rows):
+    # Called only after the existing private ledger validator succeeds.
+    groups = {}
+    for row in rows:
+        approval = json.loads(row[7]).get("acceptance_approval")
+        if approval not in NAR_PRERACE_SCOPES:
+            return False
+        days = groups.setdefault(approval, {})
+        races, heads = days.get(row[1], (0, 0))
+        days[row[1]] = (races + 1, heads + int(row[4]))
+    return bool(groups) and all(days == NAR_PRERACE_SCOPES[key]
+                                for key, days in groups.items())
+
+
 def nar_summary(reader):
     result_counts = {"audit_state":"UNVERIFIED", "counts":None}
     prerace_counts = {"audit_state":"UNVERIFIED", "counts":None}
@@ -124,13 +141,7 @@ def nar_summary(reader):
                               "counts":{"verified_races":0,"verified_runners":0}}
         else:
             c = counts({row[0]:row for row in rows[1:]})
-            days = Counter(row[1] for row in rows[1:])
-            heads = Counter()
-            for row in rows[1:]:
-                heads[row[1]] += int(row[4])
-            if (days == {"2026-12-21":60,"2026-12-22":36} and
-                    heads == {"2026-12-21":628,"2026-12-22":398} and
-                    c == {"verified_races":96,"verified_runners":1026}):
+            if approved_prerace_scopes(rows[1:]):
                 prerace_counts = {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":c}
     except Exception:
         print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
@@ -178,11 +189,18 @@ def self_test():
     fixture = [list(nar_result.HEADER)]
     for day, total, heads in [("2026-12-21",60,628),("2026-12-22",36,398)]:
         quotient, rem = divmod(heads,total)
-        fixture.extend([[day+"-"+str(i),day,"","",""+str(quotient+(i<rem))] for i in range(total)])
+        fixture.extend([[day+"-"+str(i),day,"","",""+str(quotient+(i<rem)),"","",json.dumps({"acceptance_approval":APPROVAL})] for i in range(total)])
     with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture):
         assert nar_summary(Fake())["prerace"] == {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":{"verified_races":96,"verified_runners":1026}}
     with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture[:-1]):
         assert nar_summary(Fake())["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
+    unknown = [row[:] for row in fixture[1:]]
+    unknown[0][7] = json.dumps({"acceptance_approval":"UNKNOWN"})
+    assert not approved_prerace_scopes(unknown)
+    with patch.dict(NAR_PRERACE_SCOPES, {"SYNTHETIC": {"2026-12-23": (1, 2)}}):
+        extra = ["synthetic","2026-12-23","","","2","","",json.dumps({"acceptance_approval":"SYNTHETIC"})]
+        assert approved_prerace_scopes(fixture[1:] + [extra])
+        assert not approved_prerace_scopes(fixture[1:] + [extra, extra])
     obj=status(r,{},datetime(2026,12,15,23,0,tzinfo=TZ),n)
     assert obj["results"]=={"verified_races":1,"verified_runners":8}
     assert obj["prerace"]=={"verified_races":0,"verified_runners":0}
