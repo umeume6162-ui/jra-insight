@@ -2,11 +2,11 @@ name: RI3 research tests
 on:
   push:
     paths:
-      - 'ri3/jra_research_baseline.py'
+      - 'ri3/jra_research_*.py'
       - '.github/workflows/ri3-research.yml'
   pull_request:
     paths:
-      - 'ri3/jra_research_baseline.py'
+      - 'ri3/jra_research_*.py'
       - '.github/workflows/ri3-research.yml'
 permissions:
   contents: read
@@ -20,3 +20,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python ri3/jra_research_baseline.py
+
+      - run: python ri3/jra_research_distance.py
