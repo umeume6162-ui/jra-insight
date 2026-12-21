@@ -14,6 +14,8 @@ import jra_prerace_ledger as prerace
 # Existing NAR validator is also used by its private writer; do not duplicate it.
 sys.path.append(str(Path(__file__).with_name("nar")))
 import result_store as nar_result
+import prerace_store as nar_prerace
+from collections import Counter
 
 TZ = ZoneInfo("Asia/Tokyo")
 DEST = Path(__file__).with_name("public-status.json")
@@ -83,14 +85,20 @@ def nar_summary(reader):
         # No source content or exception detail is emitted. JRA can still publish.
         print("RI3_NAR_RESULT_AUDIT_UNVERIFIED", flush=True)
     try:
-        require_tab(reader,"RI3_NAR_PRERACE",73150005)
-        path = "/values/" + quote("'RI3_NAR_PRERACE'!A:I", safe="")
-        rows = reader.request("GET", path, params={"valueRenderOption":"FORMULA"}).get("values", [])
-        # Only an exact header-only ledger is established here; no formal
-        # NAR prerace validator exists yet, so nonempty rows are never counted.
-        if rows == [list(nar_result.HEADER)]:
+        rows = nar_prerace.read(reader)
+        if len(rows) == 1:
             prerace_counts = {"audit_state":"HEADER_ONLY",
                               "counts":{"verified_races":0,"verified_runners":0}}
+        else:
+            c = counts({row[0]:row for row in rows[1:]})
+            days = Counter(row[1] for row in rows[1:])
+            heads = Counter()
+            for row in rows[1:]:
+                heads[row[1]] += int(row[4])
+            if (days == {"2026-12-21":60,"2026-12-22":36} and
+                    heads == {"2026-12-21":628,"2026-12-22":398} and
+                    c == {"verified_races":96,"verified_runners":1026}):
+                prerace_counts = {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":c}
     except Exception:
         print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
     return {"results":result_counts, "prerace":prerace_counts,
@@ -133,6 +141,14 @@ def self_test():
             return {"values":[list(nar_result.HEADER),["PRIVATE_UNVERIFIED"]]}
     with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]):
         assert nar_summary(Nonempty())["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
+    fixture = [list(nar_result.HEADER)]
+    for day, total, heads in [("2026-12-21",60,628),("2026-12-22",36,398)]:
+        quotient, rem = divmod(heads,total)
+        fixture.extend([[day+"-"+str(i),day,"","",""+str(quotient+(i<rem))] for i in range(total)])
+    with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture):
+        assert nar_summary(Fake())["prerace"] == {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":{"verified_races":96,"verified_runners":1026}}
+    with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture[:-1]):
+        assert nar_summary(Fake())["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
     obj=status(r,{},datetime(2026,12,15,23,0,tzinfo=TZ),n)
     assert obj["results"]=={"verified_races":1,"verified_runners":8}
     assert obj["prerace"]=={"verified_races":0,"verified_runners":0}
