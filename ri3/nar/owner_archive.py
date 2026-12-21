@@ -6,6 +6,7 @@ from csv_intake import inspect_archive, TRACKS, HEADERS
 from ledger_gate import inspect_row
 
 RECEIPT = "RI3-20261221-NAR-OWNER-PROVENANCE"
+APPROVED_SHA = "ec3efd670b1db8da0b2a65eee5fc1cc0a13acc210d30f633a4188a3f10975871"
 NAME = "202612_1797699657_race.zip"
 OBSERVED = "2026-12-20T18:50:37+09:00"
 SOURCE = "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12"
@@ -17,8 +18,7 @@ def check_owner_row(row):
             or row[5] != SOURCE or row[6] != OBSERVED or row[1] >= OBSERVED[:10]
             or len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
-    import re
-    if not re.fullmatch("[0-9a-f]{64}", data.get("archive_sha256","")):
+    if data.get("archive_sha256") != APPROVED_SHA:
         raise ValueError("archive hash missing")
     race = data["race"]
     def identity(csv):
@@ -41,7 +41,7 @@ def check_owner_row(row):
     return key
 
 def build_rows(name, raw, expected_sha):
-    if name != NAME or hashlib.sha256(raw).hexdigest() != expected_sha:
+    if name != NAME or expected_sha != APPROVED_SHA or hashlib.sha256(raw).hexdigest() != expected_sha:
         raise ValueError("unapproved archive")
     captures = []
     inspect_archive(name,raw,capture_sink=captures,observed_at=datetime.fromisoformat(OBSERVED))
