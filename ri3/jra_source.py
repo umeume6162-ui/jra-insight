@@ -420,19 +420,31 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
     if not course:
         raise ValueError("JRA course format is unsupported")
     surface_labels = result_one(nodes(header, "div", "baba"), "BABA").xpath(".//li[not(contains(@class, 'weather'))]")
+    surface_conditions = None
     if len(surface_labels) != 1:
-        # Fixed shape codes only; do not publish raw HTML or relax validation.
         labels = []
         for row in surface_labels:
             caps = nodes(row, "span", "cap")
             label = value(caps[0]).strip("：: ") if len(caps) == 1 else ""
             labels.append({"芝": "TURF", "ダート": "DIRT", "障害": "JUMP"}.get(label, "OTHER"))
         shape = "EMPTY" if not labels else "TURF_DIRT" if sorted(labels) == ["DIRT", "TURF"] else "OTHER"
-        raise ValueError("Unexpected JRA result structure: SURFACE_ROWS_" + shape)
-    surface_row = result_one(surface_labels, "SURFACE_ROWS")
-    surface = value(result_one(nodes(surface_row, "span", "cap"), "SURFACE_LABEL"))
+        # Only the observed exact pair, with explicit obstacle course/category evidence.
+        obstacle = "障害" in header_value("category") or "障害" in course[2]
+        if shape != "TURF_DIRT" or not obstacle:
+            raise ValueError("Unexpected JRA result structure: SURFACE_ROWS_" + shape)
+        surface_conditions = {}
+        for row, label in zip(surface_labels, labels):
+            condition_text = value(result_one(nodes(row, "span", "txt"), "SURFACE_CONDITION"))
+            if condition_text not in ("良", "稍重", "重", "不良"):
+                raise ValueError("Unexpected JRA result structure: SURFACE_CONDITION")
+            surface_conditions[{"TURF": "芝", "DIRT": "ダート"}[label]] = condition_text
+        surface = "障害"
+        condition = "芝:" + surface_conditions["芝"] + "／ダート:" + surface_conditions["ダート"]
+    else:
+        surface_row = result_one(surface_labels, "SURFACE_ROWS")
+        surface = value(result_one(nodes(surface_row, "span", "cap"), "SURFACE_LABEL"))
+        condition = value(result_one(nodes(surface_row, "span", "txt"), "SURFACE_CONDITION"))
     weather = value(result_one(nodes(result_one(nodes(header, "li", "weather"), "WEATHER"), "span", "txt"), "WEATHER"))
-    condition = value(result_one(nodes(surface_row, "span", "txt"), "SURFACE_CONDITION"))
     distance = int(course[1].replace(",", ""))
 
     runners = []
@@ -554,6 +566,8 @@ def parse_result(document, url, expected_key, retrieved_date, *, mobile_result_u
         "勝ち時計": winners[0]["走破時計"], "取得日": retrieved_date, "出典URL": url,
         "検証状態": "JRA公式結果・掲載全頭候補" + (f"・ラップ {lap_text}" if lap_text else "") + mobile_source_note,
     }
+    if surface_conditions is not None:
+        race["RI3_surface_conditions"] = surface_conditions
     if allow_incomplete:
         race.update(RI3_quality_schema="result_capture_v1", RI3_origin="official_result",
                     RI3_missing_horse_ids=sum(not r["馬ID"] for r in runners))
