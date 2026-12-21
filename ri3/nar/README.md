@@ -47,3 +47,5 @@ Owner reports Drive API enabled; verify private receipt once without ledger writ
 Owner-attested archive: execute the approved one-time result batch with existing writer lock and independent readback; publish aggregate audit only after success.
 
 Owner-attested archive: execute the approved result-only batch save with independent readback; retain existing keys and hold unproven dates.
+
+2026-12-21: Resume approved owner archive with quota-aware reads and 100-race batches; existing ledger is audited before append.
