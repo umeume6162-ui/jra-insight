@@ -52,3 +52,5 @@ Owner-attested archive: execute the approved result-only batch save with indepen
 
 
 Owner-approved archive: read-only prior-day receipt candidate summary.
+
+2026-12-21: Owner-approved limited formal acceptance request for 96 races / 1,026 runners from prior-day receipt. Retain source, receipt and acquisition distinction; research eligibility remains false. Only count verified readback, not this request.
