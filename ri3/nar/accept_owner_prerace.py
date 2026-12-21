@@ -1,11 +1,10 @@
 """One approved archive only; run under the existing single-writer lock."""
 import json
 import os
-from collections import Counter
 from google.oauth2 import service_account
 from google.auth.transport.requests import AuthorizedSession
 from drive_intake import download_archive
-from owner_prerace import build_rows, APPROVAL
+from owner_prerace import build_rows, APPROVAL, matches_scope
 from prerace_store import read_with_backoff, save_batch
 from jra_intake import Ledger
 
@@ -19,8 +18,7 @@ def main():
     with AuthorizedSession(creds) as session:
         name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
     rows = build_rows(name, raw, expected)
-    if (Counter(r[1] for r in rows) != {"2026-12-21":60,"2026-12-22":36}
-            or sum(int(r[4]) for r in rows) != 1026 or len({r[0] for r in rows}) != 96):
+    if not matches_scope(rows, APPROVAL):
         raise ValueError("approved scope mismatch")
     client = Ledger()
     existing = {r[0]:r for r in read_with_backoff(client)[1:]}
@@ -33,7 +31,7 @@ def main():
     if any(after.get(r[0]) != r for r in rows):
         raise RuntimeError("final readback mismatch")
     print(json.dumps({"status":"NAR_PRERACE_LIMITED_ACCEPTED","saved":saved,
-                      "verified":96,"runners":1026,"research_eligible":False}))
+                      "verified":len(rows),"runners":sum(int(r[4]) for r in rows),"research_eligible":False}))
 
 if __name__ == "__main__":
     main()
