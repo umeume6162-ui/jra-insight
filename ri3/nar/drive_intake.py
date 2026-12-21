@@ -13,7 +13,7 @@ def download_archive(session, file_id, expected_sha):
     url = "https://www.googleapis.com/drive/v3/files/" + file_id
     with session.get(url, params={"fields":"name,size,sha256Checksum,trashed"}, timeout=30, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise RuntimeError("Drive metadata unavailable")
+            raise RuntimeError(f"Drive metadata unavailable HTTP {response.status_code}")
         meta = response.json()
     name = meta["name"]
     size = int(meta["size"])
@@ -24,7 +24,7 @@ def download_archive(session, file_id, expected_sha):
     raw = bytearray()
     with session.get(url, params={"alt":"media"}, timeout=30, stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
-            raise RuntimeError("Drive archive unavailable")
+            raise RuntimeError(f"Drive archive unavailable HTTP {response.status_code}")
         for chunk in response.iter_content(65536):
             raw.extend(chunk)
             if len(raw) > size:
