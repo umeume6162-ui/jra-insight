@@ -1,0 +1,31 @@
+import unittest
+import hashlib
+import json
+from unittest.mock import patch
+import owner_archive as a
+from csv_intake import HEADERS
+
+class OwnerTests(unittest.TestCase):
+    def test_receipt(self):
+        raw = b"fixture"
+        sha = hashlib.sha256(raw).hexdigest()
+        def csv(kind, **kw):
+            return dict.fromkeys(HEADERS[kind],"") | {"競馬場":"帯広ば","競走年月日":"20261219","レース番号":"1"} | kw
+        p = {"race_id":"NAR|2026-12-19|03|01","roster_complete":True,
+             "race":csv("racelist",頭数="2",レース名="TEST"),
+             "runners":[csv("horselist",馬番="1",馬名="甲",着順="1"),csv("horselist",馬番="2",馬名="乙",着順="1")],
+             "paybacks":[csv("payback",レース名="TEST",単勝組番="1",**{"単勝払戻金（円）":"100"})]}
+        def capture(*args, **kwargs):
+            kwargs["capture_sink"].append({"payload":p})
+        with patch.object(a,"APPROVED_SHA",sha), patch.object(a,"inspect_archive",capture):
+            rows,held = a.build_rows(a.NAME,raw,sha)
+            self.assertEqual((len(rows),held),(1,0))
+            self.assertEqual(a.check_owner_row(rows[0]),p["race_id"])
+            self.assertEqual(json.loads(rows[0][7])["runners"][1]["csv"]["着順"],"1")
+            with self.assertRaises(ValueError):
+                a.build_rows(a.NAME,raw,"0"*64)
+            p["paybacks"]=[]
+            self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
+
+if __name__ == "__main__":
+    unittest.main()
