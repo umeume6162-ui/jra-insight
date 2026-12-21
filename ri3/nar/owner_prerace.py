@@ -80,7 +80,26 @@ def main():
         scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
-    print(json.dumps(summarize_archive(name, raw, expected),sort_keys=True))
+    import sys
+    if sys.argv[1:] == ["--limited-save"]:
+        from jra_intake import Ledger
+        from prerace_store import save_batch, read_with_backoff
+        rows = build_rows(name, raw, expected)
+        summary = summarize_archive(name, raw, expected)
+        if summary["days"] != {"2026-12-21":{"races":60,"runners":628},"2026-12-22":{"races":36,"runners":398}}:
+            raise ValueError("approved scope mismatch")
+        client = Ledger()
+        saved = 0
+        for i in range(0,len(rows),20):
+            saved += save_batch(client,rows[i:i+20])
+        actual = {r[0]:r for r in read_with_backoff(client)[1:]}
+        if any(actual.get(r[0]) != r for r in rows):
+            raise RuntimeError("final readback mismatch")
+        print(json.dumps({"status":"LIMITED_ACCEPTANCE_SAVED","saved":saved,"verified":len(rows),"runners":1026,"research_eligible":False}))
+    elif not sys.argv[1:]:
+        print(json.dumps(summarize_archive(name, raw, expected),sort_keys=True))
+    else:
+        raise ValueError("unknown mode")
 
 if __name__ == "__main__":
     main()
