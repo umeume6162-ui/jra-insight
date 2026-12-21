@@ -66,5 +66,65 @@ def main():
     print(json.dumps({"status":"NAR_PRIVATE_ARCHIVE_RECEIVED","bytes":len(raw),
                       "archive_sha256":hashlib.sha256(raw).hexdigest(),"writes":0}))
 
+def self_test():
+    raw = b"synthetic archive"
+    digest = hashlib.sha256(raw).hexdigest()
+    meta = {"name":"202612_1797267646_race.zip","size":str(len(raw)),
+            "sha256Checksum":digest,"trashed":False}
+    class Response:
+        def __init__(self, status, data=None, body=b""):
+            self.status_code, self.data, self.body = status, data, body
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def json(self):
+            return self.data
+        def iter_content(self, size):
+            yield self.body
+    class Session:
+        def __init__(self, *responses):
+            self.responses = iter(responses)
+            self.calls = 0
+        def get(self, url, **kwargs):
+            assert url.startswith("https://www.googleapis.com/drive/v3/files/")
+            assert kwargs["allow_redirects"] is False
+            self.calls += 1
+            return next(self.responses)
+    def rejected(session, expected, file_id="synthetic_id", sha=digest):
+        try:
+            download_archive(session, file_id, sha)
+        except (ValueError, RuntimeError) as exc:
+            assert expected in str(exc)
+        else:
+            raise AssertionError("invalid archive accepted")
+    good = Session(Response(200, meta), Response(200, body=raw))
+    assert download_archive(good, "synthetic_id", digest) == (meta["name"], raw)
+    assert good.calls == 2
+    invalid = Session()
+    rejected(invalid, "invalid Drive file ID", file_id="../bad")
+    rejected(invalid, "invalid expected SHA", sha="bad")
+    assert invalid.calls == 0
+    for change in ({"trashed":True},{"size":"0"},{"size":str(MAX_ZIP+1)},
+                   {"sha256Checksum":"0"*64},{"name":"unexpected.zip"}):
+        bad = Session(Response(200, {**meta, **change}))
+        rejected(bad, "metadata mismatch")
+        assert bad.calls == 1
+    for body, reason in ((raw+b"x","size mismatch"),(raw[:-1],"integrity mismatch"),
+                         (b"x"*len(raw),"integrity mismatch")):
+        rejected(Session(Response(200, meta), Response(200, body=body)), reason)
+    rejected(Session(Response(403, {"error":{"errors":[{"reason":"forbidden"}]}})),
+             "phase=METADATA http=403 reason=forbidden")
+    rejected(Session(Response(200, meta), Response(302, {})),
+             "phase=MEDIA http=302")
+    print("RI3_NAR_DRIVE_SELF_TEST_OK")
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["self-test"]:
+        self_test()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("unsupported mode")
