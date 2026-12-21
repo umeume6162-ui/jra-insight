@@ -4,21 +4,27 @@ import os
 from google.oauth2 import service_account
 from google.auth.transport.requests import AuthorizedSession
 from drive_intake import download_archive
-from owner_prerace import build_rows, APPROVAL, matches_scope
+from owner_prerace import build_rows, APPROVAL, matches_scope, receipt_identity
 from prerace_store import read_with_backoff, save_batch
 from jra_intake import Ledger
 
 def main():
-    if os.environ.get("RI3_PRERACE_APPROVAL") != APPROVAL:
+    approval = os.environ.get("RI3_PRERACE_APPROVAL")
+    if approval != APPROVAL:
         raise ValueError("explicit approval required")
     expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
+    approved_name, approved_sha, _, _, _ = receipt_identity(approval)
+    if expected != approved_sha:
+        raise ValueError("unapproved archive checksum")
     creds = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
         scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
-    rows = build_rows(name, raw, expected)
-    if not matches_scope(rows, APPROVAL):
+    if name != approved_name:
+        raise ValueError("unapproved archive name")
+    rows = build_rows(name, raw, expected, approval=approval)
+    if not matches_scope(rows, approval):
         raise ValueError("approved scope mismatch")
     client = Ledger()
     existing = {r[0]:r for r in read_with_backoff(client)[1:]}
