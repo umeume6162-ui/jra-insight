@@ -57,3 +57,7 @@
 2026-12-22 JST: official horse ID enrichment of existing result, preserve original evidence and count.
 
 - 2026-11-23-TOKYO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060220261123%2F53
+
+2026-12-22 JST: official horse ID enrichment of existing result, preserve original evidence and count.
+
+- 2026-11-23-TOKYO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060720261123%2FDC
