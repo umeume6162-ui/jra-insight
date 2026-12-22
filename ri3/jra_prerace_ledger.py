@@ -262,6 +262,17 @@ def scheduled_self_test():
     from jra_source import SourceRetrievalError
     from unittest.mock import Mock
     key=card_identity(SAMPLE)
+    # Exercise the real adapter wiring, not injected scheduler callbacks.
+    from unittest.mock import patch
+    for enabled in (False,True):
+        adapter_ledger=Mock()
+        adapter_ledger.ensure.return_value={}
+        adapter_ledger.read.return_value={key:["test-only"]}
+        with patch("jra_card_discovery.discover",return_value={key:SAMPLE}) as discovery, patch(__name__+".capture",return_value="VERIFIED_SAVED") as writer:
+            report=scheduled(ledger_factory=lambda:adapter_ledger,monotonic=lambda:0,batch_slot=0,allow_same_day=enabled)
+            discovery.assert_called_once_with(include_today=enabled)
+            writer.assert_called_once_with(SAMPLE,allow_same_day=enabled,ledger=adapter_ledger,present={})
+            assert report["saved"]==1
     factory=Mock()
     assert scheduled(discover_cards=lambda:{},ledger_factory=factory)["saved"]==0
     factory.assert_not_called()
