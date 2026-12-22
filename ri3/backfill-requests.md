@@ -12,3 +12,11 @@
 - 2026-12-13-HANSHIN-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040220261213/95
 - 2026-12-13-NAKAYAMA-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605040320261213/6C
 - 2026-12-13-NAKAYAMA-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605040420261213/21
+
+2026-12-22 JST: bounded historical backfill (official results only; no prerace reconstruction).
+
+- 2026-12-13-HANSHIN-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040320261213/4A
+- 2026-12-13-HANSHIN-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0109202605040420261213/20
+- 2026-12-13-HANSHIN-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040520261213/B4
+- 2026-12-13-CHUKYO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604040620261213/C5
+- 2026-12-13-NAKAYAMA-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0106202605040520261213/F7
