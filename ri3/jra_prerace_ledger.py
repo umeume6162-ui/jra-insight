@@ -18,7 +18,7 @@ HEADER = ["race_id","race_date","track","race_number","runner_count",
           "source_url","observed_at","payload_json","sha256"]
 
 
-def row_for(card, timing):
+def row_for(card, timing, *, allow_same_day=False):
     url = card["source_url"]
     key = card_identity(url)
     day, track, number = key.rsplit("-", 2)
@@ -33,7 +33,8 @@ def row_for(card, timing):
         raise ValueError("prerace timing metadata mismatch")
     if card["scheduled_post"] != timing["scheduled_post_at"]:
         raise ValueError("prerace post metadata mismatch")
-    if checked.astimezone(TZ).date() >= date.fromisoformat(day):
+    same_day = checked.astimezone(TZ).date() == date.fromisoformat(day)
+    if same_day and not allow_same_day:
         raise ValueError("initial capture requires previous-day observation")
     import re
     runners = card["runners"]
@@ -45,7 +46,7 @@ def row_for(card, timing):
         or not re.fullmatch(r"[0-9a-f]{64}",card["document_sha256"])):
         raise ValueError("incomplete prerace payload")
     payload = canonical({"card":card,"timing":timing,
-                         "usage":"PRERACE_PRIOR_DAY_ONLY"})
+                         "usage":"PRERACE_SAME_DAY_SCHEDULED_POST" if same_day else "PRERACE_PRIOR_DAY_ONLY"})
     if len(payload.encode("utf-16-le"))//2 > 48000:
         raise ValueError("prerace payload exceeds safe cell size")
     return [key,day,track,number,str(len(runners)),url,timing["observed_completed_at"],
@@ -60,7 +61,7 @@ def audit(rows):
         if len(row)!=len(HEADER) or row[0] in found or digest(row[7])!=row[8]:
             raise ValueError("prerace ledger duplicate or integrity mismatch")
         obj=json.loads(row[7])
-        if obj["usage"]!="PRERACE_PRIOR_DAY_ONLY" or row_for(obj["card"],obj["timing"])!=row:
+        if obj["usage"] not in ("PRERACE_PRIOR_DAY_ONLY","PRERACE_SAME_DAY_SCHEDULED_POST") or row_for(obj["card"],obj["timing"],allow_same_day=obj["usage"]=="PRERACE_SAME_DAY_SCHEDULED_POST")!=row:
             raise ValueError("prerace row metadata mismatch")
         found[row[0]]=row
     return found
@@ -462,6 +463,10 @@ def self_test():
         pass
     else:
         raise AssertionError("same-day sample accepted by initial policy")
+    same_row=row_for(card,same_day,allow_same_day=True)
+    assert json.loads(same_row[7])["usage"]=="PRERACE_SAME_DAY_SCHEDULED_POST"
+    assert audit([HEADER,same_row])=={key:same_row}
+    assert row_for(card,timing,allow_same_day=True)==row
     from unittest.mock import patch
     with patch("jra_source.retrieve_document") as source, patch(__name__+".PreraceLedger") as ledger:
         try:
