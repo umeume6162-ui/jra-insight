@@ -349,7 +349,7 @@ def scheduled_self_test():
     with patch(__name__+".card_identity",side_effect=lambda url:url):
         for n in (12,24,36):
             report=scheduled(discover_cards=lambda:cards,ledger_factory=lambda:fake,
-                             capture_card=save_test,monotonic=lambda:0)
+                             capture_card=save_test,monotonic=lambda:0,batch_slot=0)
             assert len(store)==n and report["saved"]==12
             assert len(report["pending_keys"])==36-n
             assert report["all_listed_verified"]==(n==36)
