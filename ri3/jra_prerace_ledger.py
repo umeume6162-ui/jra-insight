@@ -188,6 +188,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     slot=datetime.now(TZ).hour//2 if batch_slot is None else batch_slot
     pending=pending_batch(listed,present,slot)
     held=[]
+    cutoff=[]
     deferred=[]
     saved=0
     attempted=0
@@ -217,6 +218,10 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
                     numbering_fallback=True
             continue
         except (ValueError,KeyError,TypeError) as exc:
+            if allow_same_day and isinstance(exc,ValueError) and str(exc) in ("RI3_TOO_CLOSE_TO_POST","RI3_PRERACE_WRITE_CUTOFF"):
+                cutoff.append(key)
+                print(canonical({"status":"RI3_PRERACE_CUTOFF_UNSAVED","race_id":key,"reason":str(exc),"writes":0}),flush=True)
+                continue
             held.append(key)
             reason=str(exc)
             if not re.fullmatch(r"RI3_[A-Z_]+",reason):
@@ -235,6 +240,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
             "batch_slot":slot,"selected_keys":pending,
             "numbering_fallback":numbering_fallback,
             "pending_keys":missing,"held_keys":held,"numbering_pending_keys":deferred,
+            "cutoff_unsaved_keys":cutoff,
             "all_listed_verified":not missing and not held and not deadline,
             "whole_day_completion_proven":False}
     print(canonical(report),flush=True)
@@ -341,6 +347,11 @@ def scheduled_self_test():
         capture_card=Mock(side_effect=CardNumberingPending("RI3_CARD_NUMBERING_NOT_PRESENT")),monotonic=lambda:0)
     assert deferred_report["saved"]==0 and deferred_report["numbering_pending_keys"]==[key]
     assert not deferred_report["all_listed_verified"] and not deferred_report["held_keys"]
+    for reason in ("RI3_TOO_CLOSE_TO_POST","RI3_PRERACE_WRITE_CUTOFF"):
+        cutoff_report=scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,
+            capture_card=Mock(side_effect=ValueError(reason)),monotonic=lambda:0,allow_same_day=True)
+        assert cutoff_report["cutoff_unsaved_keys"]==[key] and cutoff_report["pending_keys"]==[key]
+        assert not cutoff_report["all_listed_verified"] and not cutoff_report["held_keys"] and cutoff_report["saved"]==0
     times=iter([0,211])
     try:
         scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:next(times))
