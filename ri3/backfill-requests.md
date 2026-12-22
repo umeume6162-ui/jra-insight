@@ -48,3 +48,8 @@
 - 2026-12-13-NAKAYAMA-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605041020261213/9F
 - 2026-12-13-NAKAYAMA-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0106202605041220261213/2A
 - 2026-12-13-CHUKYO-09: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040920261213/C3
+
+2026-12-22 JST: last two missing official result keys for Dec 13.
+
+- 2026-12-13-CHUKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604041020261213/B8
+- 2026-12-13-CHUKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604041220261213/43
