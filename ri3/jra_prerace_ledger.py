@@ -6,7 +6,7 @@ No caller-supplied timestamps, past examples, or fabricated observations.
 import argparse
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 from jra_intake import Ledger, canonical, digest, cells
@@ -111,12 +111,12 @@ def initialize():
                      "tab_id":TAB_ID,"mode":"initialize"}),flush=True)
 
 
-def capture(url, *, ledger=None, present=None):
+def capture(url, *, ledger=None, present=None, allow_same_day=False):
     from jra_source import retrieve_document
     key=card_identity(url)
     day=date.fromisoformat(key[:10])
     started=datetime.now(TZ)
-    if day<=started.date():
+    if day<started.date() or (day==started.date() and not allow_same_day):
         raise ValueError("RI3_PRIOR_DAY_REQUIRED")
     ledger=ledger or PreraceLedger()
     present=ledger.ensure() if present is None else present
@@ -124,7 +124,7 @@ def capture(url, *, ledger=None, present=None):
         print(canonical({"race_id":key,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}))
         return "ALREADY_PRESENT_VERIFIED"
     started=datetime.now(TZ)
-    if day<=started.date():
+    if day<started.date() or (day==started.date() and not allow_same_day):
         raise ValueError("RI3_PRIOR_DAY_REQUIRED")
     raw=retrieve_document(url)
     completed=datetime.now(TZ)
@@ -132,12 +132,15 @@ def capture(url, *, ledger=None, present=None):
     checked=datetime.now(TZ)
     timing=time_gate(url,expected_key=key,started=started,completed=completed,
                      scheduled_post=datetime.fromisoformat(card["scheduled_post"]),checked_at=checked)
-    row=row_for(card,timing)
-    if datetime.now(TZ).date()>=day:
+    row=row_for(card,timing,allow_same_day=allow_same_day)
+    write_at=datetime.now(TZ)
+    if not allow_same_day and write_at.date()>=day:
         raise ValueError("RI3_PRIOR_DAY_WRITE_CUTOFF")
+    if write_at<checked or write_at>datetime.fromisoformat(card["scheduled_post"])-timedelta(minutes=2):
+        raise ValueError("RI3_PRERACE_WRITE_CUTOFF")
     receipt=ledger.save(row)
     print(canonical({"race_id":key,"runner_count":int(row[4]),"receipt":receipt,
-                     "observation":row[6],"usage":"PRERACE_PRIOR_DAY_ONLY"}),flush=True)
+                     "observation":row[6],"usage":json.loads(row[7])["usage"]}),flush=True)
     return receipt
 
 
@@ -477,6 +480,23 @@ def self_test():
             raise AssertionError("past card accepted")
         source.assert_not_called()
         ledger.assert_not_called()
+    # Synthetic clock and source only: never write a historical example to production.
+    from unittest.mock import Mock
+    fake=InMemoryPrerace()
+    with patch(__name__+".datetime", wraps=datetime) as clock, patch("jra_source.retrieve_document",return_value=b"fixture"), patch(__name__+".parse_card",return_value=card):
+        clock.now.return_value=late
+        assert capture(SAMPLE,ledger=fake,present={},allow_same_day=True)=="VERIFIED_SAVED"
+        assert fake.read()=={key:same_row}
+    fake=InMemoryPrerace()
+    with patch(__name__+".datetime", wraps=datetime) as clock, patch("jra_source.retrieve_document",return_value=b"fixture"), patch(__name__+".parse_card",return_value=card):
+        clock.now.side_effect=[late,late,late,late,post]
+        try:
+            capture(SAMPLE,ledger=fake,present={},allow_same_day=True)
+        except ValueError as exc:
+            assert str(exc)=="RI3_PRERACE_WRITE_CUTOFF"
+        else:
+            raise AssertionError("post-time write accepted")
+        assert fake.writes==0
     scheduled_self_test()
     print("RI3_PRERACE_LEDGER_SELF_TEST_OK")
 
