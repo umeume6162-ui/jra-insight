@@ -61,3 +61,11 @@
 2026-12-22 JST: official horse ID enrichment of existing result, preserve original evidence and count.
 
 - 2026-11-23-TOKYO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060720261123%2FDC
+
+2026-12-22 JST: bounded December 12 official historical result intake; no prerace reconstruction.
+
+- 2026-12-12-CHUKYO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030220261212/A0
+- 2026-12-12-CHUKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030320261212/76
+- 2026-12-12-CHUKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030420261212/0A
+- 2026-12-12-CHUKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030520261212/E0
+- 2026-12-12-CHUKYO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030620261212/95
