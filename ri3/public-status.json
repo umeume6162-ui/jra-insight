@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-22T15:56:22+09:00",
+  "audited_at": "2026-12-22T16:01:34+09:00",
   "nar": {
     "prerace": {
       "audit_state": "LIMITED_RECEIPT_VERIFIED",
@@ -22,7 +22,7 @@
   },
   "result_quality": {
     "legacy_recorded_races": 245,
-    "missing_horse_ids": 2383,
+    "missing_horse_ids": 2367,
     "official_capture_races": 89,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
