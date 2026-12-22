@@ -24,3 +24,11 @@
 2026-12-22 JST: bounded horse ID enrichment request (existing result; preserve original payload provenance and count).
 
 - 2026-11-23-TOKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605061020261123%2F3B
+
+2026-12-22 JST: bounded historical official result request, five missing keys (no prerace reconstruction).
+
+- 2026-12-13-HANSHIN-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040620261213/69
+- 2026-12-13-HANSHIN-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040720261213/1E
+- 2026-12-13-NAKAYAMA-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0106202605040620261213/AC
+- 2026-12-13-NAKAYAMA-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605040720261213/40
+- 2026-12-13-CHUKYO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604040720261213/7A
