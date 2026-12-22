@@ -61,7 +61,7 @@ def links(document, page_url):
     return navigation,cards
 
 
-def discover(*, clock=None):
+def discover(*, clock=None, include_today=False):
     clock=clock or (lambda:datetime.now(TZ))
     today=clock().date()
     cache={}
@@ -88,8 +88,9 @@ def discover(*, clock=None):
             cards[key]=min(url,cards.get(key,url))
     # Recheck JST date after navigation: a midnight crossing must not return stale cards.
     today=clock().date()
+    first=today if include_today else today+timedelta(days=1)
     eligible={key:url for key,url in cards.items()
-              if today.isoformat()<key[:10]<=(today+timedelta(days=4)).isoformat()}
+              if first.isoformat()<=key[:10]<=(today+timedelta(days=4)).isoformat()}
     print(canonical({"status":"RI3_CARD_DISCOVERY","navigation_pages":len(visited),
                      "published_card_keys":len(cards),"eligible_future_keys":len(eligible),
                      "eligible_dates":sorted({key[:10] for key in eligible}),
@@ -126,6 +127,15 @@ def self_test():
     with patch(__name__+".retrieve_document",side_effect=[placeholder,
              '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
         assert discover(clock=lambda:next(ticks))=={}
+    # Same-day discovery is opt-in only; discovery never proves prerace timing.
+    with patch(__name__+".retrieve_document",side_effect=[placeholder,
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
+        assert set(discover(clock=lambda:datetime(2026,12,12,9,tzinfo=TZ),
+                            include_today=True))=={"2026-12-12-NAKAYAMA-12"}
+    with patch(__name__+".retrieve_document",side_effect=[placeholder,
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
+        assert discover(clock=lambda:datetime(2026,12,13,9,tzinfo=TZ),
+                        include_today=True)=={}
     print("RI3_CARD_DISCOVERY_SELF_TEST_OK")
 
 
