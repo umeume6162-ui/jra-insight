@@ -4,3 +4,11 @@
 
 - 2026-12-13-CHUKYO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040220261213/D0
 - 2026-12-13-NAKAYAMA-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0106202605040220261213/D8
+
+2026-12-22 JST: bounded historical backfill, five missing keys located on JRA official result pages. Existing writer; no receipt asserted here.
+
+- 2026-12-13-CHUKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040320261213/85
+- 2026-12-13-CHUKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040420261213/3A
+- 2026-12-13-HANSHIN-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605040220261213/95
+- 2026-12-13-NAKAYAMA-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605040320261213/6C
+- 2026-12-13-NAKAYAMA-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605040420261213/21
