@@ -86,6 +86,8 @@ def discover(*, clock=None):
         queue.update(next_codes-visited)
         for key,url in next_cards.items():
             cards[key]=min(url,cards.get(key,url))
+    # Recheck JST date after navigation: a midnight crossing must not return stale cards.
+    today=clock().date()
     eligible={key:url for key,url in cards.items()
               if today.isoformat()<key[:10]<=(today+timedelta(days=4)).isoformat()}
     print(canonical({"status":"RI3_CARD_DISCOVERY","navigation_pages":len(visited),
@@ -118,6 +120,12 @@ def self_test():
              '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']) as get:
         assert set(discover(clock=lambda:datetime(2026,12,11,20,tzinfo=TZ)))=={"2026-12-12-NAKAYAMA-12"}
         assert get.call_args_list[1].kwargs["result_list_code"]==MENU_ACTION
+    # Navigation crossing midnight must exclude the newly current date.
+    ticks=iter([datetime(2026,12,11,23,59,tzinfo=TZ),
+                datetime(2026,12,12,0,0,tzinfo=TZ)])
+    with patch(__name__+".retrieve_document",side_effect=[placeholder,
+             '<a href="/JRADB/accessD.html?CNAME=pw01dde1006202605031220261212%2F1D">12R</a>']):
+        assert discover(clock=lambda:next(ticks))=={}
     print("RI3_CARD_DISCOVERY_SELF_TEST_OK")
 
 
