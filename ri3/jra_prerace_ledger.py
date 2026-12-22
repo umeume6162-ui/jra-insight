@@ -162,14 +162,14 @@ def pending_batch(listed, present, slot):
     return pending[:PRERACE_BATCH_LIMIT]
 
 
-def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, monotonic=None, batch_slot=None):
+def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, monotonic=None, batch_slot=None, allow_same_day=False):
     """Same entrypoint for cron and explicit owner recovery; no fake live evidence."""
     import time
     from jra_card_discovery import discover
     from jra_source import SourceRetrievalError
-    discover_cards=discover_cards or discover
+    discover_cards=discover_cards or (lambda:discover(include_today=allow_same_day))
     ledger_factory=ledger_factory or PreraceLedger
-    capture_card=capture_card or capture
+    capture_card=capture_card or (lambda url, **kwargs:capture(url,allow_same_day=allow_same_day,**kwargs))
     monotonic=monotonic or time.monotonic
     start=monotonic()
     listed=discover_cards()
@@ -505,14 +505,15 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("mode",choices=["self-test","initialize","capture","scheduled"])
     p.add_argument("--url")
+    p.add_argument("--allow-same-day",action="store_true",help="Explicit opt-in; scheduled post gate still required")
     args=p.parse_args()
     if args.mode=="self-test":
         self_test()
     elif args.mode=="initialize":
         initialize()
     elif args.mode=="scheduled":
-        source_checked(scheduled)
+        source_checked(scheduled,allow_same_day=args.allow_same_day)
     else:
         if not args.url:
             p.error("published future card URL required")
-        source_checked(capture,args.url)
+        source_checked(capture,args.url,allow_same_day=args.allow_same_day)
