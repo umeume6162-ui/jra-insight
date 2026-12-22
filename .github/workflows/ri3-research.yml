@@ -22,3 +22,5 @@ jobs:
       - run: python ri3/jra_research_baseline.py
 
       - run: python ri3/jra_research_distance.py
+
+      - run: python ri3/jra_research_field.py
