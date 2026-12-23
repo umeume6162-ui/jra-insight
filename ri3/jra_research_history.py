@@ -20,18 +20,22 @@ def _index(verified, as_of, target_day, *, retrospective=False):
             continue
         obj = json.loads(row[7])
         # audit() verifies reversible official ID enrichment before indexing.
-        if obj["race"].get("RI3_origin") != "official_result":
+        origin = obj["race"].get("RI3_origin")
+        if origin != "official_result" and not (retrospective and origin == "legacy_recorded"):
             continue
         enrichment = obj["race"].get("RI3_horse_id_enrichment")
         if enrichment and not retrospective:
             continue
         for runner in obj["runners"]:
+            if runner.get("RI3_source_linkage_pending") is True:
+                continue
             horse_id = runner.get("馬ID")
             if not isinstance(horse_id, str) or not horse_id:
                 continue
             found.setdefault(horse_id, []).append({"race_id":key,"race_date":row[1],
                 "observed_at":row[6],"source_sha256":row[8],
-                "usage":"RETROSPECTIVE_OFFICIAL_RESULT" if retrospective else "AS_OF_OBSERVED",
+                "usage":("RETROSPECTIVE_LEGACY_RESULT" if origin == "legacy_recorded" else
+                         "RETROSPECTIVE_OFFICIAL_RESULT") if retrospective else "AS_OF_OBSERVED",
                 "identity_enriched":bool(enrichment),"runner":runner})
     return {k:sorted(v,key=lambda x:(x["race_date"],x["race_id"]),reverse=True) for k,v in found.items()}
 
@@ -58,9 +62,14 @@ def self_test():
     assert list(out)==["2024100001"] and len(out["2024100001"])==1
     assert out["2024100001"][0]["race_date"]=="2026-12-10"
     retro = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
-    assert len(retro["2024100001"])==3
+    assert len(retro["2024100001"])==4
     assert sum(x["identity_enriched"] for x in retro["2024100001"])==1
-    assert all(x["usage"]=="RETROSPECTIVE_OFFICIAL_RESULT" for x in retro["2024100001"])
+    assert sum(x["usage"]=="RETROSPECTIVE_LEGACY_RESULT" for x in retro["2024100001"])==1
+    assert sum(x["usage"]=="RETROSPECTIVE_OFFICIAL_RESULT" for x in retro["2024100001"])==3
+    pending = json.loads(rows[3][7])
+    pending["runners"][0]["RI3_source_linkage_pending"] = True
+    rows[3][7] = json.dumps(pending)
+    assert len(_index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)["2024100001"])==3
     assert out["2024100001"][0]["usage"]=="AS_OF_OBSERVED"
     print("RI3_JRA_RESEARCH_HISTORY_SELF_TEST_OK")
 
