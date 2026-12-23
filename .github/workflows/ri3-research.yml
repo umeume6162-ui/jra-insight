@@ -27,3 +27,4 @@ jobs:
 
       - run: python -m pip install lxml requests google-auth
       - run: python ri3/jra_research_input.py
+      - run: python ri3/jra_research_history.py
