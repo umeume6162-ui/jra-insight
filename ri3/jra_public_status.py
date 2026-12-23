@@ -149,6 +149,15 @@ def publish():
     results = result.Ledger.read(reader)
     cards = prerace.PreraceLedger.read(reader)
     print(result.canonical({"status":"RI3_JRA_JOIN_AUDIT",**join_quality(results,cards)}),flush=True)
+    # Reuse the existing read-only audited snapshot; never emit horse-level data.
+    from jra_research_input import retrospective_coverage
+    try:
+        coverage = retrospective_coverage([prerace.HEADER, *cards.values()],
+                                          [result.HEADER, *results.values()])
+        print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**coverage}),flush=True)
+    except Exception:
+        # Research failure must not block verified collection counts.
+        print("RI3_JRA_RESEARCH_COVERAGE_UNVERIFIED",flush=True)
     obj = status(results,cards,datetime.now(TZ),nar_summary(reader))
     # Fixed allowlisted fields, no arbitrary source payload, URLs, IDs or secrets.
     text = json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+"\n"
