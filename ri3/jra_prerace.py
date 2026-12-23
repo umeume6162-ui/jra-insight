@@ -44,7 +44,7 @@ def time_gate(url, *, expected_key, started, completed, scheduled_post, checked_
     post = scheduled_post.astimezone(TZ)
     if post.date().isoformat()!=key[:10]:
         raise ValueError("RI3_POST_DATE_MISMATCH")
-    if not started <= completed <= checked_at < scheduled_post:
+    if not started <= completed <= checked_at:
         raise ValueError("RI3_PRERACE_TIME_UNPROVEN")
     # Strict guard with a margin for clock uncertainty and early starts.
     if completed > scheduled_post-timedelta(minutes=2) or checked_at > scheduled_post-timedelta(minutes=2):
@@ -527,6 +527,17 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("invalid timing accepted")
+    for checked, observed, reason in (
+            (p,finish,"RI3_TOO_CLOSE_TO_POST"),
+            (p+timedelta(minutes=1),p,"RI3_TOO_CLOSE_TO_POST"),
+            (p,p+timedelta(seconds=1),"RI3_PRERACE_TIME_UNPROVEN")):
+        try:
+            time_gate(SAMPLE,expected_key=key,started=start,completed=observed,
+                      scheduled_post=p,checked_at=checked)
+        except ValueError as exc:
+            assert str(exc)==reason
+        else:
+            raise AssertionError("invalid timing accepted")
     for invalid in (SAMPLE.replace("www.jra.go.jp","example.test"),SAMPLE+"&x=1",SAMPLE.replace("accessD","accessS")):
         try:
             card_identity(invalid)
