@@ -196,6 +196,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
     attempted=0
     deadline=False
     numbering_fallback=False
+    cutoff_fallback=False
     for index,key in enumerate(pending):
         if monotonic()-start>=210:
             deadline=True
@@ -223,6 +224,13 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
             if allow_same_day and isinstance(exc,ValueError) and str(exc) in ("RI3_TOO_CLOSE_TO_POST","RI3_PRERACE_WRITE_CUTOFF"):
                 cutoff.append(key)
                 print(canonical({"status":"RI3_PRERACE_CUTOFF_UNSAVED","race_id":key,"reason":str(exc),"writes":0}),flush=True)
+                if attempted==6 and len(cutoff)==6 and len({k[:10] for k in cutoff})==1:
+                    later=pending_batch({k:v for k,v in listed.items() if k[:10]>key[:10]},present,slot)
+                    remaining=len(pending)-index-1
+                    if later and remaining:
+                        tail=later+[k for k in pending[index+1:] if k not in later]
+                        pending[index+1:]=tail[:remaining]
+                        cutoff_fallback=True
                 continue
             held.append(key)
             reason=str(exc)
@@ -240,7 +248,7 @@ def scheduled(*, discover_cards=None, ledger_factory=None, capture_card=None, mo
             "verified_listed":len(listed)-len(missing),"saved":saved,
             "attempted":attempted,"deadline_reached":deadline,
             "batch_slot":slot,"selected_keys":pending,
-            "numbering_fallback":numbering_fallback,
+            "numbering_fallback":numbering_fallback,"cutoff_fallback":cutoff_fallback,
             "pending_keys":missing,"held_keys":held,"numbering_pending_keys":deferred,
             "cutoff_unsaved_keys":cutoff,
             "all_listed_verified":not missing and not held and not deadline,
@@ -441,6 +449,18 @@ def scheduled_self_test():
                          capture_card=save_test,monotonic=lambda:0,batch_slot=0)
         assert report["saved"]==12 and not report["numbering_fallback"]
         assert all(k.startswith("2026-12-19") for k in store)
+    store.clear()
+    def cutoff_then_save(url, **kwargs):
+        if url.startswith("2026-12-19"):
+            raise ValueError("RI3_TOO_CLOSE_TO_POST")
+        return save_test(url,**kwargs)
+    with patch(__name__+".card_identity",side_effect=lambda url:url):
+        report=scheduled(discover_cards=lambda:both,ledger_factory=lambda:fake,
+                         capture_card=cutoff_then_save,monotonic=lambda:0,batch_slot=0,allow_same_day=True)
+        assert report["cutoff_fallback"] and report["attempted"]==12 and report["saved"]==6
+        assert len(report["cutoff_unsaved_keys"])==6 and len(report["pending_keys"])==66
+        assert not report["all_listed_verified"] and len(set(report["selected_keys"]))==12
+        assert all(k.startswith("2026-12-20") for k in store)
     print("RI3_PRERACE_NUMBERING_FALLBACK_SELF_TEST_OK")
     print("RI3_PRERACE_BATCH_FAIRNESS_SELF_TEST_OK")
     print("RI3_PRERACE_36_RACE_BATCH_SELF_TEST_OK")
