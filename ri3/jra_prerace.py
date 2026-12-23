@@ -329,6 +329,7 @@ def parse_card(document, url):
                 past[str(i)]=" ".join(clean(value(cell)) for cell in cells)
         runners.append({"horse_number":horse_no,"frame":frame,"horse_id":horse_id,
                         "horse_name":horse_name,"horse_cell_text":clean(value(horse)),
+                        "horse_cell_text_segments":[clean(t) for t in horse.xpath(".//text()") if clean(t)],
                         "jockey_cell_text":jockey,"past_runs_text":past})
     if (frame_remaining or not 1<=len(runners)<=18
         or sorted(r["horse_number"] for r in runners)!=list(range(1,len(runners)+1))
