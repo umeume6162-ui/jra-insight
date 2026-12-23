@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-24T05:16:01+09:00",
+  "audited_at": "2026-12-24T08:46:06+09:00",
   "nar": {
     "prerace": {
       "audit_state": "LIMITED_RECEIPT_VERIFIED",
@@ -11,8 +11,8 @@
     "results": {
       "audit_state": "VERIFIED",
       "counts": {
-        "verified_races": 643,
-        "verified_runners": 6670
+        "verified_races": 762,
+        "verified_runners": 7952
       }
     }
   },
