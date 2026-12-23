@@ -1,12 +1,14 @@
-"""Read-only exact horse-ID history; no post-as-of or same-day results."""
+"""Exact horse-ID history; strict live and separately labelled retrospective modes."""
 import json
 from datetime import datetime, date
 from jra_intake import audit
 
-def _index(verified, as_of, target_day):
+def _index(verified, as_of, target_day, *, retrospective=False):
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     target = date.fromisoformat(target_day)
+    if target > as_of.date():
+        raise ValueError("target day after as_of")
     found = {}
     for key, row in verified.items():
         if date.fromisoformat(row[1]) >= target:
@@ -14,10 +16,10 @@ def _index(verified, as_of, target_day):
         observed = datetime.fromisoformat(row[6])
         if observed.tzinfo is None or observed.utcoffset() is None:
             raise ValueError("observation must be timezone-aware")
-        if observed > as_of:
+        if observed > as_of and not retrospective:
             continue
         obj = json.loads(row[7])
-        # Legacy or later ID enrichment lacks independent as-of identity proof.
+        # Keep legacy and later identity enrichment excluded until separately verified.
         if obj["race"].get("RI3_origin") != "official_result" or obj["race"].get("RI3_horse_id_enrichment"):
             continue
         for runner in obj["runners"]:
@@ -25,11 +27,17 @@ def _index(verified, as_of, target_day):
             if not isinstance(horse_id, str) or not horse_id:
                 continue
             found.setdefault(horse_id, []).append({"race_id":key,"race_date":row[1],
-                "observed_at":row[6],"source_sha256":row[8],"runner":runner})
+                "observed_at":row[6],"source_sha256":row[8],
+                "usage":"RETROSPECTIVE_OFFICIAL_RESULT" if retrospective else "AS_OF_OBSERVED",
+                "runner":runner})
     return {k:sorted(v,key=lambda x:(x["race_date"],x["race_id"]),reverse=True) for k,v in found.items()}
 
 def history_index(rows, as_of, target_day):
     return _index(audit(rows), as_of, target_day)
+
+def retrospective_history_index(rows, as_of, target_day):
+    """Historical research only; never evidence of an actual pre-race prediction."""
+    return _index(audit(rows), as_of, target_day, retrospective=True)
 
 def self_test():
     def row(day, observed, origin="official_result", enriched=False):
@@ -46,6 +54,10 @@ def self_test():
     out = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12")
     assert list(out)==["2024100001"] and len(out["2024100001"])==1
     assert out["2024100001"][0]["race_date"]=="2026-12-10"
+    retro = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
+    assert len(retro["2024100001"])==2
+    assert all(x["usage"]=="RETROSPECTIVE_OFFICIAL_RESULT" for x in retro["2024100001"])
+    assert out["2024100001"][0]["usage"]=="AS_OF_OBSERVED"
     print("RI3_JRA_RESEARCH_HISTORY_SELF_TEST_OK")
 
 if __name__ == "__main__":
