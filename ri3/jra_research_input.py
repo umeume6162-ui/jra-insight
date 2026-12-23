@@ -1,4 +1,4 @@
-"""Read-only research adapter for audited JRA prerace rows; no result inputs."""
+"""Read-only prerace research adapter and separately labelled historical context."""
 import json
 from datetime import datetime
 from jra_prerace_ledger import audit, HEADER, row_for
@@ -16,6 +16,23 @@ def research_inputs(rows, as_of):
             continue
         yield {"race_id": key, "source_sha256": row[8], "usage": obj["usage"],
                "observed_at": row[6], "ranking": rank_card(obj["card"])}
+
+def retrospective_inputs(rows, result_rows):
+    """Research context only, not a saved prediction or a scoring change."""
+    from jra_intake import audit as audit_results
+    from jra_research_history import _index
+    verified_results = audit_results(result_rows)
+    for key, row in sorted(audit(rows).items()):
+        obj = json.loads(row[7])
+        observed = datetime.fromisoformat(obj["timing"]["checked_at"])
+        post = datetime.fromisoformat(obj["timing"]["scheduled_post_at"])
+        history = _index(verified_results, post, key[:10], retrospective=True)
+        runners = obj["card"]["runners"]
+        context = [{"horse_number":h["horse_number"],"horse_id":h.get("horse_id"),
+                    "history":history.get(h.get("horse_id"), [])} for h in runners]
+        yield {"race_id":key,"source_sha256":row[8],"observed_at":observed.isoformat(),
+               "usage":"RETROSPECTIVE_RESEARCH_ONLY","ranking":rank_card(obj["card"]),
+               "history_context":context,"matched_runners":sum(bool(h["history"]) for h in context)}
 
 def self_test():
     from datetime import timedelta
@@ -37,6 +54,15 @@ def self_test():
         assert len(out)==1 and out[0]["source_sha256"]==row[8]
         assert out[0]["ranking"][0]["form_score"]==1/2
         assert not list(research_inputs(rows,post))
+        from jra_intake import HEADER as RESULT_HEADER
+        retro = list(retrospective_inputs(rows,[RESULT_HEADER]))
+        assert retro[0]["usage"]=="RETROSPECTIVE_RESEARCH_ONLY"
+        assert retro[0]["matched_runners"]==0 and retro[0]["ranking"]==out[0]["ranking"]
+        from unittest.mock import patch
+        with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}):
+            joined = list(retrospective_inputs(rows,[RESULT_HEADER]))
+            assert joined[0]["matched_runners"]==1
+            assert joined[0]["history_context"][0]["history"]==[{"race_id":"TEST"}]
         try:
             list(research_inputs([HEADER,row,row],observed))
         except ValueError:
