@@ -136,7 +136,9 @@ def capture(url, *, ledger=None, present=None, allow_same_day=False):
     write_at=datetime.now(TZ)
     if not allow_same_day and write_at.date()>=day:
         raise ValueError("RI3_PRIOR_DAY_WRITE_CUTOFF")
-    if write_at<checked or write_at>datetime.fromisoformat(card["scheduled_post"])-timedelta(minutes=2):
+    if write_at<checked:
+        raise ValueError("RI3_PRERACE_CLOCK_REVERSED")
+    if write_at>datetime.fromisoformat(card["scheduled_post"])-timedelta(minutes=2):
         raise ValueError("RI3_PRERACE_WRITE_CUTOFF")
     receipt=ledger.save(row)
     print(canonical({"race_id":key,"runner_count":int(row[4]),"receipt":receipt,
@@ -352,6 +354,13 @@ def scheduled_self_test():
             capture_card=Mock(side_effect=ValueError(reason)),monotonic=lambda:0,allow_same_day=True)
         assert cutoff_report["cutoff_unsaved_keys"]==[key] and cutoff_report["pending_keys"]==[key]
         assert not cutoff_report["all_listed_verified"] and not cutoff_report["held_keys"] and cutoff_report["saved"]==0
+    try:
+        scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,
+            capture_card=Mock(side_effect=ValueError("RI3_PRERACE_CLOCK_REVERSED")),monotonic=lambda:0,allow_same_day=True)
+    except RuntimeError as exc:
+        assert str(exc)=="RI3_PRERACE_HELD"
+    else:
+        raise AssertionError("clock reversal must remain an integrity hold")
     times=iter([0,211])
     try:
         scheduled(discover_cards=lambda:{key:SAMPLE},ledger_factory=lambda:ledger,capture_card=cap,monotonic=lambda:next(times))
