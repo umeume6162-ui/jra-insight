@@ -34,6 +34,18 @@ def retrospective_inputs(rows, result_rows):
                "usage":"RETROSPECTIVE_RESEARCH_ONLY","ranking":rank_card(obj["card"]),
                "history_context":context,"matched_runners":sum(bool(h["history"]) for h in context)}
 
+def retrospective_coverage(rows, result_rows):
+    """Aggregate only; no raw horse records or prediction claims."""
+    races = runners = matched = matched_races = 0
+    for item in retrospective_inputs(rows, result_rows):
+        races += 1
+        runners += len(item["history_context"])
+        matched += item["matched_runners"]
+        matched_races += bool(item["matched_runners"])
+    return {"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":races,
+            "runners":runners,"matched_races":matched_races,
+            "matched_runners":matched,"unmatched_runners":runners-matched}
+
 def self_test():
     from datetime import timedelta
     from jra_prerace import SAMPLE, TZ, card_identity, time_gate
@@ -58,10 +70,12 @@ def self_test():
         retro = list(retrospective_inputs(rows,[RESULT_HEADER]))
         assert retro[0]["usage"]=="RETROSPECTIVE_RESEARCH_ONLY"
         assert retro[0]["matched_runners"]==0 and retro[0]["ranking"]==out[0]["ranking"]
+        assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1}
         from unittest.mock import patch
         with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}):
             joined = list(retrospective_inputs(rows,[RESULT_HEADER]))
             assert joined[0]["matched_runners"]==1
+            assert retrospective_coverage(rows,[RESULT_HEADER])["matched_runners"]==1
             assert joined[0]["history_context"][0]["history"]==[{"race_id":"TEST"}]
         try:
             list(research_inputs([HEADER,row,row],observed))
