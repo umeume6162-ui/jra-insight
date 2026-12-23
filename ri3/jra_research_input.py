@@ -58,7 +58,8 @@ def retrospective_inputs(rows, result_rows):
         history = _index(verified_results, post, key[:10], retrospective=True)
         runners = obj["card"]["runners"]
         context = [{"horse_number":h["horse_number"],"horse_id":h.get("horse_id"),
-                    "history":history.get(h.get("horse_id"), [])} for h in runners]
+                    "history":history.get(h.get("horse_id"), []),
+                    "pedigree":pedigree_context(h),"jockey_weight":jockey_weight_context(h)} for h in runners]
         yield {"race_id":key,"source_sha256":row[8],"observed_at":observed.isoformat(),
                "usage":"RETROSPECTIVE_RESEARCH_ONLY","ranking":rank_card(obj["card"]),
                "debut_race":obj["card"].get("race_name","").startswith("メイクデビュー"),
@@ -69,6 +70,7 @@ def retrospective_coverage(rows, result_rows):
     races = runners = matched = matched_races = 0
     form_known = both = history_only = neither = 0
     debut_neither = 0
+    pedigree_known = jockey_known = weight_known = pending = 0
     for item in retrospective_inputs(rows, result_rows):
         races += 1
         runners += len(item["history_context"])
@@ -78,6 +80,11 @@ def retrospective_coverage(rows, result_rows):
         for h in item["history_context"]:
             has_form = int(h["horse_number"]) in known
             has_history = bool(h["history"])
+            pedigree_known += h.get("pedigree") is not None
+            jw = h.get("jockey_weight") or {}
+            jockey_known += bool(jw.get("jockey_display") and jw["jockey_display"] != "未定")
+            weight_known += jw.get("declared_weight_kg") is not None
+            pending += jw.get("jockey_display") == "未定"
             form_known += has_form
             both += has_form and has_history
             history_only += not has_form and has_history
@@ -89,7 +96,9 @@ def retrospective_coverage(rows, result_rows):
             "form_known_runners":form_known,"both_sources_runners":both,
             "form_only_runners":form_known-both,"history_only_runners":history_only,
             "neither_source_runners":neither,"debut_race_neither_runners":debut_neither,
-            "other_neither_runners":neither-debut_neither}
+            "other_neither_runners":neither-debut_neither,
+            "pedigree_known_runners":pedigree_known,"jockey_known_runners":jockey_known,
+            "weight_known_runners":weight_known,"jockey_pending_runners":pending}
 
 def self_test():
     assert pedigree_context({"horse_cell_text":"TEST 父:シニスターミニスター 母:テスト(母の父:Flatter)"})=={"sire":"シニスターミニスター","dam":"テスト","damsire":"Flatter"}
@@ -121,7 +130,7 @@ def self_test():
         retro = list(retrospective_inputs(rows,[RESULT_HEADER]))
         assert retro[0]["usage"]=="RETROSPECTIVE_RESEARCH_ONLY"
         assert retro[0]["matched_runners"]==0 and retro[0]["ranking"]==out[0]["ranking"]
-        assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1,"form_known_runners":1,"both_sources_runners":0,"form_only_runners":1,"history_only_runners":0,"neither_source_runners":0,"debut_race_neither_runners":0,"other_neither_runners":0}
+        assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1,"form_known_runners":1,"both_sources_runners":0,"form_only_runners":1,"history_only_runners":0,"neither_source_runners":0,"debut_race_neither_runners":0,"other_neither_runners":0,"pedigree_known_runners":0,"jockey_known_runners":0,"weight_known_runners":0,"jockey_pending_runners":0}
         from unittest.mock import patch
         with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}):
             joined = list(retrospective_inputs(rows,[RESULT_HEADER]))
