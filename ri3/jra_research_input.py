@@ -1,8 +1,20 @@
 """Read-only prerace research adapter and separately labelled historical context."""
 import json
+import re
 from datetime import datetime
 from jra_prerace_ledger import audit, HEADER, row_for
 from jra_research_baseline import rank_card
+
+def pedigree_context(horse):
+    """Extract only explicitly labelled pedigree fields; no identity inference."""
+    raw = horse.get("horse_cell_text", "")
+    match = re.search(r"父[:：]\s*(.+?)\s+母[:：]\s*(.+?)\s*\(母の父[:：]\s*([^()]+)\)\s*$", raw)
+    if not match:
+        return None
+    values = [v.strip() for v in match.groups()]
+    if not all(values):
+        return None
+    return dict(zip(("sire", "dam", "damsire"), values))
 
 def research_inputs(rows, as_of):
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -15,7 +27,8 @@ def research_inputs(rows, as_of):
         if as_of >= datetime.fromisoformat(timing["scheduled_post_at"]):
             continue
         yield {"race_id": key, "source_sha256": row[8], "usage": obj["usage"],
-               "observed_at": row[6], "ranking": rank_card(obj["card"])}
+               "observed_at": row[6], "ranking": rank_card(obj["card"]),
+               "pedigree_context":[{"horse_number":h["horse_number"],"pedigree":pedigree_context(h)} for h in obj["card"]["runners"]]}
 
 def retrospective_inputs(rows, result_rows):
     """Research context only, not a saved prediction or a scoring change."""
@@ -63,6 +76,8 @@ def retrospective_coverage(rows, result_rows):
             "other_neither_runners":neither-debut_neither}
 
 def self_test():
+    assert pedigree_context({"horse_cell_text":"TEST 父:シニスターミニスター 母:テスト(母の父:Flatter)"})=={"sire":"シニスターミニスター","dam":"テスト","damsire":"Flatter"}
+    assert pedigree_context({"horse_cell_text":"父:TEST"}) is None
     from datetime import timedelta
     from jra_prerace import SAMPLE, TZ, card_identity, time_gate
     key = card_identity(SAMPLE)
