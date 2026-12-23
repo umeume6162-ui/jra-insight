@@ -19,8 +19,11 @@ def _index(verified, as_of, target_day, *, retrospective=False):
         if observed > as_of and not retrospective:
             continue
         obj = json.loads(row[7])
-        # Keep legacy and later identity enrichment excluded until separately verified.
-        if obj["race"].get("RI3_origin") != "official_result" or obj["race"].get("RI3_horse_id_enrichment"):
+        # audit() verifies reversible official ID enrichment before indexing.
+        if obj["race"].get("RI3_origin") != "official_result":
+            continue
+        enrichment = obj["race"].get("RI3_horse_id_enrichment")
+        if enrichment and not retrospective:
             continue
         for runner in obj["runners"]:
             horse_id = runner.get("馬ID")
@@ -29,7 +32,7 @@ def _index(verified, as_of, target_day, *, retrospective=False):
             found.setdefault(horse_id, []).append({"race_id":key,"race_date":row[1],
                 "observed_at":row[6],"source_sha256":row[8],
                 "usage":"RETROSPECTIVE_OFFICIAL_RESULT" if retrospective else "AS_OF_OBSERVED",
-                "runner":runner})
+                "identity_enriched":bool(enrichment),"runner":runner})
     return {k:sorted(v,key=lambda x:(x["race_date"],x["race_id"]),reverse=True) for k,v in found.items()}
 
 def history_index(rows, as_of, target_day):
@@ -55,7 +58,8 @@ def self_test():
     assert list(out)==["2024100001"] and len(out["2024100001"])==1
     assert out["2024100001"][0]["race_date"]=="2026-12-10"
     retro = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
-    assert len(retro["2024100001"])==2
+    assert len(retro["2024100001"])==3
+    assert sum(x["identity_enriched"] for x in retro["2024100001"])==1
     assert all(x["usage"]=="RETROSPECTIVE_OFFICIAL_RESULT" for x in retro["2024100001"])
     assert out["2024100001"][0]["usage"]=="AS_OF_OBSERVED"
     print("RI3_JRA_RESEARCH_HISTORY_SELF_TEST_OK")
