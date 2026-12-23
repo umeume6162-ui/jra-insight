@@ -3,6 +3,22 @@ import json
 from datetime import datetime, date
 from jra_intake import audit
 
+def original_schema_source(key, row, race):
+    from jra_source import result_race_token, TRACKS
+    if "RI3_origin" in race or "RI3_quality_schema" in race:
+        return False
+    if not str(race.get("検証状態", "")).startswith("JRA公式結果・掲載全頭候補"):
+        return False
+    day, track, number = key.rsplit("-", 2)
+    try:
+        token = result_race_token(row[5])
+        return (track in TRACKS.values() and
+                token[:2] == f"{tuple(TRACKS.values()).index(track)+1:02d}" and
+                token[2:6] == day[:4] and token[10:12] == number and
+                token[-8:] == day.replace("-", ""))
+    except ValueError:
+        return False
+
 def _index(verified, as_of, target_day, *, retrospective=False):
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -21,7 +37,8 @@ def _index(verified, as_of, target_day, *, retrospective=False):
         obj = json.loads(row[7])
         # audit() verifies reversible official ID enrichment before indexing.
         origin = obj["race"].get("RI3_origin")
-        if origin != "official_result" and not (retrospective and origin == "legacy_recorded"):
+        original = retrospective and origin is None and original_schema_source(key, row, obj["race"])
+        if origin != "official_result" and not (retrospective and origin == "legacy_recorded") and not original:
             continue
         enrichment = obj["race"].get("RI3_horse_id_enrichment")
         if enrichment and not retrospective:
@@ -34,7 +51,8 @@ def _index(verified, as_of, target_day, *, retrospective=False):
                 continue
             found.setdefault(horse_id, []).append({"race_id":key,"race_date":row[1],
                 "observed_at":row[6],"source_sha256":row[8],
-                "usage":("RETROSPECTIVE_LEGACY_RESULT" if origin == "legacy_recorded" else
+                "usage":("RETROSPECTIVE_ORIGINAL_SCHEMA" if original else
+                         "RETROSPECTIVE_LEGACY_RESULT" if origin == "legacy_recorded" else
                          "RETROSPECTIVE_OFFICIAL_RESULT") if retrospective else "AS_OF_OBSERVED",
                 "identity_enriched":bool(enrichment),"runner":runner})
     return {k:sorted(v,key=lambda x:(x["race_date"],x["race_id"]),reverse=True) for k,v in found.items()}
@@ -71,6 +89,16 @@ def self_test():
     rows[3][7] = json.dumps(pending)
     assert len(_index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)["2024100001"])==3
     assert out["2024100001"][0]["usage"]=="AS_OF_OBSERVED"
+    from unittest.mock import patch
+    original_row = row("2026-12-07","2026-12-07T18:00:00+09:00")
+    original_obj = json.loads(original_row[7])
+    original_obj["race"] = {"検証状態":"JRA公式結果・掲載全頭候補"}
+    original_row[7] = json.dumps(original_obj)
+    with patch(__name__+".original_schema_source", return_value=True):
+        original_index = _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
+        assert original_index["2024100001"][0]["usage"]=="RETROSPECTIVE_ORIGINAL_SCHEMA"
+        assert not _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12")
+    assert not original_schema_source(original_row[0], original_row, original_obj["race"])
     print("RI3_JRA_RESEARCH_HISTORY_SELF_TEST_OK")
 
 if __name__ == "__main__":
