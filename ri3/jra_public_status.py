@@ -150,8 +150,8 @@ def publish():
     cards = prerace.PreraceLedger.read(reader)
     print(result.canonical({"status":"RI3_JRA_JOIN_AUDIT",**join_quality(results,cards)}),flush=True)
     # Reuse the existing read-only audited snapshot; never emit horse-level data.
-    from jra_research_input import retrospective_coverage
     try:
+        from jra_research_input import retrospective_coverage
         coverage = retrospective_coverage([prerace.HEADER, *cards.values()],
                                           [result.HEADER, *results.values()])
         print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**coverage}),flush=True)
