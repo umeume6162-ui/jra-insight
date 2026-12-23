@@ -19,7 +19,7 @@ def pedigree_context(horse):
 def jockey_weight_context(horse):
     """Preserve allowance marker and declared weight; no inferred jockey ID."""
     raw = horse.get("jockey_cell_text", "")
-    match = re.fullmatch(r"([牡牝せセ騸])([0-9]+)/([^\s]+)\s+([0-9]+(?:\.[0-9]+)?)kg\s+(.+)", raw.strip())
+    match = re.fullmatch(r"(せん|[牡牝せセ騸])([0-9]+)/([^\s]+)\s+([0-9]+(?:\.[0-9]+)?)kg\s+(.+)", raw.strip())
     if not match:
         return None
     sex, age, coat, weight, jockey = match.groups()
@@ -90,6 +90,7 @@ def self_test():
     assert pedigree_context({"horse_cell_text":"TEST 父:シニスターミニスター 母:テスト(母の父:Flatter)"})=={"sire":"シニスターミニスター","dam":"テスト","damsire":"Flatter"}
     assert pedigree_context({"horse_cell_text":"父:TEST"}) is None
     assert jockey_weight_context({"jockey_cell_text":"牝2/鹿 52.0kg ▲遠藤 汰月"})=={"sex":"牝","age":2,"coat":"鹿","declared_weight_kg":"52.0","jockey_display":"▲遠藤 汰月"}
+    assert jockey_weight_context({"jockey_cell_text":"せん4/鹿 58.0kg 亀田 温心"})["sex"]=="せん"
     assert jockey_weight_context({"jockey_cell_text":"TEST"}) is None
     from datetime import timedelta
     from jra_prerace import SAMPLE, TZ, card_identity, time_gate
