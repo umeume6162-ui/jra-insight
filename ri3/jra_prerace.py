@@ -374,6 +374,10 @@ def parser_self_test():
     card=parse_card(sample,SAMPLE)
     assert card["race_id"]=="2026-12-12-NAKAYAMA-12" and len(card["runners"])==2
     assert card["runners"][1]["frame"]==1
+    segmented=sample.replace("試験馬1</a>", "試験馬1</a><div>試験馬主</div><div>試験牧場</div><div>試験調教師(美浦)</div>")
+    runner=parse_card(segmented,SAMPLE)["runners"][0]
+    assert runner["horse_cell_text_segments"]==["試験馬1","試験馬主","試験牧場","試験調教師(美浦)"]
+    assert runner["horse_cell_text"]=="試験馬1試験馬主試験牧場試験調教師(美浦)"
     wrapped=header+"<table><tr><td>"+sample[len(header):]+"</td></tr></table>"
     assert parse_card(wrapped,SAMPLE)["runners"]==card["runners"]
     for bad in (sample.replace("2024100002","2024100001"),
