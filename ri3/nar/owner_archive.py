@@ -29,9 +29,12 @@ def check_owner_row(row):
         raise ValueError("race identity mismatch")
     for runner in data["runners"]:
         csv = runner["csv"]
+        # Official non-finish labels are valid result values even when rank is blank.
+        finish_recorded = bool(csv["着順"].strip()) or csv["着差"].strip() in {
+            "出走取消", "競走中止", "競走除外", "失格"}
         if (set(csv) != set(HEADERS["horselist"]) or not identity(csv)
                 or int(csv["馬番"]) != runner["horse_number"]
-                or csv["馬名"].strip() != runner["horse_name"] or not csv["着順"].strip()):
+                or csv["馬名"].strip() != runner["horse_name"] or not finish_recorded):
             raise ValueError("runner identity or result missing")
     if not data["paybacks"] or any(set(p) != set(HEADERS["payback"]) or not identity(p)
             or p["レース名"].strip() != race["レース名"].strip() for p in data["paybacks"]):
