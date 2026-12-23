@@ -16,6 +16,16 @@ def pedigree_context(horse):
         return None
     return dict(zip(("sire", "dam", "damsire"), values))
 
+def jockey_weight_context(horse):
+    """Preserve allowance marker and declared weight; no inferred jockey ID."""
+    raw = horse.get("jockey_cell_text", "")
+    match = re.fullmatch(r"([牡牝せセ騸])([0-9]+)/([^\s]+)\s+([0-9]+(?:\.[0-9]+)?)kg\s+(.+)", raw.strip())
+    if not match:
+        return None
+    sex, age, coat, weight, jockey = match.groups()
+    return {"sex":sex,"age":int(age),"coat":coat,"declared_weight_kg":weight,
+            "jockey_display":jockey.strip()}
+
 def research_inputs(rows, as_of):
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -28,7 +38,8 @@ def research_inputs(rows, as_of):
             continue
         yield {"race_id": key, "source_sha256": row[8], "usage": obj["usage"],
                "observed_at": row[6], "ranking": rank_card(obj["card"]),
-               "pedigree_context":[{"horse_number":h["horse_number"],"pedigree":pedigree_context(h)} for h in obj["card"]["runners"]]}
+               "pedigree_context":[{"horse_number":h["horse_number"],"pedigree":pedigree_context(h)} for h in obj["card"]["runners"]],
+               "jockey_weight_context":[{"horse_number":h["horse_number"],"context":jockey_weight_context(h)} for h in obj["card"]["runners"]]}
 
 def retrospective_inputs(rows, result_rows):
     """Research context only, not a saved prediction or a scoring change."""
@@ -78,6 +89,8 @@ def retrospective_coverage(rows, result_rows):
 def self_test():
     assert pedigree_context({"horse_cell_text":"TEST 父:シニスターミニスター 母:テスト(母の父:Flatter)"})=={"sire":"シニスターミニスター","dam":"テスト","damsire":"Flatter"}
     assert pedigree_context({"horse_cell_text":"父:TEST"}) is None
+    assert jockey_weight_context({"jockey_cell_text":"牝2/鹿 52.0kg ▲遠藤 汰月"})=={"sex":"牝","age":2,"coat":"鹿","declared_weight_kg":"52.0","jockey_display":"▲遠藤 汰月"}
+    assert jockey_weight_context({"jockey_cell_text":"TEST"}) is None
     from datetime import timedelta
     from jra_prerace import SAMPLE, TZ, card_identity, time_gate
     key = card_identity(SAMPLE)
