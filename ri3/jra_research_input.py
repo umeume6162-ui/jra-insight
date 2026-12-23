@@ -32,12 +32,14 @@ def retrospective_inputs(rows, result_rows):
                     "history":history.get(h.get("horse_id"), [])} for h in runners]
         yield {"race_id":key,"source_sha256":row[8],"observed_at":observed.isoformat(),
                "usage":"RETROSPECTIVE_RESEARCH_ONLY","ranking":rank_card(obj["card"]),
+               "debut_race":obj["card"].get("race_name","").startswith("メイクデビュー"),
                "history_context":context,"matched_runners":sum(bool(h["history"]) for h in context)}
 
 def retrospective_coverage(rows, result_rows):
     """Aggregate only; no raw horse records or prediction claims."""
     races = runners = matched = matched_races = 0
     form_known = both = history_only = neither = 0
+    debut_neither = 0
     for item in retrospective_inputs(rows, result_rows):
         races += 1
         runners += len(item["history_context"])
@@ -51,12 +53,14 @@ def retrospective_coverage(rows, result_rows):
             both += has_form and has_history
             history_only += not has_form and has_history
             neither += not has_form and not has_history
+            debut_neither += not has_form and not has_history and item["debut_race"]
     return {"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":races,
             "runners":runners,"matched_races":matched_races,
             "matched_runners":matched,"unmatched_runners":runners-matched,
             "form_known_runners":form_known,"both_sources_runners":both,
             "form_only_runners":form_known-both,"history_only_runners":history_only,
-            "neither_source_runners":neither}
+            "neither_source_runners":neither,"debut_race_neither_runners":debut_neither,
+            "other_neither_runners":neither-debut_neither}
 
 def self_test():
     from datetime import timedelta
@@ -82,7 +86,7 @@ def self_test():
         retro = list(retrospective_inputs(rows,[RESULT_HEADER]))
         assert retro[0]["usage"]=="RETROSPECTIVE_RESEARCH_ONLY"
         assert retro[0]["matched_runners"]==0 and retro[0]["ranking"]==out[0]["ranking"]
-        assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1,"form_known_runners":1,"both_sources_runners":0,"form_only_runners":1,"history_only_runners":0,"neither_source_runners":0}
+        assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1,"form_known_runners":1,"both_sources_runners":0,"form_only_runners":1,"history_only_runners":0,"neither_source_runners":0,"debut_race_neither_runners":0,"other_neither_runners":0}
         from unittest.mock import patch
         with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}):
             joined = list(retrospective_inputs(rows,[RESULT_HEADER]))
@@ -90,6 +94,9 @@ def self_test():
             assert retrospective_coverage(rows,[RESULT_HEADER])["matched_runners"]==1
             assert retrospective_coverage(rows,[RESULT_HEADER])["both_sources_runners"]==1
             assert joined[0]["history_context"][0]["history"]==[{"race_id":"TEST"}]
+        with patch(__name__+".retrospective_inputs", return_value=[{"ranking":[{"horse_number":1,"form_score":None}],"history_context":[{"horse_number":1,"history":[]}],"matched_runners":0,"debut_race":True}]):
+            assert retrospective_coverage([],[])["debut_race_neither_runners"]==1
+            assert retrospective_coverage([],[])["other_neither_runners"]==0
         try:
             list(research_inputs([HEADER,row,row],observed))
         except ValueError:
