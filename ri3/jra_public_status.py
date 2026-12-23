@@ -154,6 +154,13 @@ def publish():
         from jra_research_input import retrospective_coverage
         coverage = retrospective_coverage([prerace.HEADER, *cards.values()],
                                           [result.HEADER, *results.values()])
+        if coverage["races"] != len(cards) or coverage["runners"] != sum(int(row[4]) for row in cards.values()):
+            raise ValueError("RI3_RESEARCH_COVERAGE_COUNT_MISMATCH")
+        for field in ("pedigree_known_runners","jockey_known_runners","weight_known_runners","jockey_pending_runners"):
+            if not 0 <= coverage[field] <= coverage["runners"]:
+                raise ValueError("RI3_RESEARCH_FEATURE_COUNT_INVALID")
+        if coverage["jockey_known_runners"] + coverage["jockey_pending_runners"] > coverage["runners"]:
+            raise ValueError("RI3_RESEARCH_JOCKEY_COUNT_INVALID")
         print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**coverage}),flush=True)
     except Exception:
         # Research failure must not block verified collection counts.
