@@ -31,9 +31,14 @@ def jockey_weight_context(horse):
     return {"sex":sex,"age":int(age),"coat":coat,"declared_weight_kg":weight,
             "jockey_display":jockey.strip()}
 
-def research_inputs(rows, as_of):
+def research_inputs(rows, as_of, *, result_rows=None):
+    """Optional past-result context is gated by the card observation, not run time."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
+    verified_results = None
+    if result_rows is not None:
+        from jra_intake import audit as audit_results
+        verified_results = audit_results(result_rows)
     for key, row in sorted(audit(rows).items()):
         obj = json.loads(row[7])
         timing = obj["timing"]
@@ -41,10 +46,18 @@ def research_inputs(rows, as_of):
             continue
         if as_of >= datetime.fromisoformat(timing["scheduled_post_at"]):
             continue
-        yield {"race_id": key, "source_sha256": row[8], "usage": obj["usage"],
+        item = {"race_id": key, "source_sha256": row[8], "usage": obj["usage"],
                "observed_at": row[6], "ranking": rank_card(obj["card"]),
                "pedigree_context":[{"horse_number":h["horse_number"],"pedigree":pedigree_context(h)} for h in obj["card"]["runners"]],
                "jockey_weight_context":[{"horse_number":h["horse_number"],"context":jockey_weight_context(h)} for h in obj["card"]["runners"]]}
+        if verified_results is not None:
+            from jra_research_history import _index
+            cutoff = datetime.fromisoformat(timing["checked_at"])
+            history = _index(verified_results, cutoff, key[:10])
+            item["history_context"] = [{"horse_number":h["horse_number"],
+                    "history":history.get(h.get("horse_id"), [])} for h in obj["card"]["runners"]]
+            item["history_as_of"] = cutoff.isoformat()
+        yield item
 
 def retrospective_inputs(rows, result_rows):
     """Research context only, not a saved prediction or a scoring change."""
@@ -132,6 +145,12 @@ def self_test():
         assert retro[0]["matched_runners"]==0 and retro[0]["ranking"]==out[0]["ranking"]
         assert retrospective_coverage(rows,[RESULT_HEADER])=={"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,"matched_races":0,"matched_runners":0,"unmatched_runners":1,"form_known_runners":1,"both_sources_runners":0,"form_only_runners":1,"history_only_runners":0,"neither_source_runners":0,"debut_race_neither_runners":0,"other_neither_runners":0,"pedigree_known_runners":0,"jockey_known_runners":0,"weight_known_runners":0,"jockey_pending_runners":0}
         from unittest.mock import patch
+        with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}) as index:
+            strict = list(research_inputs(rows,observed+timedelta(seconds=1),result_rows=[RESULT_HEADER]))[0]
+            index.assert_called_once_with({},observed,key[:10])
+            assert strict["history_context"]==[{"horse_number":1,"history":[{"race_id":"TEST"}]}]
+            assert strict["history_as_of"]==observed.isoformat()
+            assert strict["ranking"]==out[0]["ranking"]
         with patch("jra_research_history._index", return_value={"2024100001":[{"race_id":"TEST"}]}):
             joined = list(retrospective_inputs(rows,[RESULT_HEADER]))
             assert joined[0]["matched_runners"]==1
