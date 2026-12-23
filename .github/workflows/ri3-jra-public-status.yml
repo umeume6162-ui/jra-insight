@@ -41,7 +41,8 @@ jobs:
         (github.event.workflow_run.event == 'schedule' ||
          (github.event.workflow_run.event == 'workflow_dispatch' &&
           github.event.workflow_run.actor.login == github.repository_owner &&
-          github.event.workflow_run.name == 'RI3 independent JRA intake' &&
+          (github.event.workflow_run.name == 'RI3 independent JRA intake' ||
+           github.event.workflow_run.name == 'RI3 JRA prerace boundary') &&
           github.event.workflow_run.conclusion == 'success') ||
          (github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.actor.login == github.repository_owner &&
