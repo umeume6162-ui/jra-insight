@@ -121,8 +121,10 @@ def approved_prerace_scopes(rows):
 def nar_summary(reader):
     result_counts = {"audit_state":"UNVERIFIED", "counts":None}
     prerace_counts = {"audit_state":"UNVERIFIED", "counts":None}
+    result_rows = receipt_rows = None
     try:
         rows = nar_result.read(reader)
+        result_rows = rows
         result_counts = {"audit_state":"VERIFIED",
                          "counts":counts({row[0]:row for row in rows[1:]})}
     except Exception:
@@ -130,6 +132,7 @@ def nar_summary(reader):
         print("RI3_NAR_RESULT_AUDIT_UNVERIFIED", flush=True)
     try:
         rows = nar_prerace.read(reader)
+        receipt_rows = rows
         if len(rows) == 1:
             prerace_counts = {"audit_state":"HEADER_ONLY",
                               "counts":{"verified_races":0,"verified_runners":0}}
@@ -139,6 +142,13 @@ def nar_summary(reader):
                 prerace_counts = {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":c}
     except Exception:
         print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
+    if result_rows is not None and receipt_rows is not None:
+        try:
+            from research_eligibility import _join_verified, join_coverage
+            coverage = join_coverage(_join_verified(receipt_rows, result_rows))
+            print(result.canonical({"status":"RI3_NAR_RETROSPECTIVE_JOIN",**coverage}),flush=True)
+        except Exception:
+            print("RI3_NAR_RETROSPECTIVE_JOIN_UNVERIFIED",flush=True)
     return {"results":result_counts, "prerace":prerace_counts}
 
 
