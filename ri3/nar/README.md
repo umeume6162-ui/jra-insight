@@ -57,3 +57,6 @@ Owner-attested archive: execute the approved result-only batch save with indepen
 Owner-approved archive: read-only prior-day receipt candidate summary.
 
 2026-12-21: Owner-approved limited formal acceptance request for 96 races / 1,026 runners from prior-day receipt. Retain source, receipt and acquisition distinction; research eligibility remains false. Only count verified readback, not this request.
+
+## 2026-12-24 owner instruction — reuse existing horse-racing data
+The previously verified limited pre-race receipts may be used in private retrospective receipt research without changing their original stored authorization flag or claiming direct provider capture. Keep live pre-race eligibility separate: `research_eligibility.py` emits a distinct `RETROSPECTIVE_OWNER_RECEIPT_ONLY` context and retrospective counts. No new provider requests, no public raw data, no conversion into a historical saved prediction. `research_weight.py` preserves positive numeric official weights without the arbitrary 40–70 kg research gate; ordinary and ban-ei cohorts must remain separate.
