@@ -1,4 +1,4 @@
-"""Exact horse-ID history; strict live and separately labelled retrospective modes."""
+"""Exact horse-ID history from verified official/legacy rows; cutoff and retrospective modes."""
 import json
 from datetime import datetime, date, timedelta, timezone
 
@@ -39,8 +39,10 @@ def _index(verified, as_of, target_day, *, retrospective=False):
         obj = json.loads(row[7])
         # audit() verifies reversible official ID enrichment before indexing.
         origin = obj["race"].get("RI3_origin")
-        original = retrospective and origin is None and original_schema_source(key, row, obj["race"])
-        if origin != "official_result" and not (retrospective and origin == "legacy_recorded") and not original:
+        original = origin is None and original_schema_source(key, row, obj["race"])
+        # A migrated record is available from its recorded migration time, not its race date.
+        # Do not exclude already-verified results solely because they predate the current schema.
+        if origin not in ("official_result", "legacy_recorded") and not original:
             continue
         enrichment = obj["race"].get("RI3_horse_id_enrichment")
         for runner in obj["runners"]:
@@ -65,6 +67,7 @@ def _index(verified, as_of, target_day, *, retrospective=False):
                 "usage":("RETROSPECTIVE_ORIGINAL_SCHEMA" if original else
                          "RETROSPECTIVE_LEGACY_RESULT" if origin == "legacy_recorded" else
                          "RETROSPECTIVE_OFFICIAL_RESULT") if retrospective else "AS_OF_OBSERVED",
+                "source_origin":"original_schema" if original else origin,
                 "identity_enriched":identity_enriched,"runner":runner})
     return {k:sorted(v,key=lambda x:(x["race_date"],x["race_id"]),reverse=True) for k,v in found.items()}
 
@@ -88,8 +91,10 @@ def self_test():
             row("2026-12-09","2026-12-09T18:00:00+09:00","legacy_recorded"),
             row("2026-12-08","2026-12-08T18:00:00+09:00",enriched=True)]
     out = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12")
-    assert list(out)==["2024100001"] and len(out["2024100001"])==1
+    assert list(out)==["2024100001"] and len(out["2024100001"])==2
     assert out["2024100001"][0]["race_date"]=="2026-12-10"
+    assert out["2024100001"][1]["source_origin"]=="legacy_recorded"
+    assert not _index({rows[3][0]:rows[3]},datetime.fromisoformat("2026-12-09T17:00:00+09:00"),"2026-12-12")
     retro = _index({r[0]:r for r in rows},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
     assert len(retro["2024100001"])==4
     assert sum(x["identity_enriched"] for x in retro["2024100001"])==1
@@ -123,7 +128,10 @@ def self_test():
     with patch(__name__+".original_schema_source", return_value=True):
         original_index = _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12",retrospective=True)
         assert original_index["2024100001"][0]["usage"]=="RETROSPECTIVE_ORIGINAL_SCHEMA"
-        assert not _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12")
+        live_original = _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-12T09:00:00+09:00"),"2026-12-12")
+        assert live_original["2024100001"][0]["usage"]=="AS_OF_OBSERVED"
+        assert live_original["2024100001"][0]["source_origin"]=="original_schema"
+        assert not _index({original_row[0]:original_row},datetime.fromisoformat("2026-12-07T17:59:00+09:00"),"2026-12-12")
     assert not original_schema_source(original_row[0], original_row, original_obj["race"])
     print("RI3_JRA_RESEARCH_HISTORY_SELF_TEST_OK")
 
