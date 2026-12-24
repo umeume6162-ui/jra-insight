@@ -83,7 +83,7 @@ def check_owner_row(row):
     data = json.loads(row[7])
     receipt = receipt_for(data.get("archive_sha256"))
     if (data.get("owner_receipt") != receipt["receipt"] or data.get("archive_filename") != receipt["filename"]
-            or row[5] != receipt["source_url"] or row[6] != receipt["observed_at"] or row[1] >= receipt["observed_at"][:10]
+            or row[5] != receipt["source_url"] or row[6] != receipt["observed_at"] or row[1] > receipt["observed_at"][:10]
             or len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
     race = data["race"]
@@ -124,7 +124,9 @@ def build_rows(name, raw, expected_sha):
         p = record["payload"]
         key = p["race_id"]
         _, day, track, number = key.split("|")
-        if not p["roster_complete"] or not p["paybacks"] or day >= observed[:10]:
+        # Completed official results may be present in an approved same-day ZIP.
+        # Future dates and unfinished races still cannot enter the result ledger.
+        if not p["roster_complete"] or not p["paybacks"] or day > observed[:10]:
             held += 1
             continue
         data = {"race_id":key,"owner_receipt":receipt["receipt"],"archive_filename":name,
