@@ -33,6 +33,14 @@ class OwnerTests(unittest.TestCase):
             p["runners"][1]["着差"]=""
             self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
             p["runners"][1].update({"着順":"1","着差":""})
+            p["runners"][0].update({"着順":"","着差":"競走取止め"})
+            p["runners"][1].update({"着順":"","着差":"出走取消"})
+            p["paybacks"][0]["単勝組番"] = ""
+            accepted,held = a.build_rows(a.NAME,raw,sha)
+            self.assertEqual((len(accepted),held),(1,0))
+            self.assertEqual(json.loads(accepted[0][7])["race_disposition"],"CANCELLED")
+            p["paybacks"][0]["単勝払戻金（円）"] = ""
+            self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
             p["paybacks"]=[]
             self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
 
