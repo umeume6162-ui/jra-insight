@@ -38,7 +38,8 @@ def _join_verified(receipts, results):
     from unicodedata import normalize
     def name(s):
         return normalize("NFKC", s).strip()
-    finals = {row[0]:row for row in results[1:]}
+    # A whole-race cancellation has no finish outcome for model verification.
+    finals = {row[0]:row for row in results[1:] if json.loads(row[7]).get("race_disposition") != "CANCELLED"}
     for row in receipts[1:]:
         payload = json.loads(row[7])["capture"]["payload"]
         final = finals.get(row[0])
