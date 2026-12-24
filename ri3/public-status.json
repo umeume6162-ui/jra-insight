@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-24T21:04:13+09:00",
+  "audited_at": "2026-12-24T21:10:32+09:00",
   "nar": {
     "cancelled": {
       "declared_runners": 174,
@@ -17,6 +17,40 @@
       "counts": {
         "verified_races": 762,
         "verified_runners": 7952
+      }
+    },
+    "retrospective_join": {
+      "audit_state": "VERIFIED",
+      "coverage": {
+        "disciplines": {
+          "BANEI": {
+            "cancelled_result_races": 0,
+            "cancelled_result_runners": 0,
+            "identity_mismatch_runners": 0,
+            "incomplete_join_races": 0,
+            "matched_races": 0,
+            "matched_runners": 0,
+            "missing_result_races": 12,
+            "missing_result_runners": 113,
+            "races": 12,
+            "runners": 113,
+            "unmatched_runners": 113
+          },
+          "ORDINARY": {
+            "cancelled_result_races": 0,
+            "cancelled_result_runners": 0,
+            "identity_mismatch_runners": 0,
+            "incomplete_join_races": 0,
+            "matched_races": 0,
+            "matched_runners": 0,
+            "missing_result_races": 84,
+            "missing_result_runners": 913,
+            "races": 84,
+            "runners": 913,
+            "unmatched_runners": 913
+          }
+        },
+        "usage": "RETROSPECTIVE_OWNER_RECEIPT_ONLY"
       }
     }
   },
