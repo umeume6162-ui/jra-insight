@@ -71,7 +71,70 @@ def join_quality(results, cards):
     return out
 
 
-def status(results, cards, observed, nar):
+# Fixed numeric allowlists. These are research diagnostics, not collection or
+# prediction eligibility gates. Never publish input features or horse identifiers.
+JOIN_FIELDS = ("card_races", "matched_races", "card_runners", "matched_runners",
+               "missing_result_races", "identity_holds")
+FEATURE_FIELDS = ("races", "runners", "matched_races", "matched_runners", "unmatched_runners",
+                  "form_known_runners", "both_sources_runners", "form_only_runners",
+                  "history_only_runners", "neither_source_runners", "debut_race_neither_runners",
+                  "other_neither_runners", "pedigree_known_runners", "jockey_known_runners",
+                  "weight_known_runners", "jockey_pending_runners")
+
+
+def numeric_counts(source, fields):
+    values = {k:source[k] for k in fields}
+    if any(type(v) is not int or v < 0 for v in values.values()):
+        raise ValueError("invalid research aggregate")
+    return values
+
+
+def empty_jra_research():
+    return {"same_race_join":{"audit_state":"UNVERIFIED","coverage":None},
+            "retrospective_features":{"audit_state":"UNVERIFIED","coverage":None}}
+
+
+def jra_research_summary(results, cards):
+    out = empty_jra_research()
+    total_races = len(cards)
+    total_runners = sum(int(row[4]) for row in cards.values())
+    try:
+        q = numeric_counts(join_quality(results,cards), JOIN_FIELDS)
+        if (q["card_races"] != total_races or q["card_runners"] != total_runners
+                or q["matched_races"] + q["missing_result_races"] + q["identity_holds"] != total_races
+                or q["matched_runners"] > total_runners):
+            raise ValueError("JRA join coverage count mismatch")
+        # Strict ID agreement is a diagnostic, not a universal research gate.
+        q["usage"] = "STRICT_SAME_RACE_IDENTITY_DIAGNOSTIC"
+        out["same_race_join"] = {"audit_state":"VERIFIED","coverage":q}
+        print(result.canonical({"status":"RI3_JRA_JOIN_AUDIT",**q}),flush=True)
+    except Exception:
+        print("RI3_JRA_JOIN_AUDIT_UNVERIFIED",flush=True)
+    try:
+        from jra_research_input import retrospective_coverage
+        raw = retrospective_coverage([prerace.HEADER, *cards.values()],
+                                     [result.HEADER, *results.values()])
+        q = numeric_counts(raw, FEATURE_FIELDS)
+        if (raw.get("usage") != "RETROSPECTIVE_RESEARCH_ONLY"
+                or q["races"] != total_races or q["runners"] != total_runners
+                or q["matched_races"] > total_races
+                or any(q[k] > total_runners for k in FEATURE_FIELDS if k not in ("races","matched_races"))
+                or q["matched_runners"] + q["unmatched_runners"] != total_runners
+                or q["both_sources_runners"] + q["form_only_runners"] != q["form_known_runners"]
+                or q["both_sources_runners"] + q["history_only_runners"] != q["matched_runners"]
+                or q["form_known_runners"] + q["history_only_runners"] + q["neither_source_runners"] != total_runners
+                or q["debut_race_neither_runners"] + q["other_neither_runners"] != q["neither_source_runners"]
+                or q["jockey_known_runners"] + q["jockey_pending_runners"] > total_runners):
+            raise ValueError("JRA research feature count mismatch")
+        q["usage"] = "RETROSPECTIVE_RESEARCH_ONLY"
+        out["retrospective_features"] = {"audit_state":"VERIFIED","coverage":q}
+        print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**q}),flush=True)
+    except Exception:
+        print("RI3_JRA_RESEARCH_COVERAGE_UNVERIFIED",flush=True)
+    return out
+
+
+def status(results, cards, observed, nar, jra_research=None):
     if observed.utcoffset() is None:
         raise ValueError("timezone required")
     return {"schema":"ri3.jra.audit-status.v1",
@@ -80,6 +143,7 @@ def status(results, cards, observed, nar):
             "result_quality":result_quality(results),
             "prerace":counts(cards),
             "nar":nar,
+            "jra_research":jra_research if jra_research is not None else empty_jra_research(),
             "scope":"RI3_VERIFIED_LEDGER_COUNTS_ONLY"}
 
 
@@ -167,24 +231,9 @@ def publish():
     require_tab(reader,prerace.TAB,prerace.TAB_ID)
     results = result.Ledger.read(reader)
     cards = prerace.PreraceLedger.read(reader)
-    print(result.canonical({"status":"RI3_JRA_JOIN_AUDIT",**join_quality(results,cards)}),flush=True)
-    # Reuse the existing read-only audited snapshot; never emit horse-level data.
-    try:
-        from jra_research_input import retrospective_coverage
-        coverage = retrospective_coverage([prerace.HEADER, *cards.values()],
-                                          [result.HEADER, *results.values()])
-        if coverage["races"] != len(cards) or coverage["runners"] != sum(int(row[4]) for row in cards.values()):
-            raise ValueError("RI3_RESEARCH_COVERAGE_COUNT_MISMATCH")
-        for field in ("pedigree_known_runners","jockey_known_runners","weight_known_runners","jockey_pending_runners"):
-            if not 0 <= coverage[field] <= coverage["runners"]:
-                raise ValueError("RI3_RESEARCH_FEATURE_COUNT_INVALID")
-        if coverage["jockey_known_runners"] + coverage["jockey_pending_runners"] > coverage["runners"]:
-            raise ValueError("RI3_RESEARCH_JOCKEY_COUNT_INVALID")
-        print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**coverage}),flush=True)
-    except Exception:
-        # Research failure must not block verified collection counts.
-        print("RI3_JRA_RESEARCH_COVERAGE_UNVERIFIED",flush=True)
-    obj = status(results,cards,datetime.now(TZ),nar_summary(reader))
+    # Reuse the existing read-only audited snapshot; no extra provider reads.
+    research = jra_research_summary(results,cards)
+    obj = status(results,cards,datetime.now(TZ),nar_summary(reader),research)
     # Fixed allowlisted fields, no arbitrary source payload, URLs, IDs or secrets.
     text = json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+"\n"
     tmp=DEST.with_suffix(".tmp")
@@ -254,7 +303,8 @@ def self_test():
     assert obj["prerace"]=={"verified_races":0,"verified_runners":0}
     assert obj["result_quality"]=={"legacy_recorded_races":1,"official_capture_races":0,"prior_unclassified_races":0,"missing_horse_ids":1,"source_linkage_pending_runners":0}
     assert "PRIVATE" not in json.dumps(obj)
-    assert set(obj)=={"schema","audited_at","results","prerace","scope","result_quality","nar"}
+    assert set(obj)=={"schema","audited_at","results","prerace","scope","result_quality","nar","jra_research"}
+    assert obj["jra_research"] == empty_jra_research()
     def row(payload):
         return [""] * 7 + [json.dumps(payload)]
     card = row({"card":{"runners":[{"horse_number":1,"horse_id":"ID","horse_name":"Ａ"}]}})
@@ -265,6 +315,30 @@ def self_test():
     assert join_quality({"r":wrong},{"r":card})["identity_holds"] == 1
     duplicate = row({"runners":[{"馬番":"1","馬ID":"ID","馬名":"A"}]*2})
     assert join_quality({"r":duplicate},{"r":card})["matched_runners"] == 0
+    # Public diagnostics keep strict same-race identity separate from prior-history
+    # feature coverage, strip every unexpected field, and isolate failures.
+    card[4] = final[4] = "1"
+    features = dict.fromkeys(FEATURE_FIELDS,0)
+    features.update({"usage":"RETROSPECTIVE_RESEARCH_ONLY","races":1,"runners":1,
+                     "unmatched_runners":1,"form_known_runners":1,"form_only_runners":1,
+                     "pedigree_known_runners":1,"PRIVATE_EXTRA":"PRIVATE_PAYLOAD"})
+    with patch("jra_research_input.retrospective_coverage",return_value=features):
+        q = jra_research_summary({"r":final},{"r":card})
+        assert q["same_race_join"]["coverage"]["matched_runners"] == 1
+        assert q["retrospective_features"]["coverage"]["matched_runners"] == 0
+        assert q["retrospective_features"]["coverage"]["form_known_runners"] == 1
+        assert "PRIVATE" not in json.dumps(q)
+    with patch("jra_research_input.retrospective_coverage",side_effect=ValueError("PRIVATE_ERROR")):
+        q = jra_research_summary({"r":final},{"r":card})
+        assert q["same_race_join"]["audit_state"] == "VERIFIED"
+        assert q["retrospective_features"] == empty_jra_research()["retrospective_features"]
+    with patch("jra_research_input.retrospective_coverage",return_value={**features,"runners":2}):
+        assert jra_research_summary({"r":final},{"r":card})["retrospective_features"]["coverage"] is None
+    with patch(__name__+".join_quality",side_effect=ValueError("PRIVATE_ERROR")), patch("jra_research_input.retrospective_coverage",return_value=features):
+        q = jra_research_summary({"r":final},{"r":card})
+        assert q["same_race_join"]["coverage"] is None
+        assert q["retrospective_features"]["audit_state"] == "VERIFIED"
+    assert "PRIVATE" not in json.dumps(q)
     print("RI3_PUBLIC_STATUS_SELF_TEST_OK")
 
 
