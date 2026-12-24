@@ -85,3 +85,5 @@
 - 2026-12-12-NAKAYAMA-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605031220261212%2FD9
 - 2026-12-12-HANSHIN-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605031120261212%2F02
 - 2026-12-12-HANSHIN-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605031220261212%2FB7
+
+2026-12-24 JST: historical date intake resume acceptance; 2026-12-12 official index listed 36, first run saved 12, 6 remain. No manual URL enumeration.
