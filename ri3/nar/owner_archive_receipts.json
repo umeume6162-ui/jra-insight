@@ -1,0 +1,11 @@
+{
+  "schema": "ri3.nar.owner-archive-receipts.v1",
+  "receipts": {
+    "ec3efd670b1db8da0b2a65eee5fc1cc0a13acc210d30f633a4188a3f10975871": {
+      "receipt": "RI3-20261221-NAR-OWNER-PROVENANCE",
+      "filename": "202612_1797699657_race.zip",
+      "observed_at": "2026-12-20T18:50:37+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12"
+    }
+  }
+}
