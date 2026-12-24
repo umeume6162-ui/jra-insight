@@ -1,15 +1,70 @@
 """Owner-attested official archive intake. Preserve raw values; no direct-source claim."""
 import hashlib
 import json
-from datetime import datetime
+import re
+from functools import lru_cache
+from pathlib import Path
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit, parse_qs
 from csv_intake import inspect_archive, TRACKS, HEADERS
 from ledger_gate import inspect_row
 
-RECEIPT = "RI3-20261221-NAR-OWNER-PROVENANCE"
+MANIFEST = Path(__file__).with_name("owner_archive_receipts.json")
+# The original approval also anchors the existing pre-race receipt; do not rotate it.
 APPROVED_SHA = "ec3efd670b1db8da0b2a65eee5fc1cc0a13acc210d30f633a4188a3f10975871"
-NAME = "202612_1797699657_race.zip"
-OBSERVED = "2026-12-20T18:50:37+09:00"
-SOURCE = "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12"
+
+def validate_receipts(manifest):
+    if (not isinstance(manifest, dict) or manifest.get("schema") != "ri3.nar.owner-archive-receipts.v1"
+            or not isinstance(manifest.get("receipts"), dict) or not manifest["receipts"]):
+        raise ValueError("invalid owner archive receipt manifest")
+    seen = set()
+    for digest, receipt in manifest["receipts"].items():
+        if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(receipt, dict)
+                or set(receipt) != {"receipt", "filename", "observed_at", "source_url"}
+                or any(not isinstance(v, str) for v in receipt.values())
+                or not receipt["receipt"].strip() or receipt["receipt"] in seen):
+            raise ValueError("invalid owner archive receipt")
+        name = re.fullmatch(r"(\d{6}|\d{8})_\d{9,12}_race\.zip", receipt["filename"])
+        if not name:
+            raise ValueError("invalid owner archive filename")
+        period = name[1]
+        datetime.strptime(period, "%Y%m%d" if len(period)==8 else "%Y%m")
+        observed = datetime.fromisoformat(receipt["observed_at"])
+        if observed.utcoffset() != timedelta(hours=9) or observed.isoformat() != receipt["observed_at"]:
+            raise ValueError("owner archive receipt must use canonical JST")
+        url = urlsplit(receipt["source_url"])
+        query = parse_qs(url.query, strict_parsing=True)
+        if (url.scheme != "https" or url.netloc != "www.keiba.go.jp" or url.fragment
+                or url.path != "/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop"
+                or query != {"k_year":[period[:4]], "k_month":[str(int(period[4:6]))]}):
+            raise ValueError("invalid official archive source")
+        seen.add(receipt["receipt"])
+    return manifest["receipts"]
+
+def unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate owner archive manifest key")
+        out[key] = value
+    return out
+
+@lru_cache(maxsize=1)
+def load_receipts():
+    return validate_receipts(json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object))
+
+def receipt_for(digest):
+    if not isinstance(digest, str) or digest not in load_receipts():
+        raise ValueError("unapproved archive")
+    return load_receipts()[digest]
+
+# Legacy constants are retained for owner_prerace's separately approved scope.
+_legacy = receipt_for(APPROVED_SHA)
+RECEIPT = _legacy["receipt"]
+NAME = _legacy["filename"]
+OBSERVED = _legacy["observed_at"]
+SOURCE = _legacy["source_url"]
 
 def cancelled_race(data):
     """Official whole-race cancellation, not a normal finish or a blank result."""
@@ -26,12 +81,11 @@ def cancelled_race(data):
 def check_owner_row(row):
     key = inspect_row(row)
     data = json.loads(row[7])
-    if (data.get("owner_receipt") != RECEIPT or data.get("archive_filename") != NAME
-            or row[5] != SOURCE or row[6] != OBSERVED or row[1] >= OBSERVED[:10]
+    receipt = receipt_for(data.get("archive_sha256"))
+    if (data.get("owner_receipt") != receipt["receipt"] or data.get("archive_filename") != receipt["filename"]
+            or row[5] != receipt["source_url"] or row[6] != receipt["observed_at"] or row[1] >= receipt["observed_at"][:10]
             or len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
-    if data.get("archive_sha256") != APPROVED_SHA:
-        raise ValueError("archive hash missing")
     race = data["race"]
     def identity(csv):
         return (TRACKS.get(csv["競馬場"]) == row[2]
@@ -59,26 +113,28 @@ def check_owner_row(row):
     return key
 
 def build_rows(name, raw, expected_sha):
-    if name != NAME or expected_sha != APPROVED_SHA or hashlib.sha256(raw).hexdigest() != expected_sha:
+    receipt = receipt_for(expected_sha)
+    observed = receipt["observed_at"]
+    if name != receipt["filename"] or hashlib.sha256(raw).hexdigest() != expected_sha:
         raise ValueError("unapproved archive")
     captures = []
-    inspect_archive(name,raw,capture_sink=captures,observed_at=datetime.fromisoformat(OBSERVED))
+    inspect_archive(name,raw,capture_sink=captures,observed_at=datetime.fromisoformat(observed))
     rows, held = [], 0
     for record in captures:
         p = record["payload"]
         key = p["race_id"]
         _, day, track, number = key.split("|")
-        if not p["roster_complete"] or not p["paybacks"] or day >= OBSERVED[:10]:
+        if not p["roster_complete"] or not p["paybacks"] or day >= observed[:10]:
             held += 1
             continue
-        data = {"race_id":key,"owner_receipt":RECEIPT,"archive_filename":name,
+        data = {"race_id":key,"owner_receipt":receipt["receipt"],"archive_filename":name,
                 "archive_sha256":expected_sha,"race":p["race"],"paybacks":p["paybacks"],
                 "runners":[{"horse_number":int(h["馬番"]),"horse_name":h["馬名"].strip(),"csv":h} for h in p["runners"]],
                 "provenance":"owner_attested_official_csv","direct_provider_acquisition_proven":False}
         if cancelled_race(data):
             data["race_disposition"] = "CANCELLED"
         payload = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
-        row = [key,day,track,str(int(number)),str(len(p["runners"])),SOURCE,OBSERVED,payload,hashlib.sha256(payload.encode()).hexdigest()]
+        row = [key,day,track,str(int(number)),str(len(p["runners"])),receipt["source_url"],observed,payload,hashlib.sha256(payload.encode()).hexdigest()]
         try:
             check_owner_row(row)
         except (ValueError,KeyError,TypeError):
@@ -95,6 +151,7 @@ def main():
     from jra_intake import Ledger
     from result_store import read_with_backoff, save_batch, partition_archive_rows
     expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
+    receipt_for(expected)  # Reject unapproved input before Drive or ledger access.
     creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         name,raw = download_archive(session,os.environ["RI3_NAR_DRIVE_FILE_ID"],expected)
