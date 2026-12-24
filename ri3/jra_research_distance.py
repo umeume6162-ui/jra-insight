@@ -16,8 +16,8 @@ def rank_distance(card, weight=Fraction(0)):
             distance = int(course[1].replace(",", ""))
             for raw in horse.get("past_runs_text", {}).values():
                 rank = re.search(r"([1-9][0-9]*)着\s", str(raw))
-                track = re.search(r"([0-9]{3,4})(芝|ダート)\s", str(raw))
-                if rank and track and track[2] == course[2] and abs(int(track[1])-distance) <= 200:
+                track = re.search(r"([0-9]{3,4})(芝|ダート|ダ)\s", str(raw))
+                if rank and track and ("ダート" if track[2] == "ダ" else track[2]) == course[2] and abs(int(track[1])-distance) <= 200:
                     ranks.append(int(rank[1]))
         aptitude = sum((Fraction(1,r) for r in ranks), Fraction(0))/len(ranks) if ranks else None
         row["distance_score"] = aptitude
@@ -36,6 +36,10 @@ def self_test():
     assert rows[0]["combined_score"] == Fraction(23,32)
     assert rows[1]["distance_score"] is None and rows[1]["imputed"]
     assert rank_distance(card)[0]["combined_score"] == Fraction(5,8)
+    dirt = dict(card, course_text="コース:1,400メートル(ダート・左)", runners=[
+        {"horse_number":1,"horse_id":"a","past_runs_text":{"1":"2着 12頭 1400ダ 良","2":"1着 12頭 1400芝 良","3":"4着 12頭 1600ダート 良"}}])
+    assert rank_distance(dirt, Fraction(1,4))[0]["distance_score"] == Fraction(3,8)
+    assert rank_distance(dirt, Fraction(1,4))[0]["distance_samples"] == 2
     obstacle = dict(card, course_text="障害 コース:2,970メートル(芝・ダート)")
     assert all(r["distance_score"] is None for r in rank_distance(obstacle, Fraction(1,4)))
 
