@@ -69,3 +69,11 @@
 - 2026-12-12-CHUKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030420261212/0A
 - 2026-12-12-CHUKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030520261212/E0
 - 2026-12-12-CHUKYO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030620261212/95
+
+2026-12-24 JST: bounded historical official result request, five missing keys; existing single writer only.
+
+- 2026-12-12-CHUKYO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604030720261212/4A
+- 2026-12-12-CHUKYO-08: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030820261212/DE
+- 2026-12-12-CHUKYO-09: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030920261212/93
+- 2026-12-12-CHUKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604031020261212/88
+- 2026-12-12-CHUKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604031220261212/13
