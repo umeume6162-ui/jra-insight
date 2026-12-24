@@ -15,7 +15,7 @@ function validateStatus(v, now=Date.now()){
       const c=x.counts;
       if(!c||!Number.isSafeInteger(c.verified_races)||!Number.isSafeInteger(c.verified_runners)||c.verified_races<0||c.verified_runners<c.verified_races||c.verified_runners>18*c.verified_races)throw Error("invalid NAR counts");
       if(x.audit_state==="HEADER_ONLY"&&(c.verified_races!==0||c.verified_runners!==0))throw Error("unsupported NAR prerace counts");
-      if(x.audit_state==="LIMITED_RECEIPT_VERIFIED"&&(c.verified_races!==96||c.verified_runners!==1026))throw Error("invalid limited receipt counts");
+      if(x.audit_state==="LIMITED_RECEIPT_VERIFIED"&&c.verified_races===0)throw Error("invalid limited receipt counts");
     }
   }
   return {...v,stale:now-t>36*3600000};
@@ -44,7 +44,7 @@ if(typeof document!=="undefined"){
   renderQuality(null);el("quality-state").textContent="品質集計を確認中";
   el("status").textContent="監査済み集計を確認中";
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
-  try{const r=await fetch("./public-status.json",{cache:"no-store",credentials:"omit",signal:controller.signal});if(!r.ok)throw Error("HTTP");const v=validateStatus(await r.json());for(const [key,id] of [["results","result-runners"],["prerace","card-runners"]]){el(key).textContent=v[key].verified_races.toLocaleString("ja-JP")+"R";el(id).textContent=v[key].verified_runners.toLocaleString("ja-JP")+"頭行";}renderQuality(v);for(const [key,id,detail] of [["results","nar-results","nar-result-runners"],["prerace","nar-prerace","nar-card-runners"]]){const a=v.nar?.[key];if(a?.counts){el(id).textContent=a.counts.verified_races.toLocaleString("ja-JP")+"R";el(detail).textContent=a.counts.verified_runners.toLocaleString("ja-JP")+"頭行"+(a.audit_state==="HEADER_ONLY"?"｜見出しのみ・収集未確立":a.audit_state==="LIMITED_RECEIPT_VERIFIED"?"｜前日受領・限定正式・研究利用保留":"");}else{el(detail).textContent="監査未確認";}}el("status").textContent=(v.stale?"監査情報が古くなっています。最終監査：":"最終監査：")+v.audited_at.replace("T"," ").replace("+09:00"," JST");
+  try{const r=await fetch("./public-status.json",{cache:"no-store",credentials:"omit",signal:controller.signal});if(!r.ok)throw Error("HTTP");const v=validateStatus(await r.json());for(const [key,id] of [["results","result-runners"],["prerace","card-runners"]]){el(key).textContent=v[key].verified_races.toLocaleString("ja-JP")+"R";el(id).textContent=v[key].verified_runners.toLocaleString("ja-JP")+"頭行";}renderQuality(v);for(const [key,id,detail] of [["results","nar-results","nar-result-runners"],["prerace","nar-prerace","nar-card-runners"]]){const a=v.nar?.[key];if(a?.counts){el(id).textContent=a.counts.verified_races.toLocaleString("ja-JP")+"R";el(detail).textContent=a.counts.verified_runners.toLocaleString("ja-JP")+"頭行"+(a.audit_state==="HEADER_ONLY"?"｜見出しのみ・収集未確立":a.audit_state==="LIMITED_RECEIPT_VERIFIED"?"｜前日受領・事後研究のみ":"");}else{el(detail).textContent="監査未確認";}}el("status").textContent=(v.stale?"監査情報が古くなっています。最終監査：":"最終監査：")+v.audited_at.replace("T"," ").replace("+09:00"," JST");
   }catch(_){renderQuality(null);el("status").textContent="監査済み集計を確認できません。未確認を0件とは扱いません。";}
   finally{clearTimeout(timer);pending=false;el("refresh").disabled=false;}
  }

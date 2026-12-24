@@ -278,7 +278,8 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
-      github.event.head_commit.message == 'Accept approved NAR prior-day archive 96R'
+      (github.event.head_commit.message == 'Accept approved NAR prior-day archive 96R' ||
+       github.event.head_commit.message == 'Accept registered NAR prior-day archive')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
@@ -295,7 +296,7 @@ jobs:
       - name: Save approved prior-day archive and reread
         env:
           PYTHONPATH: ri3
-          RI3_PRERACE_APPROVAL: RI3-20261221-NAR-PRERACE-OWNER-APPROVAL
+          RI3_PRERACE_APPROVAL: ${{ github.event.head_commit.message == 'Accept approved NAR prior-day archive 96R' && 'RI3-20261221-NAR-PRERACE-OWNER-APPROVAL' || '' }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}

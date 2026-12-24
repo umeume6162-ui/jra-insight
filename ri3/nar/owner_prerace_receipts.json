@@ -1,0 +1,18 @@
+{
+  "schema": "ri3.nar.owner-prerace-receipts.v1",
+  "approvals": {
+    "RI3-20261221-NAR-PRERACE-OWNER-APPROVAL": {
+      "archive_sha256": "ec3efd670b1db8da0b2a65eee5fc1cc0a13acc210d30f633a4188a3f10975871",
+      "days": {
+        "2026-12-21": [
+          60,
+          628
+        ],
+        "2026-12-22": [
+          36,
+          398
+        ]
+      }
+    }
+  }
+}
