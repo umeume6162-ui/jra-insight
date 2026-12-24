@@ -2,20 +2,56 @@
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 from csv_intake import inspect_archive, validate_local_prerace_capture
 from ledger_gate import inspect_row
-from owner_archive import APPROVED_SHA, NAME, OBSERVED, SOURCE, RECEIPT
+from owner_archive import APPROVED_SHA, NAME, OBSERVED, SOURCE, RECEIPT, receipt_for, unique_object
 
 APPROVAL = "RI3-20261221-NAR-PRERACE-OWNER-APPROVAL"
-# Only explicitly approved scopes belong here. No implicit approval from input.
-NAR_PRERACE_SCOPES = {APPROVAL: {"2026-12-21": (60, 628), "2026-12-22": (36, 398)}}
+# A result-archive receipt alone never authorizes limited pre-race acceptance.
+MANIFEST = Path(__file__).with_name("owner_prerace_receipts.json")
+
+def validate_approvals(manifest):
+    if (not isinstance(manifest, dict) or manifest.get("schema") != "ri3.nar.owner-prerace-receipts.v1"
+            or not isinstance(manifest.get("approvals"), dict) or not manifest["approvals"]):
+        raise ValueError("invalid pre-race approvals")
+    identities, scopes, seen = {}, {}, set()
+    for approval, entry in manifest["approvals"].items():
+        if (not isinstance(approval, str) or not approval.strip()
+                or not isinstance(entry, dict) or set(entry) != {"archive_sha256", "days"}):
+            raise ValueError("invalid pre-race approval")
+        sha = entry["archive_sha256"]
+        receipt = receipt_for(sha)
+        if sha in seen or not isinstance(entry["days"], dict) or not entry["days"]:
+            raise ValueError("ambiguous or empty pre-race approval")
+        days = {}
+        for day, counts in entry["days"].items():
+            if (datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day
+                    or day <= receipt["observed_at"][:10]
+                    or not isinstance(counts, list) or len(counts) != 2
+                    or any(type(n) is not int for n in counts)
+                    or not 0 < counts[0] <= counts[1] <= 18 * counts[0]):
+                raise ValueError("invalid approved day counts")
+            days[day] = tuple(counts)
+        identities[approval] = (receipt["filename"], sha, receipt["observed_at"],
+                                receipt["source_url"], receipt["receipt"])
+        scopes[approval] = days
+        seen.add(sha)
+    return identities, scopes
+
+APPROVAL_IDENTITIES, NAR_PRERACE_SCOPES = validate_approvals(
+    json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object))
 
 def receipt_identity(approval):
-    # The existing approval remains the only production identity.
-    identities = {APPROVAL: (NAME, APPROVED_SHA, OBSERVED, SOURCE, RECEIPT)}
-    if approval not in identities or approval not in NAR_PRERACE_SCOPES:
+    if approval not in APPROVAL_IDENTITIES or approval not in NAR_PRERACE_SCOPES:
         raise ValueError("unknown receipt approval")
-    return identities[approval]
+    return APPROVAL_IDENTITIES[approval]
+
+def select_approval(sha):
+    matches = [approval for approval, identity in APPROVAL_IDENTITIES.items() if identity[1] == sha]
+    if len(matches) != 1:
+        raise ValueError("no unique approved pre-race scope for archive")
+    return matches[0]
 
 
 def matches_scope(rows, approval):
@@ -35,6 +71,8 @@ def check_prerace(row):
     data = json.loads(row[7])
     approval = data.get("acceptance_approval")
     name, sha, observed, source, receipt = receipt_identity(approval)
+    if row[1] not in NAR_PRERACE_SCOPES[approval]:
+        raise ValueError("unapproved receipt date")
     if (row[5] != source or row[6] != observed or
             data.get("owner_receipt") != receipt or
             data.get("research_eligible") is not False or
@@ -52,7 +90,8 @@ def check_prerace(row):
         raise ValueError("capture roster mismatch")
     return key
 
-def build_rows(name, raw, expected_sha, approval=APPROVAL):
+def build_rows(name, raw, expected_sha, approval=None):
+    approval = select_approval(expected_sha) if approval is None else approval
     approved_name, approved_sha, observed_text, source, receipt = receipt_identity(approval)
     if name != approved_name or expected_sha != approved_sha or hashlib.sha256(raw).hexdigest() != expected_sha:
         raise ValueError("unapproved archive")
