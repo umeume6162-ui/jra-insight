@@ -11,6 +11,18 @@ NAME = "202612_1797699657_race.zip"
 OBSERVED = "2026-12-20T18:50:37+09:00"
 SOURCE = "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12"
 
+def cancelled_race(data):
+    """Official whole-race cancellation, not a normal finish or a blank result."""
+    runners = data["runners"]
+    payouts = data["paybacks"]
+    labels = [r["csv"]["着差"].strip() for r in runners]
+    return (bool(labels) and "競走取止め" in labels
+            and all(x in {"競走取止め", "出走取消"} for x in labels)
+            and all(not r["csv"]["着順"].strip() for r in runners)
+            and len(payouts) == 1
+            and not payouts[0]["単勝組番"].strip()
+            and payouts[0]["単勝払戻金（円）"].strip() == "100")
+
 def check_owner_row(row):
     key = inspect_row(row)
     data = json.loads(row[7])
@@ -27,11 +39,14 @@ def check_owner_row(row):
                 and int(csv["レース番号"]) == int(row[3]))
     if set(race) != set(HEADERS["racelist"]) or not identity(race) or int(race["頭数"]) != int(row[4]):
         raise ValueError("race identity mismatch")
+    cancelled = cancelled_race(data)
+    if (data.get("race_disposition") == "CANCELLED") != cancelled:
+        raise ValueError("race disposition mismatch")
     for runner in data["runners"]:
         csv = runner["csv"]
         # Official non-finish labels are valid result values even when rank is blank.
         finish_recorded = bool(csv["着順"].strip()) or csv["着差"].strip() in {
-            "出走取消", "競走中止", "競走除外", "失格"}
+            "出走取消", "競走中止", "競走除外", "失格"} or cancelled
         if (set(csv) != set(HEADERS["horselist"]) or not identity(csv)
                 or int(csv["馬番"]) != runner["horse_number"]
                 or csv["馬名"].strip() != runner["horse_name"] or not finish_recorded):
@@ -39,7 +54,7 @@ def check_owner_row(row):
     if not data["paybacks"] or any(set(p) != set(HEADERS["payback"]) or not identity(p)
             or p["レース名"].strip() != race["レース名"].strip() for p in data["paybacks"]):
         raise ValueError("payout identity missing")
-    if not any(p["単勝組番"].strip() and p["単勝払戻金（円）"].strip() for p in data["paybacks"]):
+    if not cancelled and not any(p["単勝組番"].strip() and p["単勝払戻金（円）"].strip() for p in data["paybacks"]):
         raise ValueError("payout result missing")
     return key
 
@@ -60,6 +75,8 @@ def build_rows(name, raw, expected_sha):
                 "archive_sha256":expected_sha,"race":p["race"],"paybacks":p["paybacks"],
                 "runners":[{"horse_number":int(h["馬番"]),"horse_name":h["馬名"].strip(),"csv":h} for h in p["runners"]],
                 "provenance":"owner_attested_official_csv","direct_provider_acquisition_proven":False}
+        if cancelled_race(data):
+            data["race_disposition"] = "CANCELLED"
         payload = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
         row = [key,day,track,str(int(number)),str(len(p["runners"])),SOURCE,OBSERVED,payload,hashlib.sha256(payload.encode()).hexdigest()]
         try:

@@ -122,11 +122,15 @@ def nar_summary(reader):
     result_counts = {"audit_state":"UNVERIFIED", "counts":None}
     prerace_counts = {"audit_state":"UNVERIFIED", "counts":None}
     result_rows = receipt_rows = None
+    cancelled_counts = None
     try:
         rows = nar_result.read(reader)
         result_rows = rows
+        cancelled = {row[0]:row for row in rows[1:] if json.loads(row[7]).get("race_disposition") == "CANCELLED"}
         result_counts = {"audit_state":"VERIFIED",
-                         "counts":counts({row[0]:row for row in rows[1:]})}
+                         "counts":counts({row[0]:row for row in rows[1:] if row[0] not in cancelled})}
+        cancelled_counts = {"scheduled_races":len(cancelled),
+                            "declared_runners":sum(int(row[4]) for row in cancelled.values())}
     except Exception:
         # No source content or exception detail is emitted. JRA can still publish.
         print("RI3_NAR_RESULT_AUDIT_UNVERIFIED", flush=True)
@@ -149,7 +153,7 @@ def nar_summary(reader):
             print(result.canonical({"status":"RI3_NAR_RETROSPECTIVE_JOIN",**coverage}),flush=True)
         except Exception:
             print("RI3_NAR_RETROSPECTIVE_JOIN_UNVERIFIED",flush=True)
-    return {"results":result_counts, "prerace":prerace_counts}
+    return {"results":result_counts, "prerace":prerace_counts, "cancelled":cancelled_counts}
 
 
 def publish():
@@ -198,6 +202,13 @@ def self_test():
         n = nar_summary(Fake())
     assert n["results"] == {"audit_state":"VERIFIED","counts":{"verified_races":1,"verified_runners":8}}
     assert n["prerace"]["audit_state"] == "HEADER_ONLY"
+    cancelled = r["PRIVATE_RACE_ID"][:]
+    cancelled[0] = "CANCELLED_FIXTURE"
+    cancelled[7] = json.dumps({"race_disposition":"CANCELLED"})
+    with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER),cancelled]):
+        c = nar_summary(Fake())
+    assert c["results"]["counts"] == {"verified_races":0,"verified_runners":0}
+    assert c["cancelled"] == {"scheduled_races":1,"declared_runners":8}
     with patch.object(nar_result,"read",side_effect=ValueError("PRIVATE_ERROR")):
         assert nar_summary(Fake())["results"] == {"audit_state":"UNVERIFIED","counts":None}
     class Nonempty(Fake):
