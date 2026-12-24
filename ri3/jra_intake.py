@@ -391,9 +391,11 @@ def read_only_audit():
                      "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
-def run(acceptance):
+def run(acceptance, *, historical_day=None):
     from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
-    start_date = None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"])
+    if historical_day is not None and (acceptance or historical_day >= now().date()):
+        raise ValueError("historical date intake requires a past JST date")
+    start_date = historical_day if historical_day is not None else (None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"]))
     if start_date is not None and now().date() < start_date:
         print(canonical({"status":"BEFORE_CUTOVER","writes":0}))
         return
@@ -402,7 +404,7 @@ def run(acceptance):
     if acceptance and ACCEPTANCE_KEY in present:
         print(canonical({"race_id":ACCEPTANCE_KEY,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}))
         return
-    day = ACCEPTANCE_DAY if acceptance else now().date()
+    day = historical_day if historical_day is not None else (ACCEPTANCE_DAY if acceptance else now().date())
     started = time.monotonic()
     limit = 1 if acceptance else 12
     cutoff_reached = False
@@ -416,9 +418,9 @@ def run(acceptance):
     held = set()
     index_complete = False
     try:
-        dates = iter_published_result_days(day, check_previous_day=not acceptance,
-                                          max_lookback_days=1 if acceptance else 7,
-                                          max_dates=1 if acceptance else 2,
+        dates = iter_published_result_days(day, check_previous_day=not acceptance and historical_day is None,
+                                          max_lookback_days=1 if acceptance or historical_day is not None else 7,
+                                          max_dates=1 if acceptance or historical_day is not None else 2,
                                           continue_listing=allowed)
         for results in dates:
             for key, url in results.items():
@@ -461,7 +463,7 @@ def run(acceptance):
         raise SystemExit(1) from None
     finally:
         print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
-                         "held":len(held),"saved":saved,"mode":"acceptance" if acceptance else "scheduled"}), flush=True)
+                         "held":len(held),"saved":saved,"mode":"historical-date" if historical_day is not None else "acceptance" if acceptance else "scheduled"}), flush=True)
         print(canonical(coverage(listed,present,held,cutoff=cutoff_reached,index_complete=index_complete)), flush=True)
     if acceptance and saved != 1:
         raise SystemExit("Acceptance requires one newly verified race")
@@ -469,6 +471,9 @@ def run(acceptance):
         raise SystemExit("Incomplete run: deadline or held validation; inspect coverage")
     if not acceptance and set(listed)-set(present):
         print("::warning::RI3 listed keys remain pending; inspect coverage, subsequent scheduled run required")
+    if historical_day is not None and not listed:
+        print(canonical({"status":"RI3_HISTORICAL_DATE_NOT_LISTED","date":historical_day.isoformat(),"writes":0}))
+        raise SystemExit("Official index does not list requested date; use explicit official result URLs")
     if not acceptance and not listed:
         print("RI3_NO_ELIGIBLE_LISTED_KEY: not a proof of entire-day completion")
 
@@ -498,8 +503,28 @@ def backfill_targets(intent, *, today=None):
     return targets
 
 
+def backfill_date_target(intent, *, today=None):
+    """Optional exact historical date; existing explicit URL intent remains supported."""
+    lines = [line for line in intent.splitlines() if line.startswith("RI3-JRA-Backfill:")]
+    if len(lines) != 1:
+        raise ValueError("exactly one backfill intent line required")
+    value = lines[0].split(":",1)[1].strip()
+    if not value.startswith("date="):
+        return None
+    if not re.fullmatch(r"date=\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("expected one date=YYYY-MM-DD")
+    requested = date.fromisoformat(value[5:])
+    if requested >= (today or now().date()):
+        raise ValueError("historical date intake requires a past JST date")
+    return requested
+
+
 def run_backfill(intent):
     """Use the normal official capture and atomic writer; never touch legacy rows."""
+    historical_day = backfill_date_target(intent)
+    if historical_day is not None:
+        run(False, historical_day=historical_day)
+        return
     from jra_source import retrieve_result, parse_result, SourceRetrievalError
     targets = backfill_targets(intent)
     ledger = Ledger()
@@ -808,6 +833,42 @@ def self_test():
         led.ensure.return_value={key:captured}
         fetch.reset_mock()
         run_backfill(intent)
+        fetch.assert_not_called()
+
+    date_intent = "RI3-JRA-Backfill: date=2026-12-13"
+    assert backfill_date_target(date_intent,today=date(2026,12,16)) == date(2026,12,13)
+    assert backfill_date_target(intent,today=date(2026,12,16)) is None
+    for invalid in ("RI3-JRA-Backfill: date=2026-12-16",
+                    "RI3-JRA-Backfill: date=2026-12-17",
+                    date_intent+" "+official_url,
+                    date_intent+"\n"+date_intent,
+                    "RI3-JRA-Backfill: date=2026-02-31"):
+        try:
+            backfill_date_target(invalid,today=date(2026,12,16))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid historical date accepted")
+    historical = Mock()
+    historical.ensure.return_value={}
+    historical.append_verified.return_value=("VERIFIED_SAVED",{key:captured})
+    with patch(__name__+".now",return_value=datetime.fromisoformat(stamp)), patch(__name__+".Ledger",return_value=historical), patch("jra_source.iter_published_result_days",return_value=[{key:official_url,newkey:url}]) as index, patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(capture_race,[missing_id])):
+        run_backfill(date_intent)
+        assert index.call_args.args == (date(2026,12,13),)
+        assert index.call_args.kwargs["check_previous_day"] is False
+        fetch.assert_called_once_with(official_url)
+        historical.append_verified.assert_called_once_with([captured],single=True)
+        historical.ensure.return_value={key:captured}
+        fetch.reset_mock()
+        run_backfill(date_intent)
+        fetch.assert_not_called()
+        index.return_value=[]
+        try:
+            run_backfill(date_intent)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("unlisted date treated as complete")
         fetch.assert_not_called()
 
     # A classified source stop must be terminal for every result route.
