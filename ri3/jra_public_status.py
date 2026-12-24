@@ -99,6 +99,10 @@ REPLAY_METRIC_KEYS = ("evaluated_races", "known_form_runners", "declared_runners
                       "top3_selection_count", "actual_podium_members", "top3_nonfinish_selections")
 
 
+REPLAY_PAIR_METRICS = ("top1_winner_hits","top3_winner_hits","top3_podium_members")
+REPLAY_PAIR_FIELDS = ("better","tied","worse","gain","loss")
+
+
 def replay_coverage(raw, total_races, total_runners):
     """Allowlist and reconcile only the publication counters, not intake quality."""
     if raw.get("usage") != "RETROSPECTIVE_CARD_REPLAY_ONLY" or type(raw["card_races"]) is not int or raw["card_races"] != total_races:
@@ -130,9 +134,32 @@ def replay_coverage(raw, total_races, total_runners):
             if q[f] != overall["reciprocal_rank"][f] or any(
                     surfaces[s][k][f] != surfaces[s]["reciprocal_rank"][f] for s in REPLAY_SURFACES):
                 raise ValueError("replay cohort differs")
+    def pairs(source, models):
+        n = models["reciprocal_rank"]["evaluated_races"]
+        out = {}
+        for k in REPLAY_MODEL_KEYS[1:]:
+            out[k] = {}
+            for m in REPLAY_PAIR_METRICS:
+                q = numeric_counts(source[k][m], REPLAY_PAIR_FIELDS)
+                cap = 3 if m == "top3_podium_members" else 1
+                if (q["better"] + q["tied"] + q["worse"] != n
+                        or not q["better"] <= q["gain"] <= cap*q["better"]
+                        or not q["worse"] <= q["loss"] <= cap*q["worse"]
+                        or q["gain"] - q["loss"] != models[k][m] - models["reciprocal_rank"][m]):
+                    raise ValueError("invalid paired replay counts")
+                out[k][m] = q
+        return out
+    paired = pairs(raw["paired"], overall)
+    paired_surfaces = {s:pairs(raw["paired_surfaces"][s], surfaces[s]) for s in REPLAY_SURFACES}
+    for k in REPLAY_MODEL_KEYS[1:]:
+        for m in REPLAY_PAIR_METRICS:
+            for f in REPLAY_PAIR_FIELDS:
+                if sum(paired_surfaces[s][k][m][f] for s in REPLAY_SURFACES) != paired[k][m][f]:
+                    raise ValueError("paired replay surface totals differ")
     return {"usage":"RETROSPECTIVE_CARD_REPLAY_ONLY","card_races":total_races,
             "card_runners":total_runners,"race_states":states,**forms,
-            "models":overall,"surfaces":surfaces}
+            "models":overall,"surfaces":surfaces,
+            "paired":paired,"paired_surfaces":paired_surfaces}
 
 
 def empty_jra_research():
@@ -399,6 +426,7 @@ def self_test():
     replay = replay_audited({}, {})
     replay["PRIVATE_EXTRA"] = "PRIVATE_PAYLOAD"
     replay["models"]["reciprocal_rank"]["PRIVATE_EXTRA"] = "PRIVATE_PAYLOAD"
+    replay["paired"]["distance_25pct"]["top1_winner_hits"]["PRIVATE_EXTRA"] = "PRIVATE_PAYLOAD"
     assert "PRIVATE" not in json.dumps(replay_coverage(replay,0,0))
     fixture = replay_audited({}, {})
     fixture["card_races"] = 1
@@ -409,6 +437,19 @@ def self_test():
                  top3_selection_count=3, actual_podium_members=2)
         fixture["models"][k] = m
         fixture["surfaces"]["TURF"][k] = dict(m)
+    for k in REPLAY_MODEL_KEYS[1:]:
+        for m in REPLAY_PAIR_METRICS:
+            fixture["paired"][k][m]["tied"] = 1
+            fixture["paired_surfaces"]["TURF"][k][m]["tied"] = 1
+    assert replay_coverage(fixture,1,3)["paired"]["distance_25pct"]["top1_winner_hits"]["tied"] == 1
+    fixture["paired"]["distance_25pct"]["top1_winner_hits"]["gain"] = 1
+    try:
+        replay_coverage(fixture,1,3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("inconsistent paired totals accepted")
+    fixture["paired"]["distance_25pct"]["top1_winner_hits"]["gain"] = 0
     with patch("jra_research_replay.replay_audited",return_value=fixture), patch("jra_research_input.retrospective_coverage",return_value={**features,"runners":3,"unmatched_runners":3,"form_known_runners":3,"form_only_runners":3}):
         sample = card[:]; sample[4] = "3"
         q = jra_research_summary({"r":final},{"r":sample})
