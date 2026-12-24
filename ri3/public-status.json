@@ -1,6 +1,10 @@
 {
-  "audited_at": "2026-12-24T18:38:07+09:00",
+  "audited_at": "2026-12-24T20:24:51+09:00",
   "nar": {
+    "cancelled": {
+      "declared_runners": 174,
+      "scheduled_races": 17
+    },
     "prerace": {
       "audit_state": "LIMITED_RECEIPT_VERIFIED",
       "counts": {
