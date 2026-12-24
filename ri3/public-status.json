@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-25T07:03:43+09:00",
+  "audited_at": "2026-12-25T07:41:44+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -63,6 +63,248 @@
             "top3_podium_members": 56,
             "top3_selection_count": 150,
             "top3_winner_hits": 27
+          }
+        },
+        "paired": {
+          "distance_25pct": {
+            "top1_winner_hits": {
+              "better": 0,
+              "gain": 0,
+              "loss": 1,
+              "tied": 49,
+              "worse": 1
+            },
+            "top3_podium_members": {
+              "better": 1,
+              "gain": 1,
+              "loss": 2,
+              "tied": 47,
+              "worse": 2
+            },
+            "top3_winner_hits": {
+              "better": 0,
+              "gain": 0,
+              "loss": 1,
+              "tied": 49,
+              "worse": 1
+            }
+          },
+          "field_size_25pct": {
+            "top1_winner_hits": {
+              "better": 1,
+              "gain": 1,
+              "loss": 0,
+              "tied": 49,
+              "worse": 0
+            },
+            "top3_podium_members": {
+              "better": 2,
+              "gain": 2,
+              "loss": 1,
+              "tied": 47,
+              "worse": 1
+            },
+            "top3_winner_hits": {
+              "better": 0,
+              "gain": 0,
+              "loss": 0,
+              "tied": 50,
+              "worse": 0
+            }
+          }
+        },
+        "paired_surfaces": {
+          "DIRT": {
+            "distance_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 29,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 1,
+                "gain": 1,
+                "loss": 1,
+                "tied": 27,
+                "worse": 1
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 29,
+                "worse": 0
+              }
+            },
+            "field_size_25pct": {
+              "top1_winner_hits": {
+                "better": 1,
+                "gain": 1,
+                "loss": 0,
+                "tied": 28,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 2,
+                "gain": 2,
+                "loss": 1,
+                "tied": 26,
+                "worse": 1
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 29,
+                "worse": 0
+              }
+            }
+          },
+          "OBSTACLE": {
+            "distance_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              }
+            },
+            "field_size_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 2,
+                "worse": 0
+              }
+            }
+          },
+          "TURF": {
+            "distance_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 1,
+                "tied": 18,
+                "worse": 1
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 1,
+                "tied": 18,
+                "worse": 1
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 1,
+                "tied": 18,
+                "worse": 1
+              }
+            },
+            "field_size_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 19,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 19,
+                "worse": 0
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 19,
+                "worse": 0
+              }
+            }
+          },
+          "UNKNOWN": {
+            "distance_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              }
+            },
+            "field_size_25pct": {
+              "top1_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              },
+              "top3_podium_members": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              },
+              "top3_winner_hits": {
+                "better": 0,
+                "gain": 0,
+                "loss": 0,
+                "tied": 0,
+                "worse": 0
+              }
+            }
           }
         },
         "race_states": {
