@@ -1,4 +1,7 @@
 import unittest
+import csv
+import io
+import zipfile
 import hashlib
 import json
 from unittest.mock import patch
@@ -44,6 +47,69 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
             p["paybacks"]=[]
             self.assertEqual(a.build_rows(a.NAME,raw,sha),([],1))
+
+    def test_same_day_completed_results_real_zip(self):
+        # Monthly ZIP may mix past, completed same-day, unfinished and future races.
+        # The fixture exercises the actual CSV decoder and both result gates.
+        data = {kind: [] for kind in HEADERS}
+        def add(day, number, *, cancelled=False, missing_rank=False, missing_payout=False, missing_runner=False):
+            def row(kind, **fields):
+                values = dict.fromkeys(HEADERS[kind], "") | {
+                    "競馬場":"大井", "競走年月日":day, "レース番号":str(number)} | fields
+                data[kind].append([values[h] for h in HEADERS[kind]])
+            row("racelist", 頭数="2", レース名="TEST", 発走時刻="1200")
+            row("horselist", 馬番="1", 馬名="甲", 着順="" if cancelled else "1",
+                着差="競走取止め" if cancelled else "")
+            if not missing_runner:
+                row("horselist", 馬番="2", 馬名="乙",
+                    着順="" if cancelled or missing_rank else "2",
+                    着差="出走取消" if cancelled else "")
+            if not missing_payout:
+                row("payback", レース名="TEST", 単勝組番="" if cancelled else "1",
+                    **{"単勝払戻金（円）":"100"})
+        add("20261223", 1)
+        add("20261224", 1)
+        add("20261224", 2, cancelled=True)
+        add("20261224", 3, missing_rank=True)
+        add("20261224", 4, missing_payout=True)
+        add("20261224", 5, missing_runner=True)
+        add("20261225", 1)
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+            for kind, rows in data.items():
+                contents = io.StringIO(newline="")
+                writer = csv.writer(contents)
+                writer.writerow(HEADERS[kind])
+                writer.writerows(rows)
+                archive.writestr("202612_" + kind + ".csv", contents.getvalue().encode("utf-8-sig"))
+        raw = out.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        receipt = {"receipt":"SAME-DAY-FIXTURE", "filename":"202612_1799000000_race.zip",
+                   "source_url":a.SOURCE, "observed_at":"2026-12-24T20:00:00+09:00"}
+        approved = a.validate_receipts({"schema":"ri3.nar.owner-archive-receipts.v1",
+                                        "receipts":{a.APPROVED_SHA:a.receipt_for(a.APPROVED_SHA),digest:receipt}})
+        with patch.object(a,"load_receipts",return_value=approved):
+            rows, held = a.build_rows(receipt["filename"], raw, digest)
+            self.assertEqual((len(rows),held),(3,4))
+            self.assertEqual([r[0] for r in rows],[
+                "NAR|2026-12-23|20|01","NAR|2026-12-24|20|01","NAR|2026-12-24|20|02"])
+            for r in rows:
+                self.assertEqual(a.check_owner_row(r),r[0])
+                self.assertEqual(r[6],receipt["observed_at"])
+                self.assertIs(json.loads(r[7])["direct_provider_acquisition_proven"],False)
+            self.assertEqual(json.loads(rows[2][7])["race_disposition"],"CANCELLED")
+            # A direct future-date row must still be rejected even with a plausible payout.
+            future = rows[1].copy()
+            future[0] = future[0].replace("2026-12-24","2026-12-25")
+            future[1] = "2026-12-25"
+            payload = json.loads(future[7])
+            payload["race_id"] = future[0]
+            for csv_row in [payload["race"], *payload["paybacks"], *(r["csv"] for r in payload["runners"])]:
+                csv_row["競走年月日"] = "20261225"
+            future[7] = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",",":"))
+            future[8] = hashlib.sha256(future[7].encode()).hexdigest()
+            with self.assertRaisesRegex(ValueError,"owner receipt mismatch"):
+                a.check_owner_row(future)
 
     def test_multiple_receipts_and_validation(self):
         legacy = a.receipt_for(a.APPROVED_SHA)
