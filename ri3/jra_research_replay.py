@@ -21,6 +21,8 @@ MODELS = {
     "distance_25pct": lambda card: rank_distance(card, Fraction(1,4)),
     "field_size_25pct": lambda card: rank_field_normalized(card, Fraction(1,4)),
 }
+PAIRED_METRICS = ("top1_winner_hits", "top3_winner_hits", "top3_podium_members")
+CANDIDATES = tuple(k for k in MODELS if k != "reciprocal_rank")
 DATE = re.compile(r"^\s*(\d{4})年(\d{1,2})月(\d{1,2})日")
 FINISH = re.compile(r"[1-9][0-9]*")
 
@@ -95,8 +97,34 @@ def add_metrics(m, ranking, ranks):
     m["actual_podium_members"] += len(podium)
     m["top3_nonfinish_selections"] += sum(ranks[n] is None for n in selected)
 
-def replay_audited(cards, results):
+def empty_pairs():
+    return {k:{m:dict(better=0, tied=0, worse=0, gain=0, loss=0)
+               for m in PAIRED_METRICS} for k in CANDIDATES}
+
+def add_pairs(pairs, race_metrics):
+    """Compare candidates with baseline on the exact same race, not independent totals."""
+    baseline = race_metrics["reciprocal_rank"]
+    for candidate in CANDIDATES:
+        for metric in PAIRED_METRICS:
+            delta = race_metrics[candidate][metric] - baseline[metric]
+            q = pairs[candidate][metric]
+            q["better" if delta > 0 else "worse" if delta < 0 else "tied"] += 1
+            q["gain"] += max(delta, 0)
+            q["loss"] += max(-delta, 0)
+
+def select_period(cards, from_date=None, through_date=None):
+    """Explicit inclusive date window for independent chronological cohorts."""
+    if from_date is not None and through_date is not None and from_date > through_date:
+        raise ValueError("from_date must not exceed through_date")
+    return {k:v for k,v in cards.items()
+            if (from_date is None or date.fromisoformat(k[:10]) >= from_date)
+            and (through_date is None or date.fromisoformat(k[:10]) <= through_date)}
+
+def replay_audited(cards, results, *, from_date=None, through_date=None):
     """Use existing audited row maps; no sources, Sheets writes or result-informed scores."""
+    cards = select_period(cards, from_date, through_date)
+    pairs = empty_pairs()
+    surface_pairs = {s:empty_pairs() for s in ("TURF","DIRT","OBSTACLE","UNKNOWN")}
     states = Counter(dict.fromkeys(("MISSING_RESULT","IDENTITY_MISMATCH","INVALID_TIME",
                                    "NO_KNOWN_FORM","NO_RANKED_WINNER","EVALUATED"),0))
     metrics = {k: empty_metrics() for k in MODELS}
@@ -133,17 +161,25 @@ def replay_audited(cards, results):
         course = card.get("course_text","")
         surface = ("OBSTACLE" if "障害" in course or ("芝" in course and "ダート" in course)
                    else "TURF" if "芝" in course else "DIRT" if "ダート" in course else "UNKNOWN")
+        race_metrics = {}
         for name, ranking in ranked.items():
-            add_metrics(metrics[name], ranking, ranks)
-            add_metrics(surfaces[surface][name], ranking, ranks)
+            one = empty_metrics()
+            add_metrics(one, ranking, ranks)
+            race_metrics[name] = one
+            for target in (metrics[name], surfaces[surface][name]):
+                for metric, count in one.items():
+                    target[metric] += count
+        add_pairs(pairs, race_metrics)
+        add_pairs(surface_pairs[surface], race_metrics)
     return {"usage":USAGE,"card_races":len(cards),"race_states":dict(states),
             "dated_form_entries":kept,"excluded_form_entries":dropped,
-            "models":metrics,"surfaces":surfaces}
+            "models":metrics,"surfaces":surfaces,
+            "paired":pairs,"paired_surfaces":surface_pairs}
 
-def replay(card_rows, result_rows):
+def replay(card_rows, result_rows, **period):
     from jra_prerace_ledger import audit as audit_cards
     from jra_intake import audit as audit_results
-    return replay_audited(audit_cards(card_rows), audit_results(result_rows))
+    return replay_audited(audit_cards(card_rows), audit_results(result_rows), **period)
 
 def self_test():
     key = "2026-12-19-TEST-01"
@@ -176,16 +212,39 @@ def self_test():
     for h in card["runners"]: h["past_runs_text"] = {}
     assert replay_audited({key:row({"card":card,"timing":timing},before[6])},{key:after})["race_states"]["NO_KNOWN_FORM"] == 1
     assert replay_audited({}, {})["card_races"] == 0
+    assert r["paired"]["distance_25pct"]["top1_winner_hits"] == dict(better=0,tied=1,worse=0,gain=0,loss=0)
+    pairs = empty_pairs()
+    baseline = dict(top1_winner_hits=0,top3_winner_hits=1,top3_podium_members=1)
+    candidate = dict(top1_winner_hits=1,top3_winner_hits=1,top3_podium_members=3)
+    add_pairs(pairs, {"reciprocal_rank":baseline,"distance_25pct":candidate,"field_size_25pct":baseline})
+    add_pairs(pairs, {"reciprocal_rank":candidate,"distance_25pct":baseline,"field_size_25pct":candidate})
+    assert pairs["distance_25pct"]["top3_podium_members"] == dict(better=1,tied=0,worse=1,gain=2,loss=2)
+    assert pairs["distance_25pct"]["top1_winner_hits"] == dict(better=1,tied=0,worse=1,gain=1,loss=1)
+    assert pairs["distance_25pct"]["top3_winner_hits"]["tied"] == 2
+    assert select_period({key:before}, date(2026,12,20)) == {}
+    assert select_period({key:before}, through_date=date(2026,12,19)) == {key:before}
+    assert replay_audited({key:before},{key:after},from_date=date(2026,12,20))["card_races"] == 0
+    try:
+        select_period({}, date(2026,12,20), date(2026,12,19))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("inverted dates accepted")
     print("RI3_JRA_RETROSPECTIVE_REPLAY_SELF_TEST_OK")
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cards", type=Path)
     p.add_argument("--results", type=Path)
+    p.add_argument("--from-date", type=date.fromisoformat)
+    p.add_argument("--through-date", type=date.fromisoformat)
     args = p.parse_args()
-    if args.cards is None and args.results is None:
+    if args.cards is None and args.results is None and args.from_date is None and args.through_date is None:
         self_test()
     elif args.cards is None or args.results is None:
         p.error("both private files are required")
     else:
-        print(json.dumps(replay(json.loads(args.cards.read_text()),json.loads(args.results.read_text())),ensure_ascii=False,sort_keys=True))
+        if args.from_date and args.through_date and args.from_date > args.through_date:
+            p.error("from-date must not exceed through-date")
+        print(json.dumps(replay(json.loads(args.cards.read_text()),json.loads(args.results.read_text()),
+                                from_date=args.from_date,through_date=args.through_date),ensure_ascii=False,sort_keys=True))
