@@ -38,12 +38,15 @@ def _join_verified(receipts, results):
     from unicodedata import normalize
     def name(s):
         return normalize("NFKC", s).strip()
-    # A whole-race cancellation has no finish outcome for model verification.
-    finals = {row[0]:row for row in results[1:] if json.loads(row[7]).get("race_disposition") != "CANCELLED"}
+    # Cancellations are known official records, not missing results or finish outcomes.
+    finals = {row[0]:row for row in results[1:]}
     for row in receipts[1:]:
         payload = json.loads(row[7])["capture"]["payload"]
         final = finals.get(row[0])
-        by_number = {r["horse_number"]:r for r in json.loads(final[7])["runners"]} if final else {}
+        outcome = json.loads(final[7]) if final else None
+        race_state = ("MISSING_RESULT" if outcome is None else
+                      "CANCELLED" if outcome.get("race_disposition") == "CANCELLED" else "AVAILABLE")
+        by_number = {r["horse_number"]:r for r in outcome["runners"]} if race_state == "AVAILABLE" else {}
         runners = []
         for horse in payload["runners"]:
             number = int(horse["馬番"])
@@ -51,9 +54,11 @@ def _join_verified(receipts, results):
             match = candidate if candidate and name(candidate["horse_name"]) == name(horse["馬名"]) else None
             runners.append({"horse_number":number,"receipt":horse,
                             "result":match["csv"] if match else None,
-                            "join_state":"MATCHED" if match else "IDENTITY_MISMATCH" if candidate else "MISSING_RESULT"})
+                            "join_state":"MATCHED" if match else "CANCELLED_RACE" if race_state == "CANCELLED" else
+                                         "IDENTITY_MISMATCH" if candidate else "MISSING_RESULT"})
         yield {"race_id":row[0],"usage":"RETROSPECTIVE_OWNER_RECEIPT_ONLY",
                "discipline":"BANEI" if row[2]=="03" else "ORDINARY",
+               "race_state":race_state,
                "receipt_sha256":row[8],"result_sha256":final[8] if final else None,
                "result_observed_at":final[6] if final else None,"receipt_observed_at":row[6],
                "result_runner_count":int(final[4]) if final else 0,
@@ -68,10 +73,13 @@ def retrospective_join(receipts, results):
 
 def join_coverage(joined):
     """Counts only, with missing results distinct from roster conflicts."""
-    out = {}
+    fields = ("races","runners","matched_races","matched_runners",
+              "missing_result_races","cancelled_result_races","incomplete_join_races",
+              "unmatched_runners","identity_mismatch_runners","missing_result_runners",
+              "cancelled_result_runners")
+    out = {discipline:dict.fromkeys(fields,0) for discipline in ("ORDINARY","BANEI")}
     for item in joined:
-        d = out.setdefault(item["discipline"], dict(races=0,runners=0,matched_races=0,
-            matched_runners=0,missing_result_races=0,unmatched_runners=0,identity_mismatch_runners=0))
+        d = out[item["discipline"]]
         d["races"] += 1
         runners = item["runners"]
         matched = sum(h["join_state"] == "MATCHED" for h in runners)
@@ -79,9 +87,31 @@ def join_coverage(joined):
         d["matched_runners"] += matched
         d["unmatched_runners"] += len(runners)-matched
         d["identity_mismatch_runners"] += sum(h["join_state"]=="IDENTITY_MISMATCH" for h in runners)
-        d["missing_result_races"] += item["result_sha256"] is None
-        d["matched_races"] += matched == len(runners) == item["result_runner_count"]
+        d["missing_result_runners"] += sum(h["join_state"]=="MISSING_RESULT" for h in runners)
+        d["cancelled_result_runners"] += sum(h["join_state"]=="CANCELLED_RACE" for h in runners)
+        if item["race_state"] == "MISSING_RESULT":
+            d["missing_result_races"] += 1
+        elif item["race_state"] == "CANCELLED":
+            d["cancelled_result_races"] += 1
+        elif matched == len(runners) == item["result_runner_count"]:
+            d["matched_races"] += 1
+        else:
+            d["incomplete_join_races"] += 1
     return {"usage":"RETROSPECTIVE_OWNER_RECEIPT_ONLY","disciplines":out}
+
+def public_join_coverage(receipts, results, verified_counts):
+    """Only aggregate counts from the already audited ledgers, never a raw joined row."""
+    coverage = join_coverage(_join_verified(receipts, results))
+    disciplines = coverage["disciplines"]
+    if (sum(d["races"] for d in disciplines.values()) != verified_counts["verified_races"]
+            or sum(d["runners"] for d in disciplines.values()) != verified_counts["verified_runners"]):
+        raise ValueError("receipt coverage does not reconcile")
+    for d in disciplines.values():
+        if (d["matched_races"] + d["missing_result_races"] + d["cancelled_result_races"] + d["incomplete_join_races"] != d["races"]
+                or d["matched_runners"] + d["unmatched_runners"] != d["runners"]
+                or d["identity_mismatch_runners"] + d["missing_result_runners"] + d["cancelled_result_runners"] != d["unmatched_runners"]):
+            raise ValueError("join coverage does not reconcile")
+    return coverage
 
 def self_test():
     from unittest.mock import patch
@@ -121,12 +151,29 @@ def self_test():
     assert joined[0]["runners"][0]["result"] == {"着順":"1"}
     assert joined[0]["runners"][1]["result"] is None
     d = join_coverage(joined)["disciplines"]["BANEI"]
-    assert d["matched_runners"]==1 and d["identity_mismatch_runners"]==1 and d["matched_races"]==0
+    assert d["matched_runners"]==1 and d["identity_mismatch_runners"]==1 and d["matched_races"]==0 and d["incomplete_join_races"]==1
     missing = join_coverage(_join_verified([HEADER,receipt],[HEADER]))["disciplines"]["BANEI"]
     assert missing["missing_result_races"]==1 and missing["unmatched_runners"]==2
     result[7] = json.dumps({"runners":[{"horse_number":1,"horse_name":"A","csv":{"着順":"1"}},
                                       {"horse_number":2,"horse_name":"B","csv":{"着順":"2"}}]})
     assert join_coverage(_join_verified([HEADER,receipt],[HEADER,result]))["disciplines"]["BANEI"]["matched_races"]==1
+    cancelled = result.copy()
+    cancelled[7] = json.dumps({"race_disposition":"CANCELLED"})
+    item, = _join_verified([HEADER,receipt],[HEADER,cancelled])
+    assert item["result_sha256"] == "f" and item["race_state"] == "CANCELLED"
+    assert all(h["result"] is None and h["join_state"] == "CANCELLED_RACE" for h in item["runners"])
+    d = join_coverage([item])["disciplines"]["BANEI"]
+    assert d["cancelled_result_races"] == 1 and d["cancelled_result_runners"] == 2 and d["missing_result_races"] == 0
+    coverage = public_join_coverage([HEADER,receipt],[HEADER,result],{"verified_races":1,"verified_runners":2})
+    assert coverage["disciplines"]["BANEI"]["matched_runners"] == 2
+    assert coverage["disciplines"]["ORDINARY"]["races"] == 0
+    assert receipt[0] not in json.dumps(coverage)
+    try:
+        public_join_coverage([HEADER,receipt],[HEADER,result],{"verified_races":1,"verified_runners":3})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched count must not publish")
     print("RI3_NAR_RESEARCH_ELIGIBILITY_SELF_TEST_OK")
 
 if __name__ == "__main__":
