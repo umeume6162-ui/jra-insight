@@ -3,11 +3,15 @@ on:
   push:
     paths:
       - 'ri3/jra_public_status.py'
+      - 'ri3/public_status_push.py'
+      - 'ri3/test_public_status_push.py'
       - 'ri3/nar/**'
       - '.github/workflows/ri3-jra-public-status.yml'
   pull_request:
     paths:
       - 'ri3/jra_public_status.py'
+      - 'ri3/public_status_push.py'
+      - 'ri3/test_public_status_push.py'
       - 'ri3/nar/**'
       - '.github/workflows/ri3-jra-public-status.yml'
   schedule:
@@ -31,6 +35,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python ri3/jra_public_status.py self-test
+      - run: python ri3/test_public_status_push.py
   publish:
     needs: test
     if: >-
@@ -120,13 +125,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- ri3/public-status.json
-          if git diff --cached --quiet; then
-            echo 'Snapshot unchanged'
-            exit 0
-          fi
-          git commit -m "RI3: update verified JRA and NAR aggregate status"
-          git push origin HEAD:main
+          python ri3/public_status_push.py
 
 # A failed JRA scheduled or explicit owner prerace acceptance batch can contain verified rows. Reaudit with the existing read-only validator; never treat the upstream failure as success.
 # A stopped historical batch can contain already verified rows. After independent ledger readback, use the explicit audit marker without retrying the held race.
