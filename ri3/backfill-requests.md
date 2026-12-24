@@ -77,3 +77,11 @@
 - 2026-12-12-CHUKYO-09: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604030920261212/93
 - 2026-12-12-CHUKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604031020261212/88
 - 2026-12-12-CHUKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604031220261212/13
+
+2026-12-24 JST: five missing historical official December 12 results, existing serialized writer only.
+
+- 2026-12-12-NAKAYAMA-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605030120261212%2FD2
+- 2026-12-12-NAKAYAMA-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605030220261212%2F87
+- 2026-12-12-NAKAYAMA-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1006202605031220261212%2FD9
+- 2026-12-12-HANSHIN-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605031120261212%2F02
+- 2026-12-12-HANSHIN-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605031220261212%2FB7
