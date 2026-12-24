@@ -16,7 +16,7 @@
 | JRA確定結果 | ri3/jra_intake.py, jra_source.py | ri3-jra.yml：08:23/16:23/18:23/20:23/22:23 JST、実保存は別途確認 |
 | JRA発走前 | ri3/jra_prerace.py, jra_prerace_ledger.py, jra_card_discovery.py | ri3-jra-prerace.yml：木〜日13:43〜23:43 JST、2時間ごと、金・土10:43 JST追加。馬番未掲載は保留（未保存）、発走前専用validatorで単一writerの保存・再読 |
 | NAR | ri3/nar/ | ri3-nar.yml：CSV検査・限定受入・読取監査。定時収集・発走前正式保存は未確立 |
-| JRA過去結果の新規取得 | ri3/jra_intake.py backfill | 所有者main pushの明示 `RI3-JRA-Backfill:` 行に確認済み公式結果URLを1〜5件指定。過去日限定・同じwriter・再読・未収録のみ。定時処理・旧移行とは別区分。 |
+| JRA過去結果の新規取得 | ri3/jra_intake.py backfill | 所有者main pushの明示 `RI3-JRA-Backfill:` 行に確認済み公式結果URLを1〜5件、または `date=YYYY-MM-DD` を1日指定（公式結果一覧に掲載中の日付のみ、1回最大12件）。過去日限定・同じwriter・再読・未収録のみ。未掲載日は明示URL方式に戻す。定時処理・旧移行とは別区分。 |
 | JRA馬ID限定補完 | ri3/jra_intake.py backfill | 所有者main pushの `RI3-JRA-Horse-ID:` 行に既存正式結果URL1件を明示。同じwriterで公式全頭・馬番馬名・着順・既存IDを照合し、空欄IDのみ補完、元観測・元payloadハッシュの復元検証と独立再読を行う。 |
 | 旧JRAデータ移行 | ri3/jra_legacy_migration.py, migration-requests.md | RI3内の明示的な単発移行のみ。未移行・保留の診断に必要 |
 | 集計公開 | ri3/jra_public_status.py, public-status.json | ri3-jra-public-status.yml：JRA・NARの監査済み集計のみ（NAR発走前は見出しのみ確認し未確立を明示） |
