@@ -54,6 +54,8 @@ jobs:
             (contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Backfill:') ||
              contains(github.event.workflow_run.head_commit.message, 'RI3-JRA-Horse-ID:'))) ||
            (github.event.workflow_run.name == 'RI3 NAR CSV local acceptance tests' &&
+            github.event.workflow_run.head_commit.message == 'Accept registered NAR prior-day archive') ||
+           (github.event.workflow_run.name == 'RI3 NAR CSV local acceptance tests' &&
             contains(github.event.workflow_run.head_commit.message, '[ri3-nar-owner-save]') &&
             !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-accept-') &&
             !contains(github.event.workflow_run.head_commit.message, '[ri3-nar-probe-') &&
