@@ -89,9 +89,56 @@ def numeric_counts(source, fields):
     return values
 
 
+# Fixed replay counters: aggregate-only retrospective outcomes, never saved forecasts.
+REPLAY_MODEL_KEYS = ("reciprocal_rank", "distance_25pct", "field_size_25pct")
+REPLAY_SURFACES = ("TURF", "DIRT", "OBSTACLE", "UNKNOWN")
+REPLAY_STATE_KEYS = ("MISSING_RESULT", "IDENTITY_MISMATCH", "INVALID_TIME",
+                     "NO_KNOWN_FORM", "NO_RANKED_WINNER", "EVALUATED")
+REPLAY_METRIC_KEYS = ("evaluated_races", "known_form_runners", "declared_runners",
+                      "top1_winner_hits", "top3_winner_hits", "top3_podium_members",
+                      "top3_selection_count", "actual_podium_members", "top3_nonfinish_selections")
+
+
+def replay_coverage(raw, total_races, total_runners):
+    """Allowlist and reconcile only the publication counters, not intake quality."""
+    if raw.get("usage") != "RETROSPECTIVE_CARD_REPLAY_ONLY" or type(raw["card_races"]) is not int or raw["card_races"] != total_races:
+        raise ValueError("invalid replay scope")
+    states = numeric_counts(raw["race_states"], REPLAY_STATE_KEYS)
+    if sum(states.values()) != total_races:
+        raise ValueError("invalid replay race states")
+    forms = numeric_counts(raw, ("dated_form_entries","excluded_form_entries"))
+    def metrics(source):
+        q = numeric_counts(source, REPLAY_METRIC_KEYS)
+        n, h, s = q["evaluated_races"], q["declared_runners"], q["top3_selection_count"]
+        if (n > total_races or h > total_runners or q["known_form_runners"] > h
+                or q["known_form_runners"] < n or not n <= s <= min(3*n,h)
+                or q["top1_winner_hits"] > q["top3_winner_hits"] or q["top3_winner_hits"] > n
+                or q["actual_podium_members"] > h
+                or q["top3_podium_members"] > min(s,q["actual_podium_members"])
+                or q["top3_nonfinish_selections"] + q["top3_podium_members"] > s):
+            raise ValueError("invalid replay model counters")
+        return q
+    overall = {k:metrics(raw["models"][k]) for k in REPLAY_MODEL_KEYS}
+    surfaces = {s:{k:metrics(raw["surfaces"][s][k]) for k in REPLAY_MODEL_KEYS}
+                for s in REPLAY_SURFACES}
+    for k, q in overall.items():
+        if (q["evaluated_races"] != states["EVALUATED"]
+                or any(sum(surfaces[s][k][f] for s in REPLAY_SURFACES) != q[f] for f in REPLAY_METRIC_KEYS)):
+            raise ValueError("replay surface totals differ")
+        # All candidates evaluate the same cohort and outcomes.
+        for f in ("evaluated_races","known_form_runners","declared_runners","actual_podium_members","top3_selection_count"):
+            if q[f] != overall["reciprocal_rank"][f] or any(
+                    surfaces[s][k][f] != surfaces[s]["reciprocal_rank"][f] for s in REPLAY_SURFACES):
+                raise ValueError("replay cohort differs")
+    return {"usage":"RETROSPECTIVE_CARD_REPLAY_ONLY","card_races":total_races,
+            "card_runners":total_runners,"race_states":states,**forms,
+            "models":overall,"surfaces":surfaces}
+
+
 def empty_jra_research():
     return {"same_race_join":{"audit_state":"UNVERIFIED","coverage":None},
-            "retrospective_features":{"audit_state":"UNVERIFIED","coverage":None}}
+            "retrospective_features":{"audit_state":"UNVERIFIED","coverage":None},
+            "retrospective_replay":{"audit_state":"UNVERIFIED","coverage":None}}
 
 
 def jra_research_summary(results, cards):
@@ -131,6 +178,13 @@ def jra_research_summary(results, cards):
         print(result.canonical({"status":"RI3_JRA_RESEARCH_COVERAGE",**q}),flush=True)
     except Exception:
         print("RI3_JRA_RESEARCH_COVERAGE_UNVERIFIED",flush=True)
+    try:
+        from jra_research_replay import replay_audited
+        q = replay_coverage(replay_audited(cards,results),total_races,total_runners)
+        out["retrospective_replay"] = {"audit_state":"VERIFIED","coverage":q}
+        print("RI3_JRA_RETROSPECTIVE_REPLAY_READY",flush=True)
+    except Exception:
+        print("RI3_JRA_RETROSPECTIVE_REPLAY_UNVERIFIED",flush=True)
     return out
 
 
@@ -339,6 +393,45 @@ def self_test():
         assert q["same_race_join"]["coverage"] is None
         assert q["retrospective_features"]["audit_state"] == "VERIFIED"
     assert "PRIVATE" not in json.dumps(q)
+    # Replay publication works on the existing audited snapshot and isolates any
+    # failure. Strip arbitrary fields even when the upstream result contains them.
+    from jra_research_replay import replay_audited, empty_metrics
+    replay = replay_audited({}, {})
+    replay["PRIVATE_EXTRA"] = "PRIVATE_PAYLOAD"
+    replay["models"]["reciprocal_rank"]["PRIVATE_EXTRA"] = "PRIVATE_PAYLOAD"
+    assert "PRIVATE" not in json.dumps(replay_coverage(replay,0,0))
+    fixture = replay_audited({}, {})
+    fixture["card_races"] = 1
+    fixture["race_states"]["EVALUATED"] = 1
+    for k in REPLAY_MODEL_KEYS:
+        m = dict(empty_metrics(), evaluated_races=1, known_form_runners=2, declared_runners=3,
+                 top1_winner_hits=1, top3_winner_hits=1, top3_podium_members=2,
+                 top3_selection_count=3, actual_podium_members=2)
+        fixture["models"][k] = m
+        fixture["surfaces"]["TURF"][k] = dict(m)
+    with patch("jra_research_replay.replay_audited",return_value=fixture), patch("jra_research_input.retrospective_coverage",return_value={**features,"runners":3,"unmatched_runners":3,"form_known_runners":3,"form_only_runners":3}):
+        sample = card[:]; sample[4] = "3"
+        q = jra_research_summary({"r":final},{"r":sample})
+        assert q["retrospective_replay"]["coverage"]["models"]["reciprocal_rank"]["top1_winner_hits"] == 1
+        assert q["retrospective_replay"]["coverage"]["card_runners"] == 3
+        assert "PRIVATE" not in json.dumps(q)
+    fixture["surfaces"]["TURF"]["distance_25pct"]["top1_winner_hits"] = 0
+    try:
+        replay_coverage(fixture,1,3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("inconsistent replay surface accepted")
+    with patch("jra_research_replay.replay_audited",return_value=fixture), patch("jra_research_input.retrospective_coverage",return_value=features):
+        q = jra_research_summary({"r":final},{"r":card})
+        assert q["retrospective_replay"]["coverage"] is None
+        assert q["same_race_join"]["audit_state"] == "VERIFIED"
+        assert q["retrospective_features"]["audit_state"] == "VERIFIED"
+    with patch("jra_research_replay.replay_audited",side_effect=ValueError("PRIVATE_ERROR")), patch("jra_research_input.retrospective_coverage",return_value=features):
+        q = jra_research_summary({"r":final},{"r":card})
+        assert q["retrospective_replay"] == empty_jra_research()["retrospective_replay"]
+        assert q["same_race_join"]["audit_state"] == "VERIFIED"
+        assert "PRIVATE" not in json.dumps(q)
     print("RI3_PUBLIC_STATUS_SELF_TEST_OK")
 
 
