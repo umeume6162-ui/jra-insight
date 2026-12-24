@@ -123,6 +123,7 @@ def nar_summary(reader):
     prerace_counts = {"audit_state":"UNVERIFIED", "counts":None}
     result_rows = receipt_rows = None
     cancelled_counts = None
+    retrospective = {"audit_state":"UNVERIFIED","coverage":None}
     try:
         rows = nar_result.read(reader)
         result_rows = rows
@@ -146,14 +147,18 @@ def nar_summary(reader):
                 prerace_counts = {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":c}
     except Exception:
         print("RI3_NAR_PRERACE_AUDIT_UNVERIFIED", flush=True)
-    if result_rows is not None and receipt_rows is not None:
+    if (result_rows is not None and receipt_rows is not None
+            and result_counts["audit_state"] == "VERIFIED"
+            and prerace_counts["audit_state"] in ("HEADER_ONLY","LIMITED_RECEIPT_VERIFIED")):
         try:
-            from research_eligibility import _join_verified, join_coverage
-            coverage = join_coverage(_join_verified(receipt_rows, result_rows))
+            from research_eligibility import public_join_coverage
+            coverage = public_join_coverage(receipt_rows, result_rows, prerace_counts["counts"])
+            retrospective = {"audit_state":"VERIFIED","coverage":coverage}
             print(result.canonical({"status":"RI3_NAR_RETROSPECTIVE_JOIN",**coverage}),flush=True)
         except Exception:
             print("RI3_NAR_RETROSPECTIVE_JOIN_UNVERIFIED",flush=True)
-    return {"results":result_counts, "prerace":prerace_counts, "cancelled":cancelled_counts}
+    return {"results":result_counts, "prerace":prerace_counts, "cancelled":cancelled_counts,
+            "retrospective_join":retrospective}
 
 
 def publish():
@@ -202,6 +207,7 @@ def self_test():
         n = nar_summary(Fake())
     assert n["results"] == {"audit_state":"VERIFIED","counts":{"verified_races":1,"verified_runners":8}}
     assert n["prerace"]["audit_state"] == "HEADER_ONLY"
+    assert n["retrospective_join"]["audit_state"] == "VERIFIED"
     cancelled = r["PRIVATE_RACE_ID"][:]
     cancelled[0] = "CANCELLED_FIXTURE"
     cancelled[7] = json.dumps({"race_disposition":"CANCELLED"})
@@ -219,11 +225,23 @@ def self_test():
     fixture = [list(nar_result.HEADER)]
     for day, total, heads in [("2026-12-21",60,628),("2026-12-22",36,398)]:
         quotient, rem = divmod(heads,total)
-        fixture.extend([[day+"-"+str(i),day,"","",""+str(quotient+(i<rem)),"","",json.dumps({"acceptance_approval":APPROVAL})] for i in range(total)])
+        for i in range(total):
+            count = quotient + (i < rem)
+            payload = {"acceptance_approval":APPROVAL,"capture":{"payload":{"runners":[
+                {"馬番":str(j+1),"馬名":"PRIVATE_HORSE"} for j in range(count)]}}}
+            fixture.append([day+"-"+str(i),day,"03" if i==0 else "10","1",str(count),"","",json.dumps(payload),"private_hash"])
     with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture):
-        assert nar_summary(Fake())["prerace"] == {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":{"verified_races":96,"verified_runners":1026}}
+        summary = nar_summary(Fake())
+        assert summary["prerace"] == {"audit_state":"LIMITED_RECEIPT_VERIFIED","counts":{"verified_races":96,"verified_runners":1026}}
+        join = summary["retrospective_join"]
+        assert join["audit_state"] == "VERIFIED"
+        assert sum(d["missing_result_races"] for d in join["coverage"]["disciplines"].values()) == 96
+        assert sum(d["runners"] for d in join["coverage"]["disciplines"].values()) == 1026
+        assert "PRIVATE" not in json.dumps(join) and "private_hash" not in json.dumps(join)
     with patch.object(nar_result,"read",return_value=[list(nar_result.HEADER)]), patch.object(nar_prerace,"read",return_value=fixture[:-1]):
-        assert nar_summary(Fake())["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
+        summary = nar_summary(Fake())
+        assert summary["prerace"] == {"audit_state":"UNVERIFIED","counts":None}
+        assert summary["retrospective_join"] == {"audit_state":"UNVERIFIED","coverage":None}
     unknown = [row[:] for row in fixture[1:]]
     unknown[0][7] = json.dumps({"acceptance_approval":"UNKNOWN"})
     assert not approved_prerace_scopes(unknown)
