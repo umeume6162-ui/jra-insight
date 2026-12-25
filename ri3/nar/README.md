@@ -72,3 +72,6 @@ Keep the original 96R/1,026-runner approval and all historical rows unchanged. A
 
 ## Retrospective join aggregate feed
 The existing public audit now emits only the allowlisted counts in `nar.retrospective_join`, with `audit_state` and `coverage` (null when either ledger/scope or join is unverified). Coverage is separated into ORDINARY and BANEI; full identity matches, incomplete joins, missing official results, and known whole-race cancellations are separate. Matched means race key, horse number and normalized horse name match, not a saved pre-race prediction or proof of model accuracy. A cancellation never becomes a finish outcome. No raw runner names, hashes, sources or ledger rows are published. Collection counts remain independent of the research join.
+
+## 2026-12-25 approved archive save request
+Owner confirmed both existing archive reference settings updated for registered receipt RI3-20261225-NAR-OWNER-PROVENANCE. Execute the existing result-only single writer, retain existing keys and limited prior-day receipts, and independently verify storage and aggregate publication. This request is not evidence of successful storage.
