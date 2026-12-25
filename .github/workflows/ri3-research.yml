@@ -30,3 +30,4 @@ jobs:
       - run: python ri3/jra_research_history.py
 
       - run: python ri3/jra_research_replay.py
+      - run: python ri3/jra_research_prospective.py
