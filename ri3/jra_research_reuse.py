@@ -25,7 +25,8 @@ REFERENCE_STAGES = frozenset((
     "受領限定事後検証（実データ）", "事後記述探索・所有者受領",
     "事後再検証・前向き別検証待ち", "別日後ろ向き検証・研究のみ",
     "後ろ向き再利用日検証・研究のみ", "探索的事後追試・年齢別拡張",
-    "探索的事後対照候補",
+    "探索的事後対照候補", "RETROSPECTIVE_EXPLORATION",
+    "RETROSPECTIVE_TEMPORAL_HOLDOUT",
 ))
 
 def stamp(value):
@@ -36,15 +37,47 @@ def stamp(value):
 
 def period_end(text):
     # Strict unambiguous dates only, including same-month shorthand.
-    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:\s*[〜～–—~]\s*(\d{4}-\d{2}-\d{2}|\d{2}))?", text)
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:\s*[〜～–—~]\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}|\d{2}))?", text)
     if not m:
         return None
     try:
         start = date.fromisoformat(m[1])
-        end = date.fromisoformat((m[1][:8]+m[2]) if m[2] and len(m[2])==2 else m[2] or m[1])
+        end_text = m[2] or m[1]
+        if len(end_text) == 2:
+            end_text = m[1][:8] + end_text
+        elif len(end_text) == 5:
+            end_text = m[1][:5] + end_text
+        end = date.fromisoformat(end_text)
         return end if start <= end else None
     except ValueError:
         return None
+
+
+def scoped_period(text, league, record_scope):
+    """Accept explicit league-labelled date ranges without guessing missing dates.
+
+    Shared findings can quote both leagues, so ALL periods must be safe at the
+    decision boundary even when only one league's local period is displayed.
+    """
+    direct = period_end(text)
+    if direct is not None:
+        return direct, text
+    if record_scope != {"JRA", "NAR"}:
+        return None, None
+    pieces = re.split(r"\s*[／/]\s*", text)
+    periods = {}
+    for piece in pieces:
+        m = re.fullmatch(r"(JRA|NAR)\s+(.+)", piece)
+        if not m or m[1] in periods:
+            return None, None
+        end = period_end(m[2])
+        if end is None:
+            return None, None
+        periods[m[1]] = (end, m[2])
+    if set(periods) != record_scope or league not in periods:
+        return None, None
+    return max(x[0] for x in periods.values()), periods[league][1]
+
 
 def record_day(value, snapshot):
     # Plain date labels cannot establish an intraday historical timestamp.
@@ -89,7 +122,9 @@ def build_context(rows, league, snapshot_at, decision_at, target_post_at, *, ser
     target_day = post.astimezone(JST).date()
     for key,(n,r) in indexed.items():
         state = None
-        if league not in scope(key):
+        record_scope = scope(key)
+        end, local_period = scoped_period(r[9], league, record_scope)
+        if league not in record_scope:
             state = "SCOPE_UNCONFIRMED_OR_OTHER"
         elif r[12] != key or not r[13] or not r[14] or not r[19]:
             state = "UNSTRUCTURED_REVIEW_REQUIRED"
@@ -101,8 +136,8 @@ def build_context(rows, league, snapshot_at, decision_at, target_post_at, *, ser
             state = "CORRECTION_LINKED" if successor in indexed else "CORRECTION_MISSING"
         elif r[14] not in REFERENCE_STAGES:
             state = "STAGE_REVIEW_REQUIRED"
-        elif (period_end(r[9]) is None or period_end(r[9]) >= target_day
-              or period_end(r[9]) > snapshot.astimezone(JST).date()):
+        elif (end is None or end >= target_day
+              or end > snapshot.astimezone(JST).date()):
             state = "PERIOD_UNCONFIRMED_OR_TARGET_DAY"
         elif series is not None and r[13] != series:
             state = "OTHER_SERIES"
@@ -110,7 +145,8 @@ def build_context(rows, league, snapshot_at, decision_at, target_post_at, *, ser
             state = "REFERENCE_ONLY"
             day = record_day(r[1],snapshot)
             candidates.append((day,n,{"record_id":key,"series":r[13],"theme":r[3],
-                "recorded_date":day.isoformat(),"data_period":r[9],"sample":r[10],
+                "recorded_date":day.isoformat(),"data_period":r[9],"league_data_period":local_period,
+                "scope_leagues":sorted(record_scope),"shared_finding":len(record_scope)>1,"sample":r[10],
                 "stage":r[14],"conditions":r[15],"variables":r[16],
                 "finding":r[6],"treatment":r[19],"next_validation":r[20],
                 "related_id":r[21],"usage":"QUALITATIVE_REVIEW_ONLY",
@@ -176,6 +212,32 @@ def self_test():
         def test_unstructured(self):
             r=self.row();r[12]=""
             self.assertEqual(self.run_context(r)["counts"]["UNSTRUCTURED_REVIEW_REQUIRED"],1)
+        def test_new_historical_stages(self):
+            for stage in ("RETROSPECTIVE_EXPLORATION","RETROSPECTIVE_TEMPORAL_HOLDOUT"):
+                q=self.run_context(self.row(stage=stage))
+                self.assertEqual(q["candidate_count"],1)
+                self.assertFalse(q["references"][0]["feature_input_allowed"])
+        def test_cross_period(self):
+            r=self.row("RI3-JRA-NAR-TEST",stage="RETROSPECTIVE_EXPLORATION",
+                       period="JRA 2026-11-07〜12-26／NAR 2026-12-01〜24")
+            q=self.run_context(r)
+            self.assertEqual(q["candidate_count"],1)
+            self.assertEqual(q["references"][0]["league_data_period"],"2026-12-01〜24")
+            self.assertEqual(q["references"][0]["scope_leagues"],["JRA","NAR"])
+        def test_cross_shared_future(self):
+            r=self.row("RI3-JRA-NAR-TEST",stage="RETROSPECTIVE_TEMPORAL_HOLDOUT",
+                       period="JRA 2026-11-07〜12-27／NAR 2026-12-01〜24")
+            self.assertEqual(self.run_context(r)["counts"]["PERIOD_UNCONFIRMED_OR_TARGET_DAY"],1)
+        def test_cross_missing_or_duplicate(self):
+            for period in ("JRA 2026-11-07〜12-26","JRA 2026-11-07〜12-26／JRA 2026-12-01〜24"):
+                r=self.row("RI3-JRA-NAR-TEST",period=period)
+                self.assertEqual(self.run_context(r)["candidate_count"],0)
+        def test_same_year_short_dates(self):
+            self.assertEqual(period_end("2026-11-07〜12-26"),date(2026,12,26))
+            self.assertIsNone(period_end("2026-12-31〜01-01"))
+        def test_cross_not_single_scope(self):
+            r=self.row(period="JRA 2026-11-07〜12-26／NAR 2026-12-01〜24")
+            self.assertEqual(self.run_context(r)["candidate_count"],0)
     suite=unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
     if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
         raise SystemExit(1)
