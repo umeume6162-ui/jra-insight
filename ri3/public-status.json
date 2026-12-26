@@ -1,33 +1,33 @@
 {
-  "audited_at": "2026-12-26T14:48:20+09:00",
+  "audited_at": "2026-12-26T16:49:40+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
       "coverage": {
-        "both_sources_runners": 359,
+        "both_sources_runners": 405,
         "debut_race_neither_runners": 280,
-        "form_known_runners": 1216,
-        "form_only_runners": 857,
+        "form_known_runners": 1328,
+        "form_only_runners": 923,
         "history_only_runners": 0,
-        "jockey_known_runners": 1495,
+        "jockey_known_runners": 1607,
         "jockey_pending_runners": 1,
-        "matched_races": 72,
-        "matched_runners": 359,
+        "matched_races": 80,
+        "matched_runners": 405,
         "neither_source_runners": 280,
         "other_neither_runners": 0,
-        "pedigree_known_runners": 1496,
-        "races": 98,
-        "runners": 1496,
-        "unmatched_runners": 1137,
+        "pedigree_known_runners": 1608,
+        "races": 106,
+        "runners": 1608,
+        "unmatched_runners": 1203,
         "usage": "RETROSPECTIVE_RESEARCH_ONLY",
-        "weight_known_runners": 1495
+        "weight_known_runners": 1607
       }
     },
     "retrospective_replay": {
       "audit_state": "VERIFIED",
       "coverage": {
-        "card_races": 98,
-        "card_runners": 1496,
+        "card_races": 106,
+        "card_runners": 1608,
         "dated_form_entries": 2750,
         "excluded_form_entries": 0,
         "models": {
@@ -311,7 +311,7 @@
           "EVALUATED": 58,
           "IDENTITY_MISMATCH": 0,
           "INVALID_TIME": 0,
-          "MISSING_RESULT": 29,
+          "MISSING_RESULT": 37,
           "NO_KNOWN_FORM": 11,
           "NO_RANKED_WINNER": 0
         },
@@ -463,12 +463,12 @@
     "same_race_join": {
       "audit_state": "VERIFIED",
       "coverage": {
-        "card_races": 98,
-        "card_runners": 1496,
+        "card_races": 106,
+        "card_runners": 1608,
         "identity_holds": 0,
         "matched_races": 69,
         "matched_runners": 1074,
-        "missing_result_races": 29,
+        "missing_result_races": 37,
         "usage": "STRICT_SAME_RACE_IDENTITY_DIAGNOSTIC"
       }
     }
@@ -528,8 +528,8 @@
     }
   },
   "prerace": {
-    "verified_races": 98,
-    "verified_runners": 1496
+    "verified_races": 106,
+    "verified_runners": 1608
   },
   "result_quality": {
     "legacy_recorded_races": 245,
