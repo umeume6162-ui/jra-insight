@@ -10,6 +10,7 @@ from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from research_metrics import compare_direction
 from jra_research_baseline import rank_card
 from jra_research_distance import rank_distance
 from jra_research_field import rank_field_normalized
@@ -108,7 +109,7 @@ def add_pairs(pairs, race_metrics):
         for metric in PAIRED_METRICS:
             delta = race_metrics[candidate][metric] - baseline[metric]
             q = pairs[candidate][metric]
-            q["better" if delta > 0 else "worse" if delta < 0 else "tied"] += 1
+            q[{1: "better", -1: "worse", 0: "tied"}[compare_direction(delta, 0)]] += 1
             q["gain"] += max(delta, 0)
             q["loss"] += max(-delta, 0)
 
