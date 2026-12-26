@@ -42,5 +42,6 @@ jobs:
       - run: python ri3/jra_research_prospective.py
       - run: python ri3/jra_research_bundle.py
       - run: python ri3/jra_research_expert_batch.py
+      - run: python ri3/jra_research_coverage.py
       - run: python ri3/test_jra_expert_frozen.py
       - run: python ri3/test_nar_frozen_eligibility.py
