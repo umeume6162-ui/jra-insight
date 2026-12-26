@@ -1,9 +1,10 @@
 """RI3 experimental JRA ranking. Offline, read-only; no result inputs."""
 import re
 from fractions import Fraction
+from research_metrics import complete_score_pool
 
-def rank_card(card):
-    """Rank every declared runner; unknown form stays explicitly unknown."""
+def observed_form_rows(card):
+    """Extract observed form without assigning scores to missing values."""
     rows = []
     for horse in card["runners"]:
         ranks = []
@@ -24,6 +25,23 @@ def rank_card(card):
         rows.append({"horse_number": int(horse["horse_number"]), "horse_id": horse["horse_id"],
                      "form_score": score, "sample_count": len(ranks),
                      "form_missing_reason": reason})
+    return rows
+
+
+def rank_observed_card(card):
+    """Observed-only candidate; unscored runners remain visible and unranked."""
+    rows = observed_form_rows(card)
+    by_number = {r["horse_number"]: r for r in rows}
+    if len(by_number) != len(rows):
+        raise ValueError("duplicate horse number")
+    pool = complete_score_pool(by_number, ("form_score",))
+    ranked = sorted(pool.values(), key=lambda r: (-r["form_score"], r["horse_number"]))
+    return {"ranked": ranked, "unscored": [r for r in rows if r["horse_number"] not in pool]}
+
+
+def rank_card(card):
+    """Legacy experimental replay only: preserves historical imputation."""
+    rows = observed_form_rows(card)
     known = [r["form_score"] for r in rows if r["form_score"] is not None]
     fallback = sum(known, Fraction(0)) / len(known) if known else Fraction(0)
     for row in rows:
@@ -37,6 +55,10 @@ def self_test():
         {"horse_number": 2, "horse_id": "b", "past_runs_text": {"1": "4着 12頭"}},
         {"horse_number": 3, "horse_id": "c", "past_runs_text": {"1": "取消 12頭"}},
     ]}
+    observed = rank_observed_card(card)
+    assert [r["horse_number"] for r in observed["ranked"]] == [1, 2]
+    assert observed["unscored"][0]["form_score"] is None
+    assert rank_observed_card({"runners": [card["runners"][2]]})["ranked"] == []
     rows = rank_card(card)
     assert [r["horse_number"] for r in rows] == [1, 3, 2]
     assert rows[1]["form_score"] is None and rows[1]["imputed"]
