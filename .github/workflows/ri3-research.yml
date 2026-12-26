@@ -4,12 +4,16 @@ on:
     paths:
       - 'ri3/jra_research_*.py'
       - 'ri3/jra_expert_frozen.py'
+      - 'ri3/nar_frozen_eligibility.py'
+      - 'ri3/test_nar_frozen_eligibility.py'
       - 'ri3/test_jra_expert_frozen.py'
       - '.github/workflows/ri3-research.yml'
   pull_request:
     paths:
       - 'ri3/jra_research_*.py'
       - 'ri3/jra_expert_frozen.py'
+      - 'ri3/nar_frozen_eligibility.py'
+      - 'ri3/test_nar_frozen_eligibility.py'
       - 'ri3/test_jra_expert_frozen.py'
       - '.github/workflows/ri3-research.yml'
 permissions:
@@ -36,3 +40,4 @@ jobs:
       - run: python ri3/jra_research_replay.py
       - run: python ri3/jra_research_prospective.py
       - run: python ri3/test_jra_expert_frozen.py
+      - run: python ri3/test_nar_frozen_eligibility.py
