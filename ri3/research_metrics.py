@@ -41,6 +41,27 @@ def evaluate_observed_scores(scores, outcomes):
     }
 
 
+def compose_observed_scores(factors, weights):
+    """Experimental weighted composition of normalized observed factors.
+    Weights are explicit research inputs, never defaults or approved weights.
+    All runners must have the same required factors to receive a score.
+    """
+    from fractions import Fraction
+    if not weights:
+        raise ValueError("explicit weights required")
+    w = {k: Fraction(v) for k, v in weights.items()}
+    if any(v <= 0 for v in w.values()):
+        raise ValueError("weights must be positive")
+    pool = complete_score_pool(factors, w)
+    result = dict.fromkeys(factors)
+    for key, row in pool.items():
+        values = {k: Fraction(row[k]) for k in w}
+        if any(not 0 <= v <= 1 for v in values.values()):
+            raise ValueError("normalized factors must be within [0, 1]")
+        result[key] = sum(values[k] * w[k] for k in w) / sum(w.values())
+    return result
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -57,6 +78,17 @@ def self_test():
     assert r["unscored"] == 1 and r["leaders"] == [1, 2]
     assert evaluate_observed_scores({1: None}, {1: 1})["winner_credit"] is None
     assert evaluate_observed_scores({1: 1, 2: 0}, {1: None, 2: 1})["podium_credit"] is None
+    factors = {1: {"form": 1, "course": 0}, 2: {"form": 0, "course": 1}, 3: {"form": None, "course": 1}}
+    scores = compose_observed_scores(factors, {"form": 2, "course": 1})
+    assert scores == {1: Fraction(2, 3), 2: Fraction(1, 3), 3: None}
+    assert evaluate_observed_scores(scores, {1: 1, 2: 2, 3: 3})["winner_credit"] == 1
+    for bad in ({}, {"form": 0}, {"form": -1}):
+        try:
+            compose_observed_scores(factors, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid weights accepted")
     print("RI3 shared comparison tests passed")
 
 
