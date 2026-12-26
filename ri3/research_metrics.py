@@ -153,6 +153,33 @@ def career_pedigree_candidates(rows, *, weights):
             "composite": composite}
 
 
+def career_distance_pedigree_candidates(rows, *, strength, weights):
+    """Experimental three-factor comparison on one complete observed pool."""
+    from fractions import Fraction
+    if set(weights) != {"career", "distance", "pedigree"}:
+        raise ValueError("explicit three-factor weights required")
+    if Fraction(strength) < 0:
+        raise ValueError("strength must be nonnegative")
+    factors = {}
+    for key, row in rows.items():
+        c = row.get("career")
+        d = shrink_observed_rate(c, row.get("distance"),
+                                 row.get("distance_count"), strength=strength)
+        a, b = row.get("sire_delta"), row.get("damsire_delta")
+        if any(v is not None and not -1 <= Fraction(v) <= 1 for v in (a, b)):
+            raise ValueError("invalid pedigree residual")
+        if c is not None and not 0 <= Fraction(c) <= 1:
+            raise ValueError("invalid career rate")
+        p = None if a is None or b is None else (Fraction(a) + Fraction(b) + 2) / 4
+        factors[key] = {"career": c, "distance": d, "pedigree": p}
+    composite = compose_observed_scores(factors, weights)
+    pool = complete_score_pool(factors, weights)
+    methods = {factor: {key: pool[key][factor] if key in pool else None
+                        for key in rows} for factor in weights}
+    methods["composite"] = composite
+    return methods
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -209,6 +236,14 @@ def self_test():
     }, weights={"career": 1, "pedigree": 1})
     assert p["composite"] == {1: Fraction(17, 32), 2: None}
     assert p["career"][2] is None and p["pedigree"][2] is None
+    triple = career_distance_pedigree_candidates({
+        1: {"career": Fraction(1, 2), "distance": 1, "distance_count": 1,
+            "sire_delta": 0, "damsire_delta": 0},
+        2: {"career": 1, "distance": None, "distance_count": 0,
+            "sire_delta": 0, "damsire_delta": 0},
+    }, strength=1, weights={"career": 1, "distance": 1, "pedigree": 1})
+    assert triple["composite"] == {1: Fraction(7, 12), 2: None}
+    assert all(v[2] is None for v in triple.values())
     print("RI3 shared comparison tests passed")
 
 
