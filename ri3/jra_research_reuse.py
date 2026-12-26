@@ -1,0 +1,199 @@
+"""Read-only JRA/NAR research context, not an authorized scoring model.
+
+Input: current private research history A:V (header included). Column R may be
+omitted as an empty placeholder; frozen rankings and aggregate JSON are not
+returned. The snapshot timestamp is caller-attested, not an independent proof
+of historical availability. Use only a freshly read snapshot before decision.
+"""
+import argparse
+import hashlib
+import json
+import re
+from collections import Counter
+from datetime import datetime, date, timedelta, timezone
+from pathlib import Path
+
+JST = timezone(timedelta(hours=9))
+HEADER = ["記録ID","記録日時","レースID","テーマ","事前仮説","確認事実",
+          "検証結果","改善方針","根拠URL","データ期間","サンプル数","次回確認",
+          "知見ID","比較系列ID","根拠の段階","比較条件","重要な候補変数",
+          "集計値JSON（v1）","情報時点・予測入力の可否","予想での扱い",
+          "次の検証・判定条件","関連知見ID"]
+REFERENCE_STAGES = frozenset((
+    "RETROSPECTIVE_OWNER_RECEIPT_ONLY", "探索", "事後探索", "事後記述探索",
+    "探索的事後集計", "探索的事後再集計", "探索的事後追試",
+    "受領限定事後検証（実データ）", "事後記述探索・所有者受領",
+    "事後再検証・前向き別検証待ち", "別日後ろ向き検証・研究のみ",
+    "後ろ向き再利用日検証・研究のみ", "探索的事後追試・年齢別拡張",
+    "探索的事後対照候補",
+))
+
+def stamp(value):
+    t = datetime.fromisoformat(value)
+    if t.utcoffset() is None:
+        raise ValueError("timezone-aware timestamp required")
+    return t
+
+def period_end(text):
+    # Strict unambiguous dates only, including same-month shorthand.
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:\s*[〜～–—~]\s*(\d{4}-\d{2}-\d{2}|\d{2}))?", text)
+    if not m:
+        return None
+    try:
+        start = date.fromisoformat(m[1])
+        end = date.fromisoformat((m[1][:8]+m[2]) if m[2] and len(m[2])==2 else m[2] or m[1])
+        return end if start <= end else None
+    except ValueError:
+        return None
+
+def record_day(value, snapshot):
+    # Plain date labels cannot establish an intraday historical timestamp.
+    # A current snapshot establishes availability no later than its read time.
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})(?:$|[ T（])",value)
+    if not m:
+        return None
+    try:
+        day = date.fromisoformat(m[1])
+        if "T" in value and value.startswith(m[1]+"T"):
+            t = stamp(value)
+            return t.astimezone(JST).date() if t <= snapshot else None
+        return day if day <= snapshot.astimezone(JST).date() else None
+    except ValueError:
+        return None
+
+def scope(record_id):
+    parts = set(record_id.split("-"))
+    found = parts & {"JRA","NAR"} if "KEIRIN" not in parts else set()
+    return found if found else set()
+
+def build_context(rows, league, snapshot_at, decision_at, target_post_at, *, series=None, limit=20):
+    if league not in ("JRA","NAR") or not isinstance(limit,int) or not 1<=limit<=100:
+        raise ValueError("invalid league or limit")
+    snapshot, decision, post = map(stamp,(snapshot_at,decision_at,target_post_at))
+    if not snapshot <= decision < post:
+        raise ValueError("snapshot must precede decision and scheduled post")
+    if not rows or rows[0] != HEADER:
+        raise ValueError("unexpected research header")
+    indexed = {}
+    for n, row in enumerate(rows[1:],2):
+        if not row or not any(row):
+            continue
+        if len(row)>22 or any(not isinstance(x,str) for x in row):
+            raise ValueError("invalid cell type or row width")
+        r = row + [""]*(22-len(row))
+        if not r[0] or r[0] in indexed:
+            raise ValueError("missing or duplicate research record ID")
+        indexed[r[0]] = (n,r)
+    counts = Counter()
+    candidates = []
+    target_day = post.astimezone(JST).date()
+    for key,(n,r) in indexed.items():
+        state = None
+        if league not in scope(key):
+            state = "SCOPE_UNCONFIRMED_OR_OTHER"
+        elif r[12] != key or not r[13] or not r[14] or not r[19]:
+            state = "UNSTRUCTURED_REVIEW_REQUIRED"
+        elif record_day(r[1],snapshot) is None:
+            state = "RECORD_TIME_UNCONFIRMED"
+        elif r[21].endswith("（期間訂正・再現検証）"):
+            successor = r[21][:-len("（期間訂正・再現検証）")]
+            # Do not silently use an old record even when its correction is absent.
+            state = "CORRECTION_LINKED" if successor in indexed else "CORRECTION_MISSING"
+        elif r[14] not in REFERENCE_STAGES:
+            state = "STAGE_REVIEW_REQUIRED"
+        elif (period_end(r[9]) is None or period_end(r[9]) >= target_day
+              or period_end(r[9]) > snapshot.astimezone(JST).date()):
+            state = "PERIOD_UNCONFIRMED_OR_TARGET_DAY"
+        elif series is not None and r[13] != series:
+            state = "OTHER_SERIES"
+        else:
+            state = "REFERENCE_ONLY"
+            day = record_day(r[1],snapshot)
+            candidates.append((day,n,{"record_id":key,"series":r[13],"theme":r[3],
+                "recorded_date":day.isoformat(),"data_period":r[9],"sample":r[10],
+                "stage":r[14],"conditions":r[15],"variables":r[16],
+                "finding":r[6],"treatment":r[19],"next_validation":r[20],
+                "related_id":r[21],"usage":"QUALITATIVE_REVIEW_ONLY",
+                "fixed_weight_allowed":False,"feature_input_allowed":False}))
+        counts[state] += 1
+    candidates.sort(key=lambda x:(x[0],x[1]),reverse=True)
+    # Hash only the columns consumed by this adapter, not raw rankings (R).
+    snapshot_hash = hashlib.sha256(json.dumps(
+        [list(r[:17])+list(r[18:]) for _,r in indexed.values()],
+        ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    return {"usage":"RESEARCH_REFERENCE_CONTEXT_ONLY","league":league,
+            "snapshot_at":snapshot_at,"decision_at":decision_at,"target_post_at":target_post_at,
+            "snapshot_reference_sha256":snapshot_hash,"records":len(indexed),
+            "counts":dict(sorted(counts.items())),"candidate_count":len(candidates),
+            "returned_count":min(limit,len(candidates)),"references":[x[2] for x in candidates[:limit]],
+            "authorized_model_changes":0,"historical_availability_independently_proven":False}
+
+def self_test():
+    import unittest
+    class Tests(unittest.TestCase):
+        def row(self,key="RI3-NAR-TEST",stage="RETROSPECTIVE_OWNER_RECEIPT_ONLY",period="2026-12-21〜22",when="2026-12-26"):
+            r=[""]*22
+            r[0]=r[12]=key; r[1]=when; r[3]="theme"; r[6]="finding"; r[9]=period
+            r[13]="SERIES"; r[14]=stage; r[17]="PRIVATE_FROZEN_RANKINGS"; r[19]="固定加点不可"
+            return r
+        def run_context(self,*rows,**kw):
+            return build_context([HEADER,*rows],"NAR","2026-12-26T18:00:00+09:00",
+                                 "2026-12-26T18:01:00+09:00","2026-12-27T15:00:00+09:00",**kw)
+        def test_reference(self):
+            q=self.run_context(self.row())
+            self.assertEqual(q["candidate_count"],1)
+            self.assertFalse(q["references"][0]["fixed_weight_allowed"])
+            self.assertNotIn("PRIVATE_FROZEN_RANKINGS",json.dumps(q))
+        def test_scope(self):
+            self.assertEqual(self.run_context(self.row("RI3-JRA-TEST"))["candidate_count"],0)
+        def test_future_timestamp(self):
+            self.assertEqual(self.run_context(self.row(when="2026-12-26T18:02:00+09:00"))["candidate_count"],0)
+        def test_target_date(self):
+            self.assertEqual(self.run_context(self.row(period="2026-12-27"))["candidate_count"],0)
+        def test_period_after_snapshot(self):
+            q=build_context([HEADER,self.row(period="2026-12-27")],"NAR","2026-12-26T18:00:00+09:00",
+                            "2026-12-26T18:01:00+09:00","2026-12-28T15:00:00+09:00")
+            self.assertEqual(q["candidate_count"],0)
+        def test_unknown_period(self):
+            self.assertEqual(self.run_context(self.row(period="正式収録範囲"))["candidate_count"],0)
+        def test_frozen(self):
+            self.assertEqual(self.run_context(self.row(stage="PRE_RESULT_INPUT_VERIFIED"))["candidate_count"],0)
+        def test_invalid_timing(self):
+            with self.assertRaises(ValueError):
+                build_context([HEADER],"NAR","2026-12-27T16:00:00+09:00","2026-12-27T16:00:00+09:00","2026-12-27T15:00:00+09:00")
+        def test_duplicate(self):
+            with self.assertRaises(ValueError): self.run_context(self.row(),self.row())
+        def test_correction(self):
+            old=self.row(); old[21]="RI3-NAR-NEW（期間訂正・再現検証）"
+            q=self.run_context(old,self.row("RI3-NAR-NEW"))
+            self.assertEqual(q["counts"]["CORRECTION_LINKED"],1)
+            self.assertEqual(q["references"][0]["record_id"],"RI3-NAR-NEW")
+            self.assertEqual(self.run_context(old)["counts"]["CORRECTION_MISSING"],1)
+        def test_series(self):
+            self.assertEqual(self.run_context(self.row(),series="OTHER")["candidate_count"],0)
+        def test_unknown_stage(self):
+            self.assertEqual(self.run_context(self.row(stage="APPROVED"))["candidate_count"],0)
+        def test_unstructured(self):
+            r=self.row();r[12]=""
+            self.assertEqual(self.run_context(r)["counts"]["UNSTRUCTURED_REVIEW_REQUIRED"],1)
+    suite=unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
+    if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
+        raise SystemExit(1)
+
+if __name__ == "__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--rows",type=Path)
+    p.add_argument("--league",choices=("JRA","NAR"))
+    p.add_argument("--snapshot-at")
+    p.add_argument("--decision-at")
+    p.add_argument("--target-post-at")
+    p.add_argument("--series")
+    p.add_argument("--limit",type=int,default=20)
+    a=p.parse_args()
+    if a.rows is None:
+        self_test()
+    else:
+        if not all((a.league,a.snapshot_at,a.decision_at,a.target_post_at)):
+            p.error("league, snapshot, decision and target post required")
+        print(json.dumps(build_context(json.loads(a.rows.read_text()),a.league,a.snapshot_at,
+                 a.decision_at,a.target_post_at,series=a.series,limit=a.limit),ensure_ascii=False))
