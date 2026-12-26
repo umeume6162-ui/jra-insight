@@ -62,6 +62,22 @@ def compose_observed_scores(factors, weights):
     return result
 
 
+def shrink_observed_rate(career, distance, count, *, strength):
+    """Experimental reliability adjustment; no missing-value imputation."""
+    from fractions import Fraction
+    k = Fraction(strength)
+    if k < 0:
+        raise ValueError("strength must be nonnegative")
+    if count is not None and (type(count) is not int or count < 0):
+        raise ValueError("count must be a nonnegative integer")
+    if career is None or distance is None or not count:
+        return None
+    c, d = Fraction(career), Fraction(distance)
+    if not (0 <= c <= 1 and 0 <= d <= 1):
+        raise ValueError("rates must be within [0, 1]")
+    return (count * d + k * c) / (count + k)
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -89,6 +105,17 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid weights accepted")
+    assert shrink_observed_rate(Fraction(1, 3), 1, 1, strength=1) == Fraction(2, 3)
+    assert shrink_observed_rate(0, 1, 3, strength=0) == 1
+    assert shrink_observed_rate(0, 1, 0, strength=1) is None
+    assert shrink_observed_rate(0, None, 1, strength=1) is None
+    for args in ((0, 1, -1, 1), (0, 1, 1, -1), (0, 2, 1, 1)):
+        try:
+            shrink_observed_rate(*args[:3], strength=args[3])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid reliability input accepted")
     print("RI3 shared comparison tests passed")
 
 
