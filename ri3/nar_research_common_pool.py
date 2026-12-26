@@ -10,6 +10,7 @@ from fractions import Fraction
 import json
 from pathlib import Path
 import re
+from research_metrics import compare_direction
 from nar_research_history_candidates import (build_index, usable, candidate,
     discipline, outcome_map, norm, stamp, normalize)
 
@@ -57,7 +58,7 @@ def tie_top(scores,method):
 
 
 def direction(a,b):
-    return "improved" if a>b else "worse" if a<b else "equal"
+    return {1: "improved", -1: "worse", 0: "equal"}[compare_direction(a, b)]
 
 
 def compare(results,receipts,recorded=False):
