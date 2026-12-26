@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-27T04:08:37+09:00",
+  "audited_at": "2026-12-27T06:54:44+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -488,8 +488,8 @@
     "results": {
       "audit_state": "VERIFIED",
       "counts": {
-        "verified_races": 1011,
-        "verified_runners": 10593
+        "verified_races": 1094,
+        "verified_runners": 11467
       }
     },
     "retrospective_join": {
