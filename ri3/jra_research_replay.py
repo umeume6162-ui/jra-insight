@@ -10,7 +10,7 @@ from datetime import date, datetime
 from fractions import Fraction
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from research_metrics import compare_direction
+from research_metrics import compare_direction, selection_credit
 from jra_research_baseline import rank_card
 from jra_research_distance import rank_distance
 from jra_research_field import rank_field_normalized
@@ -91,9 +91,9 @@ def add_metrics(m, ranking, ranks):
     m["evaluated_races"] += 1
     m["known_form_runners"] += sum(r["form_score"] is not None for r in ranking)
     m["declared_runners"] += len(ordered)
-    m["top1_winner_hits"] += ordered[0] in winners
+    m["top1_winner_hits"] += int(selection_credit(ordered[:1], winners))
     m["top3_winner_hits"] += bool(winners.intersection(selected))
-    m["top3_podium_members"] += len(podium.intersection(selected))
+    m["top3_podium_members"] += int(selection_credit(selected, podium) * len(selected))
     m["top3_selection_count"] += len(selected)
     m["actual_podium_members"] += len(podium)
     m["top3_nonfinish_selections"] += sum(ranks[n] is None for n in selected)
