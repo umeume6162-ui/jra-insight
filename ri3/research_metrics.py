@@ -106,6 +106,53 @@ def career_distance_candidates(rows, *, strength):
     return methods
 
 
+def pedigree_expected_delta(observations, *, strength):
+    """Research-only expected podium residual; no default strength.
+
+    Observations are (actual podium flag, race baseline) pairs.
+    Caller must enforce historical identity and observation cutoffs.
+    """
+    from fractions import Fraction
+    k = Fraction(strength)
+    if k < 0:
+        raise ValueError("strength must be nonnegative")
+    rows = tuple(observations)
+    if not rows:
+        return None
+    residual = Fraction(0)
+    for actual, expected in rows:
+        expected = Fraction(expected)
+        if actual not in (0, 1) or not 0 <= expected <= 1:
+            raise ValueError("invalid podium observation")
+        residual += actual - expected
+    return residual / (len(rows) + k)
+
+
+def career_pedigree_candidates(rows, *, weights):
+    """Compare observed career, pedigree and explicit composite on one pool.
+
+    Pedigree residuals must be built from eligible historical observations.
+    No missing factors are imputed; no production weights are approved.
+    """
+    from fractions import Fraction
+    if set(weights) != {"career", "pedigree"}:
+        raise ValueError("explicit career and pedigree weights required")
+    factors = {}
+    for key, row in rows.items():
+        c, a, b = (row.get(k) for k in ("career", "sire_delta", "damsire_delta"))
+        if any(v is not None and not -1 <= Fraction(v) <= 1 for v in (a, b)):
+            raise ValueError("invalid pedigree residual")
+        if c is not None and not 0 <= Fraction(c) <= 1:
+            raise ValueError("invalid career rate")
+        d = None if a is None or b is None else (Fraction(a) + Fraction(b)) / 2
+        factors[key] = {"career": c, "pedigree": None if d is None else (d + 1) / 2}
+    composite = compose_observed_scores(factors, weights)
+    pool = complete_score_pool(factors, ("career", "pedigree"))
+    return {"career": {k: pool[k]["career"] if k in pool else None for k in rows},
+            "pedigree": {k: pool[k]["pedigree"] if k in pool else None for k in rows},
+            "composite": composite}
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -154,6 +201,14 @@ def self_test():
     assert all(v[3] is None for v in candidates.values())
     assert evaluate_observed_scores(candidates["adjusted_equal"],
                                     {1: 1, 2: 2, 3: 3})["winner_credit"] == 1
+    assert pedigree_expected_delta([(1, Fraction(1, 4)), (0, Fraction(1, 4))], strength=1) == Fraction(1, 6)
+    assert pedigree_expected_delta([], strength=1) is None
+    p = career_pedigree_candidates({
+        1: {"career": Fraction(1, 2), "sire_delta": Fraction(1, 4), "damsire_delta": 0},
+        2: {"career": 1, "sire_delta": None, "damsire_delta": 0},
+    }, weights={"career": 1, "pedigree": 1})
+    assert p["composite"] == {1: Fraction(17, 32), 2: None}
+    assert p["career"][2] is None and p["pedigree"][2] is None
     print("RI3 shared comparison tests passed")
 
 
