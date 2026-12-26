@@ -87,3 +87,9 @@
 - 2026-12-12-HANSHIN-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1009202605031220261212%2FB7
 
 2026-12-24 JST: historical date intake resume acceptance; 2026-12-12 official index listed 36, first run saved 12, 6 remain. No manual URL enumeration.
+
+2026-12-26 JST: three missing December 5 historical official results; existing serialized writer only.
+
+- 2026-12-05-CHUKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604011020261205%2F7F
+- 2026-12-05-CHUKYO-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0107202604011120261205%2F55
+- 2026-12-05-CHUKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604011220261205%2FE9
