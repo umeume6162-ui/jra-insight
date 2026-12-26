@@ -10,20 +10,37 @@ from fractions import Fraction
 import json
 from pathlib import Path
 import re
-from research_metrics import compare_direction, selection_credit, complete_score_pool
+from research_metrics import compare_direction, selection_credit, complete_score_pool, career_distance_candidates
 from nar_research_history_candidates import (build_index, usable, candidate,
     discipline, outcome_map, norm, stamp, normalize)
 
 METHODS=("career","distance","prior_candidate","career_distance_mean","all_three_mean")
 
 
-def rate(raw):
+def rate_count(raw):
     """Official CSV W-S-T-other record; 0 starts is unknown, not 0 percent."""
     m=re.fullmatch(r"([0-9]+)-([0-9]+)-([0-9]+)-([0-9]+)",norm(raw))
     if not m:
-        return None
+        return None, 0
     a=list(map(int,m.groups()))
-    return Fraction(sum(a[:3]),sum(a)) if sum(a) else None
+    return (Fraction(sum(a[:3]),sum(a)) if sum(a) else None), sum(a)
+
+
+def rate(raw):
+    return rate_count(raw)[0]
+
+
+def receipt_distance_candidates(runners, *, strength):
+    """Adapt limited receipt records for retrospective common scoring only."""
+    rows = {}
+    for h in runners:
+        key = norm(h["number"])
+        if key in rows:
+            raise ValueError("duplicate runner number")
+        distance, count = rate_count(h.get("distanceRecord"))
+        rows[key] = {"career": rate(h.get("careerRecord")),
+                     "distance": distance, "distance_count": count}
+    return career_distance_candidates(rows, strength=strength)
 
 
 def prior_rate(entries,r,recorded):
@@ -148,7 +165,10 @@ def self_test():
     late=dict(old,observed="2026-12-22T18:00:00+09:00")
     assert compare([late,final],[card],True)["groups"]["ORDINARY"]["candidate_pool_runner_rows"]==0
     assert not compare([old,final],[card])["fixed_weight_authorized"]
-    print("NAR common pool signals: 8 checks passed")
+    candidates = receipt_distance_candidates(card["runners"], strength=1)
+    assert candidates["adjusted_equal"] == {"1": Fraction(1,4), "2": Fraction(1,4)}
+    assert receipt_distance_candidates(bad["runners"], strength=1)["equal"]["1"] is None
+    print("NAR common pool signals: 10 checks passed")
 
 
 if __name__=="__main__":
