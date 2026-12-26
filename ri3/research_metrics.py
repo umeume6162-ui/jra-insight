@@ -234,6 +234,51 @@ def evaluate_factor_batch(races, *, weights):
     return report
 
 
+def evaluate_timed_batch(records, *, weights, retrospective=False):
+    """Gate normalized research inputs before invoking the shared evaluator.
+
+    Each record contains separate feature and result observations.
+    Limited receipts are allowed only in explicitly retrospective runs.
+    Upstream source hashes and identities must already be verified.
+    """
+    from datetime import datetime
+    def stamp(value):
+        t = datetime.fromisoformat(value)
+        if t.utcoffset() is None:
+            raise ValueError("timezone required")
+        return t
+    accepted, rejected, seen = [], [], set()
+    for record in records:
+        key = record["race_id"]
+        if not key or key in seen:
+            raise ValueError("duplicate or empty race identity")
+        seen.add(key)
+        try:
+            post = stamp(record["scheduled_post_at"])
+            result = stamp(record["result_observed_at"])
+            if result <= post:
+                raise ValueError("result not observed after post")
+            if record["usage"] == "LIMITED_RECEIPT":
+                if not retrospective:
+                    raise ValueError("limited receipt is retrospective only")
+            elif record["usage"] == "PRERACE":
+                observed = stamp(record["feature_observed_at"])
+                cutoff = stamp(record["prediction_cutoff"])
+                if not observed <= cutoff < post:
+                    raise ValueError("feature timing outside cutoff")
+            else:
+                raise ValueError("unknown usage")
+            if record.get("identity_verified") is not True:
+                raise ValueError("unverified identity")
+        except (KeyError, TypeError, ValueError) as exc:
+            rejected.append({"race_id": key, "reason": str(exc)})
+            continue
+        accepted.append(record)
+    return {"usage": "RETROSPECTIVE" if retrospective else "TIMED_REPLAY",
+            "rejected": rejected,
+            "evaluation": evaluate_factor_batch(accepted, weights=weights)}
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -307,6 +352,18 @@ def self_test():
     assert batch["methods"]["a"]["winner"] == 1
     assert batch["methods"]["composite"]["winner"] == 0
     assert len(batch["counterexamples"]) == 2
+    timed = {"race_id": "t", "usage": "PRERACE", "identity_verified": True,
+             "scheduled_post_at": "2026-12-26T12:00:00+09:00",
+             "feature_observed_at": "2026-12-26T10:00:00+09:00",
+             "prediction_cutoff": "2026-12-26T11:00:00+09:00",
+             "result_observed_at": "2026-12-26T13:00:00+09:00",
+             "factors": {1: {"a": 1}, 2: {"a": 0}}, "outcomes": {1: 1, 2: 2}}
+    assert evaluate_timed_batch([timed], weights={"a": 1})["evaluation"]["compared"] == 1
+    late = dict(timed, feature_observed_at=timed["result_observed_at"])
+    assert len(evaluate_timed_batch([late], weights={"a": 1})["rejected"]) == 1
+    limited = dict(timed, usage="LIMITED_RECEIPT")
+    assert len(evaluate_timed_batch([limited], weights={"a": 1})["rejected"]) == 1
+    assert evaluate_timed_batch([limited], weights={"a": 1}, retrospective=True)["evaluation"]["compared"] == 1
     print("RI3 shared comparison tests passed")
 
 
