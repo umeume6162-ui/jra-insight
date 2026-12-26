@@ -75,3 +75,6 @@ The existing public audit now emits only the allowlisted counts in `nar.retrospe
 
 ## 2026-12-25 approved archive save request
 Owner confirmed both existing archive reference settings updated for registered receipt RI3-20261225-NAR-OWNER-PROVENANCE. Execute the existing result-only single writer, retain existing keys and limited prior-day receipts, and independently verify storage and aggregate publication. This request is not evidence of successful storage.
+
+## 2026-12-27 approved archive acceptance
+PR #240 registered both owner-approved scopes. Existing result-only writer run 52013980563 (retry) saved 83 new races; existing 1,028 keys retained. Independent ledger read confirmed 83 races / 874 runners. Request the separately approved limited prior-day scope for 2026-12-28 through 2026-12-31 (117 races / 1,207 runners) using the existing exact owner marker. Receipt time is Library receipt, not direct provider observation. Do not treat this request as proof of limited storage. No schedule or writer changes.
