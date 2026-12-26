@@ -10,7 +10,7 @@ from fractions import Fraction
 import json
 from pathlib import Path
 import re
-from research_metrics import compare_direction
+from research_metrics import compare_direction, selection_credit
 from nar_research_history_candidates import (build_index, usable, candidate,
     discipline, outcome_map, norm, stamp, normalize)
 
@@ -98,7 +98,7 @@ def compare(results,receipts,recorded=False):
         if winner in scored:
             g["random_winner_credit"]+=Fraction(1,len(scored))
         tops={m:tie_top(scored,m) for m in METHODS}
-        win={m:Fraction(int(winner in top),len(top)) for m,top in tops.items()}
+        win={m:selection_credit(top, {winner}) for m,top in tops.items()}
         for m,v in win.items():
             g["methods"][m]["winner_credit"]+=v
         g["all_three_vs_career_distance_winner"][direction(win["all_three_mean"],win["career_distance_mean"])]+=1
@@ -107,7 +107,7 @@ def compare(results,receipts,recorded=False):
             states[discipline(r)+"_podium_comparison_unknown_finish"]+=1;continue
         g["compared_podium_races"]+=1
         g["random_podium_credit"]+=Fraction(sum(outcome[k]<=3 for k in scored),len(scored))
-        podium={m:Fraction(sum(outcome[k]<=3 for k in top),len(top)) for m,top in tops.items()}
+        podium={m:selection_credit(top, {k for k in scored if outcome[k]<=3}) for m,top in tops.items()}
         for m,v in podium.items():
             g["methods"][m]["podium_credit"]+=v
         g["all_three_vs_career_distance_podium"][direction(podium["all_three_mean"],podium["career_distance_mean"])]+=1
