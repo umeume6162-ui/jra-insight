@@ -78,6 +78,34 @@ def shrink_observed_rate(career, distance, count, *, strength):
     return (count * d + k * c) / (count + k)
 
 
+def career_distance_candidates(rows, *, strength):
+    """Common experimental comparison on identical observed runner pools.
+
+    Inputs are normalized career/distance rates and distance_count.
+    Source adapters must enforce identity, observation windows and timing.
+    No outcome data is accepted or used to compute scores.
+    """
+    from fractions import Fraction
+    if Fraction(strength) < 0:
+        raise ValueError("strength must be nonnegative")
+    factors = {}
+    for key, row in rows.items():
+        c, d = row.get("career"), row.get("distance")
+        adjusted = shrink_observed_rate(c, d, row.get("distance_count"),
+                                        strength=strength)
+        factors[key] = {"career": c, "distance": d, "adjusted": adjusted}
+    pool = complete_score_pool(factors, ("career", "distance", "adjusted"))
+    methods = {m: dict.fromkeys(rows) for m in
+               ("career", "distance", "equal", "adjusted_equal")}
+    for key, row in pool.items():
+        c, d, a = (Fraction(row[k]) for k in ("career", "distance", "adjusted"))
+        methods["career"][key] = c
+        methods["distance"][key] = d
+        methods["equal"][key] = (c + d) / 2
+        methods["adjusted_equal"][key] = (c + a) / 2
+    return methods
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -116,6 +144,16 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid reliability input accepted")
+    candidates = career_distance_candidates({
+        1: {"career": Fraction(1, 3), "distance": 1, "distance_count": 1},
+        2: {"career": 0, "distance": 0, "distance_count": 3},
+        3: {"career": 1, "distance": None, "distance_count": 0},
+    }, strength=1)
+    assert candidates["equal"] == {1: Fraction(2, 3), 2: 0, 3: None}
+    assert candidates["adjusted_equal"] == {1: Fraction(1, 2), 2: 0, 3: None}
+    assert all(v[3] is None for v in candidates.values())
+    assert evaluate_observed_scores(candidates["adjusted_equal"],
+                                    {1: 1, 2: 2, 3: 3})["winner_credit"] == 1
     print("RI3 shared comparison tests passed")
 
 
