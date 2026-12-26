@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-26T05:15:29+09:00",
+  "audited_at": "2026-12-26T12:11:26+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -28,41 +28,41 @@
       "coverage": {
         "card_races": 86,
         "card_runners": 1321,
-        "dated_form_entries": 2464,
+        "dated_form_entries": 2750,
         "excluded_form_entries": 0,
         "models": {
           "distance_25pct": {
-            "actual_podium_members": 151,
-            "declared_runners": 778,
-            "evaluated_races": 50,
-            "known_form_runners": 778,
-            "top1_winner_hits": 11,
-            "top3_nonfinish_selections": 1,
-            "top3_podium_members": 55,
-            "top3_selection_count": 150,
-            "top3_winner_hits": 26
-          },
-          "field_size_25pct": {
-            "actual_podium_members": 151,
-            "declared_runners": 778,
-            "evaluated_races": 50,
-            "known_form_runners": 778,
-            "top1_winner_hits": 13,
-            "top3_nonfinish_selections": 1,
-            "top3_podium_members": 57,
-            "top3_selection_count": 150,
-            "top3_winner_hits": 27
-          },
-          "reciprocal_rank": {
-            "actual_podium_members": 151,
-            "declared_runners": 778,
-            "evaluated_races": 50,
-            "known_form_runners": 778,
+            "actual_podium_members": 175,
+            "declared_runners": 910,
+            "evaluated_races": 58,
+            "known_form_runners": 910,
             "top1_winner_hits": 12,
             "top3_nonfinish_selections": 1,
-            "top3_podium_members": 56,
-            "top3_selection_count": 150,
-            "top3_winner_hits": 27
+            "top3_podium_members": 67,
+            "top3_selection_count": 174,
+            "top3_winner_hits": 29
+          },
+          "field_size_25pct": {
+            "actual_podium_members": 175,
+            "declared_runners": 910,
+            "evaluated_races": 58,
+            "known_form_runners": 910,
+            "top1_winner_hits": 15,
+            "top3_nonfinish_selections": 1,
+            "top3_podium_members": 67,
+            "top3_selection_count": 174,
+            "top3_winner_hits": 30
+          },
+          "reciprocal_rank": {
+            "actual_podium_members": 175,
+            "declared_runners": 910,
+            "evaluated_races": 58,
+            "known_form_runners": 910,
+            "top1_winner_hits": 13,
+            "top3_nonfinish_selections": 1,
+            "top3_podium_members": 68,
+            "top3_selection_count": 174,
+            "top3_winner_hits": 30
           }
         },
         "paired": {
@@ -71,44 +71,44 @@
               "better": 0,
               "gain": 0,
               "loss": 1,
-              "tied": 49,
+              "tied": 57,
               "worse": 1
             },
             "top3_podium_members": {
               "better": 1,
               "gain": 1,
               "loss": 2,
-              "tied": 47,
+              "tied": 55,
               "worse": 2
             },
             "top3_winner_hits": {
               "better": 0,
               "gain": 0,
               "loss": 1,
-              "tied": 49,
+              "tied": 57,
               "worse": 1
             }
           },
           "field_size_25pct": {
             "top1_winner_hits": {
-              "better": 1,
-              "gain": 1,
+              "better": 2,
+              "gain": 2,
               "loss": 0,
-              "tied": 49,
+              "tied": 56,
               "worse": 0
             },
             "top3_podium_members": {
-              "better": 2,
-              "gain": 2,
-              "loss": 1,
-              "tied": 47,
-              "worse": 1
+              "better": 3,
+              "gain": 3,
+              "loss": 4,
+              "tied": 51,
+              "worse": 4
             },
             "top3_winner_hits": {
               "better": 0,
               "gain": 0,
               "loss": 0,
-              "tied": 50,
+              "tied": 58,
               "worse": 0
             }
           }
@@ -120,44 +120,44 @@
                 "better": 0,
                 "gain": 0,
                 "loss": 0,
-                "tied": 29,
+                "tied": 34,
                 "worse": 0
               },
               "top3_podium_members": {
                 "better": 1,
                 "gain": 1,
                 "loss": 1,
-                "tied": 27,
+                "tied": 32,
                 "worse": 1
               },
               "top3_winner_hits": {
                 "better": 0,
                 "gain": 0,
                 "loss": 0,
-                "tied": 29,
+                "tied": 34,
                 "worse": 0
               }
             },
             "field_size_25pct": {
               "top1_winner_hits": {
-                "better": 1,
-                "gain": 1,
+                "better": 2,
+                "gain": 2,
                 "loss": 0,
-                "tied": 28,
+                "tied": 32,
                 "worse": 0
               },
               "top3_podium_members": {
-                "better": 2,
-                "gain": 2,
-                "loss": 1,
-                "tied": 26,
-                "worse": 1
+                "better": 3,
+                "gain": 3,
+                "loss": 3,
+                "tied": 28,
+                "worse": 3
               },
               "top3_winner_hits": {
                 "better": 0,
                 "gain": 0,
                 "loss": 0,
-                "tied": 29,
+                "tied": 34,
                 "worse": 0
               }
             }
@@ -216,21 +216,21 @@
                 "better": 0,
                 "gain": 0,
                 "loss": 1,
-                "tied": 18,
+                "tied": 21,
                 "worse": 1
               },
               "top3_podium_members": {
                 "better": 0,
                 "gain": 0,
                 "loss": 1,
-                "tied": 18,
+                "tied": 21,
                 "worse": 1
               },
               "top3_winner_hits": {
                 "better": 0,
                 "gain": 0,
                 "loss": 1,
-                "tied": 18,
+                "tied": 21,
                 "worse": 1
               }
             },
@@ -239,21 +239,21 @@
                 "better": 0,
                 "gain": 0,
                 "loss": 0,
-                "tied": 19,
+                "tied": 22,
                 "worse": 0
               },
               "top3_podium_members": {
                 "better": 0,
                 "gain": 0,
-                "loss": 0,
-                "tied": 19,
-                "worse": 0
+                "loss": 1,
+                "tied": 21,
+                "worse": 1
               },
               "top3_winner_hits": {
                 "better": 0,
                 "gain": 0,
                 "loss": 0,
-                "tied": 19,
+                "tied": 22,
                 "worse": 0
               }
             }
@@ -308,47 +308,47 @@
           }
         },
         "race_states": {
-          "EVALUATED": 50,
+          "EVALUATED": 58,
           "IDENTITY_MISMATCH": 0,
           "INVALID_TIME": 0,
-          "MISSING_RESULT": 25,
+          "MISSING_RESULT": 17,
           "NO_KNOWN_FORM": 11,
           "NO_RANKED_WINNER": 0
         },
         "surfaces": {
           "DIRT": {
             "distance_25pct": {
-              "actual_podium_members": 87,
-              "declared_runners": 430,
-              "evaluated_races": 29,
-              "known_form_runners": 430,
-              "top1_winner_hits": 9,
-              "top3_nonfinish_selections": 0,
-              "top3_podium_members": 36,
-              "top3_selection_count": 87,
-              "top3_winner_hits": 17
-            },
-            "field_size_25pct": {
-              "actual_podium_members": 87,
-              "declared_runners": 430,
-              "evaluated_races": 29,
-              "known_form_runners": 430,
+              "actual_podium_members": 102,
+              "declared_runners": 508,
+              "evaluated_races": 34,
+              "known_form_runners": 508,
               "top1_winner_hits": 10,
               "top3_nonfinish_selections": 0,
-              "top3_podium_members": 37,
-              "top3_selection_count": 87,
-              "top3_winner_hits": 17
+              "top3_podium_members": 45,
+              "top3_selection_count": 102,
+              "top3_winner_hits": 20
+            },
+            "field_size_25pct": {
+              "actual_podium_members": 102,
+              "declared_runners": 508,
+              "evaluated_races": 34,
+              "known_form_runners": 508,
+              "top1_winner_hits": 12,
+              "top3_nonfinish_selections": 0,
+              "top3_podium_members": 45,
+              "top3_selection_count": 102,
+              "top3_winner_hits": 20
             },
             "reciprocal_rank": {
-              "actual_podium_members": 87,
-              "declared_runners": 430,
-              "evaluated_races": 29,
-              "known_form_runners": 430,
-              "top1_winner_hits": 9,
+              "actual_podium_members": 102,
+              "declared_runners": 508,
+              "evaluated_races": 34,
+              "known_form_runners": 508,
+              "top1_winner_hits": 10,
               "top3_nonfinish_selections": 0,
-              "top3_podium_members": 36,
-              "top3_selection_count": 87,
-              "top3_winner_hits": 17
+              "top3_podium_members": 45,
+              "top3_selection_count": 102,
+              "top3_winner_hits": 20
             }
           },
           "OBSTACLE": {
@@ -388,36 +388,36 @@
           },
           "TURF": {
             "distance_25pct": {
-              "actual_podium_members": 58,
-              "declared_runners": 322,
-              "evaluated_races": 19,
-              "known_form_runners": 322,
+              "actual_podium_members": 67,
+              "declared_runners": 376,
+              "evaluated_races": 22,
+              "known_form_runners": 376,
               "top1_winner_hits": 2,
               "top3_nonfinish_selections": 1,
-              "top3_podium_members": 19,
-              "top3_selection_count": 57,
+              "top3_podium_members": 22,
+              "top3_selection_count": 66,
               "top3_winner_hits": 9
             },
             "field_size_25pct": {
-              "actual_podium_members": 58,
-              "declared_runners": 322,
-              "evaluated_races": 19,
-              "known_form_runners": 322,
+              "actual_podium_members": 67,
+              "declared_runners": 376,
+              "evaluated_races": 22,
+              "known_form_runners": 376,
               "top1_winner_hits": 3,
               "top3_nonfinish_selections": 1,
-              "top3_podium_members": 20,
-              "top3_selection_count": 57,
+              "top3_podium_members": 22,
+              "top3_selection_count": 66,
               "top3_winner_hits": 10
             },
             "reciprocal_rank": {
-              "actual_podium_members": 58,
-              "declared_runners": 322,
-              "evaluated_races": 19,
-              "known_form_runners": 322,
+              "actual_podium_members": 67,
+              "declared_runners": 376,
+              "evaluated_races": 22,
+              "known_form_runners": 376,
               "top1_winner_hits": 3,
               "top3_nonfinish_selections": 1,
-              "top3_podium_members": 20,
-              "top3_selection_count": 57,
+              "top3_podium_members": 23,
+              "top3_selection_count": 66,
               "top3_winner_hits": 10
             }
           },
@@ -466,9 +466,9 @@
         "card_races": 86,
         "card_runners": 1321,
         "identity_holds": 0,
-        "matched_races": 61,
-        "matched_runners": 942,
-        "missing_result_races": 25,
+        "matched_races": 69,
+        "matched_runners": 1074,
+        "missing_result_races": 17,
         "usage": "STRICT_SAME_RACE_IDENTITY_DIAGNOSTIC"
       }
     }
@@ -534,13 +534,13 @@
   "result_quality": {
     "legacy_recorded_races": 245,
     "missing_horse_ids": 2334,
-    "official_capture_races": 139,
+    "official_capture_races": 147,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
   },
   "results": {
-    "verified_races": 420,
-    "verified_runners": 5881
+    "verified_races": 428,
+    "verified_runners": 6013
   },
   "schema": "ri3.jra.audit-status.v1",
   "scope": "RI3_VERIFIED_LEDGER_COUNTS_ONLY"
