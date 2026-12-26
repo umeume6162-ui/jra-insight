@@ -6,6 +6,7 @@ on:
       - 'ri3/jra_expert_frozen.py'
       - 'ri3/nar_frozen_eligibility.py'
       - 'ri3/nar_research_history_candidates.py'
+      - 'ri3/nar_research_common_pool.py'
       - 'ri3/test_nar_frozen_eligibility.py'
       - 'ri3/test_jra_expert_frozen.py'
       - '.github/workflows/ri3-research.yml'
@@ -15,6 +16,7 @@ on:
       - 'ri3/jra_expert_frozen.py'
       - 'ri3/nar_frozen_eligibility.py'
       - 'ri3/nar_research_history_candidates.py'
+      - 'ri3/nar_research_common_pool.py'
       - 'ri3/test_nar_frozen_eligibility.py'
       - 'ri3/test_jra_expert_frozen.py'
       - '.github/workflows/ri3-research.yml'
@@ -51,3 +53,4 @@ jobs:
       - run: python ri3/test_jra_expert_frozen.py
       - run: python ri3/test_nar_frozen_eligibility.py
       - run: python ri3/nar_research_history_candidates.py
+      - run: python ri3/nar_research_common_pool.py
