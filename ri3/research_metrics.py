@@ -180,6 +180,60 @@ def career_distance_pedigree_candidates(rows, *, strength, weights):
     return methods
 
 
+def evaluate_factor_batch(races, *, weights):
+    """Research batch: explicit common factors, identical comparison pools.
+
+    Each race supplies normalized observed factors and separate outcomes.
+    The caller must verify source identity and temporal eligibility.
+    Returns exact aggregate credits, coverage and paired counterexamples.
+    """
+    from fractions import Fraction
+    if not weights or any(Fraction(v) <= 0 for v in weights.values()):
+        raise ValueError("positive explicit weights required")
+    if "composite" in weights:
+        raise ValueError("reserved factor name")
+    methods = tuple(weights) + ("composite",)
+    totals = {m: {"winner": Fraction(0), "podium": Fraction(0),
+                  "winner_races": 0, "podium_races": 0} for m in methods}
+    report = {"races": 0, "compared": 0, "declared": 0, "scored": 0,
+              "methods": totals, "counterexamples": []}
+    seen = set()
+    for race in races:
+        key = race["race_id"]
+        if not key or key in seen:
+            raise ValueError("duplicate or empty race identity")
+        seen.add(key)
+        factors, outcomes = race["factors"], race["outcomes"]
+        if set(factors) != set(outcomes):
+            raise ValueError("field identity mismatch")
+        composite = compose_observed_scores(factors, weights)
+        pool = complete_score_pool(factors, weights)
+        report["races"] += 1
+        report["declared"] += len(factors)
+        report["scored"] += len(pool)
+        if len(pool) < 2:
+            continue
+        report["compared"] += 1
+        scores = {m: {k: Fraction(pool[k][m]) if k in pool else None
+                      for k in factors} for m in weights}
+        scores["composite"] = composite
+        evaluated = {m: evaluate_observed_scores(v, outcomes) for m, v in scores.items()}
+        for metric in ("winner", "podium"):
+            field = metric + "_credit"
+            # Paired denominator: all methods must have known credit.
+            if any(v[field] is None for v in evaluated.values()):
+                continue
+            for m, v in evaluated.items():
+                totals[m][metric] += v[field]
+                totals[m][metric + "_races"] += 1
+            for m in weights:
+                if evaluated["composite"][field] < evaluated[m][field]:
+                    report["counterexamples"].append({"race_id": key, "metric": metric,
+                        "baseline": m, "baseline_leaders": evaluated[m]["leaders"],
+                        "composite_leaders": evaluated["composite"]["leaders"]})
+    return report
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -244,6 +298,15 @@ def self_test():
     }, strength=1, weights={"career": 1, "distance": 1, "pedigree": 1})
     assert triple["composite"] == {1: Fraction(7, 12), 2: None}
     assert all(v[2] is None for v in triple.values())
+    batch = evaluate_factor_batch([{"race_id": "r1",
+        "factors": {1: {"a": 1, "b": 0}, 2: {"a": 0, "b": 1},
+                    3: {"a": None, "b": 1}},
+        "outcomes": {1: 1, 2: 4, 3: 2}}],
+        weights={"a": 1, "b": 2})
+    assert batch["scored"] == 2 and batch["declared"] == 3
+    assert batch["methods"]["a"]["winner"] == 1
+    assert batch["methods"]["composite"]["winner"] == 0
+    assert len(batch["counterexamples"]) == 2
     print("RI3 shared comparison tests passed")
 
 
