@@ -279,6 +279,38 @@ def evaluate_timed_batch(records, *, weights, retrospective=False):
             "evaluation": evaluate_factor_batch(accepted, weights=weights)}
 
 
+def join_observed_field(features, results):
+    """Join normalized source rows by number and name, preserving missing scores.
+
+    This checks race-local identity only; upstream provenance remains required.
+    """
+    import unicodedata
+    def index(rows):
+        out = {}
+        for row in rows:
+            number = int(row["number"])
+            name = "".join(unicodedata.normalize("NFKC", row["name"]).split())
+            if number <= 0 or not name or number in out:
+                raise ValueError("invalid or duplicate runner identity")
+            out[number] = (name, row)
+        return out
+    a, b = index(features), index(results)
+    if not a or set(a) != set(b):
+        raise ValueError("field number mismatch")
+    if any(a[k][0] != b[k][0] for k in a):
+        raise ValueError("field name mismatch")
+    for k in a:
+        x, y = a[k][1].get("horse_id"), b[k][1].get("horse_id")
+        if x and y and x != y:
+            raise ValueError("horse ID mismatch")
+    outcomes = {}
+    for k, (_, row) in b.items():
+        rank = row.get("finish")
+        outcomes[k] = int(rank) if str(rank).isdigit() and int(rank) > 0 else None
+    return {"factors": {k: a[k][1]["factors"] for k in a},
+            "outcomes": outcomes, "identity_verified": True}
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -364,6 +396,18 @@ def self_test():
     limited = dict(timed, usage="LIMITED_RECEIPT")
     assert len(evaluate_timed_batch([limited], weights={"a": 1})["rejected"]) == 1
     assert evaluate_timed_batch([limited], weights={"a": 1}, retrospective=True)["evaluation"]["compared"] == 1
+    joined = join_observed_field(
+        [{"number": "1", "name": "Ａ 馬", "factors": {"career": 0}}],
+        [{"number": 1, "name": "A馬", "finish": "取消"}])
+    assert joined["factors"] == {1: {"career": 0}}
+    assert joined["outcomes"] == {1: None}
+    try:
+        join_observed_field([{"number": 1, "name": "A", "factors": {}}],
+                            [{"number": 1, "name": "B", "finish": 1}])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched names accepted")
     print("RI3 shared comparison tests passed")
 
 
