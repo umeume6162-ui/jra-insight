@@ -10,7 +10,7 @@ from fractions import Fraction
 import json
 from pathlib import Path
 import re
-from research_metrics import compare_direction, selection_credit
+from research_metrics import compare_direction, selection_credit, complete_score_pool
 from nar_research_history_candidates import (build_index, usable, candidate,
     discipline, outcome_map, norm, stamp, normalize)
 
@@ -77,10 +77,11 @@ def compare(results,receipts,recorded=False):
             g["missing_or_conflicting_history"]+=hist is None
             g["unknown_career_record"]+=career is None
             g["unknown_distance_record"]+=distance is None
-            if hist is None or career is None or distance is None:
-                continue
-            scored[norm(h["number"])]={"career":career,"distance":distance,"prior_candidate":hist,
-               "career_distance_mean":(career+distance)/2,"all_three_mean":(career+distance+hist)/3}
+            scored[norm(h["number"])]={"career":career,"distance":distance,"prior_candidate":hist}
+        scored=complete_score_pool(scored, ("career","distance","prior_candidate"))
+        for values in scored.values():
+            career,distance,hist=(values[k] for k in ("career","distance","prior_candidate"))
+            values.update(career_distance_mean=(career+distance)/2,all_three_mean=(career+distance+hist)/3)
         g["candidate_pool_runner_rows"]+=len(scored)
         # Scores are frozen in this retrospective calculation before outcome read.
         outcome=outcome_map(r,result_map.get(r["id"]))
