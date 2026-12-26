@@ -182,6 +182,112 @@ def replay(card_rows, result_rows, **period):
     from jra_intake import audit as audit_results
     return replay_audited(audit_cards(card_rows), audit_results(result_rows), **period)
 
+def career_podium_rate(horse):
+    """Observed card W/S/T/other counts. Zero starts and absent fields are unknown."""
+    m = re.search(r"\((\d+)\.(\d+)\.(\d+)\.(\d+)\)", horse.get("horse_cell_text", ""))
+    if not m:
+        return None
+    n = tuple(map(int, m.groups()))
+    return Fraction(sum(n[:3]), sum(n)) if sum(n) else None
+
+
+def recent_podium_rate(horse, observed):
+    """At least two distinct dated numeric runs strictly before observation day."""
+    pattern = re.compile(r"^\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s+.*?\s+(\d+)着\s+(\d+)頭")
+    ranks, days = [], set()
+    for raw in horse.get("past_runs_text", {}).values():
+        m = pattern.match(raw)
+        if not m:
+            continue
+        y, mo, d, rank, size = map(int, m.groups())
+        try:
+            day = date(y, mo, d)
+        except ValueError:
+            continue
+        if day >= observed.astimezone(JST).date() or day in days or not 1 <= rank <= size:
+            continue
+        days.add(day)
+        ranks.append(rank)
+    return Fraction(sum(r <= 3 for r in ranks), len(ranks)) if len(ranks) >= 2 else None
+
+
+def common_career_recent_audited(cards, results, *, from_date=None, through_date=None):
+    """Convert audited JRA rows for the common evaluator; no receipt promotion.
+
+    Experimental equal weights are explicit. Only aggregate results leave this
+    adapter. Full-field and observed-pool comparisons are kept separate.
+    """
+    import hashlib
+    from research_metrics import join_observed_field, evaluate_timed_batch
+    cards = select_period(cards, from_date, through_date)
+    reasons, records = Counter(), []
+    joined_heads = joined_races = 0
+    for key, before in sorted(cards.items()):
+        if key not in results:
+            reasons["MISSING_RESULT"] += 1
+            continue
+        after = results[key]
+        try:
+            for row in (before, after):
+                if len(row) != 9 or row[0] != key or hashlib.sha256(row[7].encode()).hexdigest() != row[8]:
+                    raise ValueError("ROW_INTEGRITY")
+            p, final = json.loads(before[7]), json.loads(after[7])
+            card, t = p["card"], p["timing"]
+            if (key.startswith("NAR|") or card["race_id"] != key or t["race_id"] != key
+                    or final["race"]["レースID"] != key
+                    or any(h.get("レースID") != key for h in final["runners"])):
+                raise ValueError("RACE_IDENTITY")
+            observed = stamp(before[6])
+            checked, post = stamp(t["checked_at"]), stamp(t["scheduled_post_at"])
+            if (p["usage"] not in ("PRERACE_PRIOR_DAY_ONLY", "PRERACE_SAME_DAY_SCHEDULED_POST")
+                    or t["time_gate"] != "PASS_SCHEDULED_POST_ONLY"
+                    or stamp(t["observed_completed_at"]) != observed
+                    or not stamp(t["observed_started_at"]) <= observed <= checked < post < stamp(after[6])
+                    or post.astimezone(JST).date() != date.fromisoformat(key[:10])):
+                raise ValueError("TIME_OR_USAGE")
+            if len(card["runners"]) != int(before[4]) or len(final["runners"]) != int(after[4]) or int(before[4]) != int(after[4]):
+                raise ValueError("FIELD_COUNT")
+            features = [{"number": h["horse_number"], "name": h["horse_name"],
+                         "horse_id": h.get("horse_id"),
+                         "factors": {"career": career_podium_rate(h), "recent": recent_podium_rate(h, observed)}}
+                        for h in card["runners"]]
+            outcomes = [{"number": h["馬番"], "name": h["馬名"],
+                         "horse_id": h.get("馬ID"), "finish": h["着順"]} for h in final["runners"]]
+            joined = join_observed_field(features, outcomes)
+            joined_races += 1
+            joined_heads += len(features)
+            if any(v is None for v in joined["outcomes"].values()) or 1 not in joined["outcomes"].values():
+                raise ValueError("UNKNOWN_FINISH_OR_WINNER")
+            records.append(dict(joined, race_id=key, usage="PRERACE",
+                                scheduled_post_at=t["scheduled_post_at"],
+                                feature_observed_at=before[6], prediction_cutoff=t["checked_at"],
+                                result_observed_at=after[6]))
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+            # Preserve known categories; suppress raw row values and horse identities.
+            code = str(exc)
+            reasons[code if code in {"ROW_INTEGRITY", "RACE_IDENTITY", "TIME_OR_USAGE",
+                    "FIELD_COUNT", "UNKNOWN_FINISH_OR_WINNER"} else "INVALID_OR_IDENTITY_MISMATCH"] += 1
+
+    def summarize(items):
+        checked = evaluate_timed_batch(items, weights={"career": 1, "recent": 1})
+        out = checked["evaluation"]
+        out["counterexample_count"] = len(out.pop("counterexamples"))
+        out["timing_rejected"] = len(checked["rejected"])
+        return out
+    complete = [r for r in records if all(all(v is not None for v in x.values())
+                                          for x in r["factors"].values())]
+    return {"usage": "RETROSPECTIVE_TIMED_CARD_REPLAY_ONLY", "card_races": len(cards),
+            "joined_races": joined_races, "joined_heads": joined_heads, "exclusions": dict(reasons),
+            "observed_pool": summarize(records), "complete_field": summarize(complete),
+            "fixed_weight_authorized": False, "actual_prediction_claim": False}
+
+
+def common_career_recent_replay(card_rows, result_rows, **period):
+    from jra_prerace_ledger import audit as audit_cards
+    from jra_intake import audit as audit_results
+    return common_career_recent_audited(audit_cards(card_rows), audit_results(result_rows), **period)
+
+
 def self_test():
     key = "2026-12-19-TEST-01"
     card = {"course_text":"コース:1,400メートル(ダート・左)","runners":[
@@ -231,6 +337,33 @@ def self_test():
         pass
     else:
         raise AssertionError("inverted dates accepted")
+    assert career_podium_rate({"horse_cell_text":"TEST (1.2.0.3)"}) == Fraction(1,2)
+    assert career_podium_rate({"horse_cell_text":"TEST (0.0.0.0)"}) is None
+    obs = stamp("2026-12-17T12:00:00+09:00")
+    sample = {"past_runs_text":{"1":"2026年12月1日 東京 1勝 1着 8頭", "2":"2026年12月2日 東京 1勝 5着 8頭",
+                                  "3":"2026年12月17日 東京 1勝 1着 8頭", "4":"2026年12月1日 東京 1勝 1着 8頭"}}
+    assert recent_podium_rate(sample, obs) == Fraction(1,2)
+    assert recent_podium_rate({"past_runs_text":{"1":"2026年12月1日 東京 1勝 1着 8頭"}}, obs) is None
+    import hashlib
+    def sealed(obj, n, observed):
+        raw = json.dumps(obj)
+        return [key,key[:10],"TEST","01",str(n),"",observed,raw,hashlib.sha256(raw.encode()).hexdigest()]
+    rr = {"race_id":key,"runners":[dict(horse_number=n,horse_name=nme,horse_id=hid,
+                 horse_cell_text="TEST (1.2.0.3)",past_runs_text=sample["past_runs_text"])
+                 for n,nme,hid in [(1,"A","a"),(2,"B","b")]]}
+    t = {"race_id":key,"observed_started_at":obs.isoformat(),"observed_completed_at":obs.isoformat(),
+         "checked_at":obs.isoformat(),"scheduled_post_at":key[:10]+"T12:00:00+09:00",
+         "time_gate":"PASS_SCHEDULED_POST_ONLY"}
+    a = sealed({"card":rr,"timing":t,"usage":"PRERACE_PRIOR_DAY_ONLY"},2,obs.isoformat())
+    b = sealed({"race":{"レースID":key},"runners":[{"レースID":key,"馬番":n,"馬名":name,"馬ID":hid,"着順":str(n)}
+                                                for n,name,hid in [(1,"A","a"),(2,"B","b")]]},2,key[:10]+"T13:00:00+09:00")
+    v = common_career_recent_audited({key:a},{key:b})
+    assert v["joined_heads"] == 2 and v["complete_field"]["compared"] == 1
+    assert v["complete_field"]["methods"]["composite"]["winner"] == Fraction(1,2)
+    damaged = b.copy(); damaged[8] = "wrong"
+    assert common_career_recent_audited({key:a},{key:damaged})["exclusions"] == {"ROW_INTEGRITY":1}
+    late = sealed({"card":rr,"timing":t,"usage":"LIMITED_RECEIPT"},2,obs.isoformat())
+    assert common_career_recent_audited({key:late},{key:b})["exclusions"] == {"TIME_OR_USAGE":1}
     print("RI3_JRA_RETROSPECTIVE_REPLAY_SELF_TEST_OK")
 
 if __name__ == "__main__":
@@ -239,13 +372,15 @@ if __name__ == "__main__":
     p.add_argument("--results", type=Path)
     p.add_argument("--from-date", type=date.fromisoformat)
     p.add_argument("--through-date", type=date.fromisoformat)
+    p.add_argument("--common-career-recent", action="store_true")
     args = p.parse_args()
-    if args.cards is None and args.results is None and args.from_date is None and args.through_date is None:
+    if args.cards is None and args.results is None and args.from_date is None and args.through_date is None and not args.common_career_recent:
         self_test()
     elif args.cards is None or args.results is None:
         p.error("both private files are required")
     else:
         if args.from_date and args.through_date and args.from_date > args.through_date:
             p.error("from-date must not exceed through-date")
-        print(json.dumps(replay(json.loads(args.cards.read_text()),json.loads(args.results.read_text()),
-                                from_date=args.from_date,through_date=args.through_date),ensure_ascii=False,sort_keys=True))
+        fn = common_career_recent_replay if args.common_career_recent else replay
+        print(json.dumps(fn(json.loads(args.cards.read_text()),json.loads(args.results.read_text()),
+                            from_date=args.from_date,through_date=args.through_date),ensure_ascii=False,sort_keys=True,default=str))
