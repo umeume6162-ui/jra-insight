@@ -21,6 +21,40 @@ def complete_score_pool(scores, required):
             if all(values.get(factor) is not None for factor in required)}
 
 
+def inspect_factor_overlap(factors, required):
+    """Read-only diagnostic of observed normalized factors on identical runners.
+
+    Equality is a warning of potential duplicate evidence, not proof of causal
+    redundancy. Do not change weights, scores or eligibility; missing is not zero.
+    """
+    from fractions import Fraction
+    from itertools import combinations
+    required = tuple(required)
+    pool = complete_score_pool(factors, required)
+    normalized = {}
+    for key, row in factors.items():
+        normalized[key] = {}
+        for factor in required:
+            value = row.get(factor)
+            if value is not None:
+                value = Fraction(value)
+                if not 0 <= value <= 1:
+                    raise ValueError("normalized factors must be within [0, 1]")
+            normalized[key][factor] = value
+    pairs = {}
+    for a, b in combinations(required, 2):
+        both = equal = 0
+        for row in normalized.values():
+            x, y = row[a], row[b]
+            if x is not None and y is not None:
+                both += 1
+                equal += int(x == y)
+        pairs[(a, b)] = {"observed": both, "equal": equal,
+                         "different": both - equal,
+                         "all_equal": both > 0 and both == equal}
+    return {"declared": len(factors), "complete": len(pool), "pairs": pairs}
+
+
 def evaluate_observed_scores(scores, outcomes):
     """Evaluate frozen scores, including tied leaders and explicit missingness.
     Outcomes must cover the same declared field; no score is inferred.
@@ -408,6 +442,19 @@ def self_test():
         pass
     else:
         raise AssertionError("mismatched names accepted")
+    overlap = inspect_factor_overlap({1: {"a": Fraction(1, 2), "b": "0.5", "c": None},
+                                      2: {"a": 0, "b": 0, "c": 1},
+                                      3: {"a": None, "b": 1, "c": None}}, ("a", "b", "c"))
+    assert overlap["declared"] == 3 and overlap["complete"] == 1
+    assert overlap["pairs"][("a", "b")] == {"observed": 2, "equal": 2, "different": 0, "all_equal": True}
+    assert overlap["pairs"][("b", "c")]["all_equal"] is False
+    assert inspect_factor_overlap({1: {"a": None, "b": 0}}, ("a", "b"))["pairs"][("a", "b")]["all_equal"] is False
+    try:
+        inspect_factor_overlap({1: {"a": 2, "b": 0}}, ("a", "b"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid normalized factor accepted")
     print("RI3 shared comparison tests passed")
 
 
