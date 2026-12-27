@@ -32,7 +32,8 @@ def build(ledgers, legacy_rows, legacy_races):
                 records[key] = dict(domain=domain, race_id=race, date=row[1], number=n,
                     name=name, finish=number(runner.get("着順") or csv.get("着順")),
                     official_id=runner.get("馬ID") or runner.get("horse_id"),
-                    observed_at=row[6], source=row[5], raw=runner, legacy=None)
+                    observed_at=row[6], source=row[5], raw=runner, legacy=None,
+                    race_metadata=payload.get('race', {}), source_hash=row[8] if len(row)>8 else None)
                 counts[domain] += 1
     old = {r[0]: r for r in legacy_races}
     seen = set()
