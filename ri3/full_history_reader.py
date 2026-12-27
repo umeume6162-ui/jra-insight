@@ -6,7 +6,7 @@ import random
 from urllib.parse import quote
 from full_history_foundation import build
 from full_history_links import integrate
-from full_history_received import join_received
+from full_history_received import join_received, join_jra_prerace
 from full_history_metrics import analyze
 
 TABLES = {"RI3_JRA_RESULTS":9,"RI3_NAR_RESULTS":9,"RI3_JRA_PRERACE":9,
@@ -124,9 +124,10 @@ def summarize(data, headers=None):
                    data["全出走馬成績"],data["全レース台帳"],legacy_held_keys=legacy_held_details)
     links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
     received = join_received(result["records"],data["RI3_NAR_PRERACE"])
+    jra_cards = join_jra_prerace(result["records"],data["RI3_JRA_PRERACE"])
     from collections import Counter
     legacy_held_reason_counts=dict(Counter(legacy_held_details.values()))
-    return {"research":analyze(result["records"]),"received_links":received,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
+    return {"research":analyze(result["records"]),"received_links":received,"jra_prerace_links":jra_cards,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
             "result_races":result["race_count"],"legacy_research_only_races":len(legacy_research_rows),"legacy_held_races":legacy_held,"legacy_held_reasons":legacy_held_details,
             "legacy_held_reason_counts":legacy_held_reason_counts,
             "integration":result["counts"],
@@ -246,6 +247,7 @@ def acceptance_receipt(summary, record):
             "legacy_held_races":summary["legacy_held_races"],
             "legacy_held_reason_counts":dict(summary.get("legacy_held_reason_counts",{})),
             "legacy_held_rows_excluded":summary.get("integration",{}).get("legacy_held_rows_excluded",0),
+            "jra_prerace_link_counts":dict(summary.get("jra_prerace_links",{})),
             "conflicts":summary["conflicts"],
             "prediction_authorized":False,"writes":0,
             "official_research_saved":False}
