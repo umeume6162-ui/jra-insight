@@ -123,6 +123,29 @@ def save_research_record(row, read_rows, append_row):
         raise RuntimeError("research save readback unconfirmed")
     return "SAVED_VERIFIED"
 
+def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
+    """Bind the record to the actual input snapshot, not merely aggregate counts."""
+    import hashlib
+    from datetime import date
+    dates = []
+    for name in ("RI3_JRA_RESULTS", "RI3_NAR_RESULTS"):
+        dates.extend(date.fromisoformat(r[1]) for r in data[name])
+    # Include the legacy source window, even when some races remain held.
+    legacy_header = headers["全レース台帳"]
+    index = legacy_header.index("開催日")
+    for row in data["全レース台帳"]:
+        try:
+            dates.append(date.fromisoformat(row[index]))
+        except (ValueError, IndexError):
+            continue
+    if not dates:
+        raise ValueError("no dated result source")
+    digest = hashlib.sha256(json.dumps({"headers": headers, "data": data},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return research_record(summary, observed_at=observed_at,
+        period=f"{min(dates).isoformat()}/{max(dates).isoformat()} (source window)",
+        source_digest=digest, source_url=source_url)
+
 def persist_progress(path, event):
     # Aggregate metadata only; never store source rows or credentials.
     import tempfile
@@ -168,7 +191,14 @@ def live():
             persist_progress(progress_path, {'state': 'reading', **event})
         print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
     headers = {}
-    summary = summarize(read_all(get, progress=progress, headers=headers), headers=headers)
+    data = read_all(get, progress=progress, headers=headers)
+    summary = summarize(data, headers=headers)
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    record = prepare_snapshot_record(data, headers, summary,
+        observed_at=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(),
+        source_url='https://docs.google.com/spreadsheets/d/' + os.environ['JRA_SHEET_ID'] + '/edit')
+    summary['prepared_research_id'] = record[0]
     print(json.dumps(summary,ensure_ascii=False))
     if progress_path:
         persist_progress(progress_path, {'state': 'read_and_summary_complete', 'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
