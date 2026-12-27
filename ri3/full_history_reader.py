@@ -107,6 +107,7 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
 def summarize(data, headers=None):
     legacy_research_rows = []
     legacy_held = 0
+    legacy_held_details = {}
     if headers is not None:
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -116,15 +117,19 @@ def summarize(data, headers=None):
         candidates, _, held = inherited_plan(
             [headers['全レース台帳']] + data['全レース台帳'],
             [headers['全出走馬成績']] + data['全出走馬成績'],
-            existing, now.date(), now.isoformat())
+            existing, now.date(), now.isoformat(), held_details=legacy_held_details)
         legacy_research_rows = list(candidates.values())
         legacy_held = len(held)
     result = build({"JRA":data["RI3_JRA_RESULTS"] + legacy_research_rows,"NAR":data["RI3_NAR_RESULTS"]},
                    data["全出走馬成績"],data["全レース台帳"])
     links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
     received = join_received(result["records"],data["RI3_NAR_PRERACE"])
+    from collections import Counter
+    legacy_held_reason_counts=dict(Counter(legacy_held_details.values()))
     return {"research":analyze(result["records"]),"received_links":received,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
-            "result_races":result["race_count"],"legacy_research_only_races":len(legacy_research_rows),"legacy_held_races":legacy_held,"integration":result["counts"],
+            "result_races":result["race_count"],"legacy_research_only_races":len(legacy_research_rows),"legacy_held_races":legacy_held,"legacy_held_reasons":legacy_held_details,
+            "legacy_held_reason_counts":legacy_held_reason_counts,
+            "integration":result["counts"],
             "conflicts":len(result["conflicts"]),"prediction_authorized":False,
             "masters_and_prerace_integrated":False}
 
@@ -239,6 +244,7 @@ def acceptance_receipt(summary, record):
             "source_rows":dict(summary["source_rows"]),
             "result_races":summary["result_races"],
             "legacy_held_races":summary["legacy_held_races"],
+            "legacy_held_reason_counts":dict(summary.get("legacy_held_reason_counts",{})),
             "conflicts":summary["conflicts"],
             "prediction_authorized":False,"writes":0,
             "official_research_saved":False}
