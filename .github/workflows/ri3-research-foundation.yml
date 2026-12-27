@@ -19,6 +19,7 @@ jobs:
       - run: python ri3/full_history_foundation.py
       - run: python ri3/full_history_links.py
       - run: python ri3/full_history_received.py
+      - run: python ri3/full_history_metrics.py
       - run: python ri3/full_history_reader.py self-test
   private-read:
     needs: test
