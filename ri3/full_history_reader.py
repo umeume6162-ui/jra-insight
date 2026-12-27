@@ -104,7 +104,7 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
         data[name] = rows
     return data
 
-def summarize(data, headers=None):
+def summarize(data, headers=None, *, private_details=False):
     legacy_research_rows = []
     legacy_held = 0
     legacy_held_details = {}
@@ -127,7 +127,7 @@ def summarize(data, headers=None):
     jra_cards = join_jra_prerace(result["records"],data["RI3_JRA_PRERACE"])
     from collections import Counter
     legacy_held_reason_counts=dict(Counter(legacy_held_details.values()))
-    return {"research":analyze(result["records"]),"received_links":received,"jra_prerace_links":jra_cards,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
+    return {"research":analyze(result["records"], private_details=private_details),"received_links":received,"jra_prerace_links":jra_cards,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
             "result_races":result["race_count"],"legacy_research_only_races":len(legacy_research_rows),"legacy_held_races":legacy_held,"legacy_held_reasons":legacy_held_details,
             "legacy_held_reason_counts":legacy_held_reason_counts,
             "integration":result["counts"],
@@ -182,8 +182,8 @@ def save_research_record(row, read_rows, append_row):
         raise RuntimeError("research save readback unconfirmed")
     return "SAVED_VERIFIED"
 
-def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
-    """Bind the record to the actual input snapshot, not merely aggregate counts."""
+def snapshot_identity(data, headers):
+    """Identify the full source window and content without publishing rows."""
     import hashlib
     from datetime import date
     dates = []
@@ -201,9 +201,107 @@ def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
         raise ValueError("no dated result source")
     digest = hashlib.sha256(json.dumps({"headers": headers, "data": data},
         ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return research_record(summary, observed_at=observed_at,
-        period=f"{min(dates).isoformat()}/{max(dates).isoformat()} (source window)",
+    return f"{min(dates).isoformat()}/{max(dates).isoformat()} (source window)", digest
+
+def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
+    """Bind the record to the actual input snapshot, not merely aggregate counts."""
+    period, digest = snapshot_identity(data, headers)
+    return research_record(summary, observed_at=observed_at, period=period,
         source_digest=digest, source_url=source_url)
+
+FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生産者名",
+                "frame":"枠","jockey_label":"騎手名","trainer_label":"調教師名"}
+
+def factor_research_records(summary, factor, *, observed_at, period, source_digest,
+                            source_url, detail_units=30000):
+    """Private deterministic A:M candidates, one theme across every condition.
+
+    Partition by cell capacity, not a limit on population or group count.
+    A returned partition is not a completed theme or a saved record.
+    Names are descriptive source labels, not official cross-horse IDs.
+    """
+    import hashlib
+    import re
+    from datetime import datetime
+    if (factor not in FACTOR_NAMES or not re.fullmatch(r"[0-9a-f]{64}",source_digest)
+        or not period or datetime.fromisoformat(observed_at).utcoffset() is None
+        or not isinstance(detail_units,int) or not 1<=detail_units<=30000
+        or summary.get("prediction_authorized") is not False):
+        raise ValueError("invalid private factor record request")
+    profile=summary["research"]["factor_profiles"]
+    groups=[g for g in profile["private_condition_groups"] if g["factor"]==factor]
+    if not groups:
+        return []
+    coverage=profile["coverage"][factor]
+    if (len(groups)!=coverage["condition_groups"]
+            or sum(g["observed"]["n"] for g in groups)!=coverage["observations"]
+            or sum(g["observed"]["top3"] for g in groups)!=coverage["top3"]):
+        raise ValueError("factor detail coverage mismatch")
+    def canonical(obj):
+        return json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+    def units(text):
+        return len(text.encode("utf-16-le"))//2
+    parts=[]
+    current=[]
+    used=2
+    for g in groups:
+        size=units(canonical(g))+1
+        if size+2>detail_units:
+            raise ValueError("single condition exceeds cell partition capacity")
+        if current and used+size>detail_units:
+            parts.append(current)
+            current=[]
+            used=2
+        current.append(g)
+        used+=size
+    if current:
+        parts.append(current)
+    common={"schema":"ri3.private.factor-exploration.v1","factor":factor,
+        "source_snapshot_sha256":source_digest,"source_rows":summary["source_rows"],
+        "source_result_races":summary["result_races"],"source_window":period,
+        "legacy_held_races":summary.get("legacy_held_races",0),
+        "all_condition_groups":len(groups),"all_factor_observations":coverage["observations"],
+        "missing_factor_or_outcome":profile["missing"].get(factor,0),
+        "pedigree_label_conflicts":profile["pedigree_conflicts"].get(factor,0),
+        "partition_count":len(parts),"prediction_authorized":False,
+        "fixed_weight_authorized":False,"identity_resolution":False,
+        "comparison":"Other labels in same explicit domain/track/surface/distance/going; good-going reference for same label/track/surface/distance when available. Unknown condition has no matched comparison. Unadjusted, no causal inference. Rates are 0-1; unknown is null."}
+    output=[]
+    cursor=0
+    for i,part in enumerate(parts,1):
+        n=sum(g["observed"]["n"] for g in part)
+        detail={**common,"partition":i,"group_start":cursor+1,
+                "group_end":cursor+len(part),"partition_observations":n,
+                "conditions":part}
+        cursor+=len(part)
+        evidence=canonical(detail)
+        record_id="RI3-RESEARCH-"+hashlib.sha256(("RI3-factor-v1|"+evidence).encode()).hexdigest()
+        row=[record_id,observed_at,"",f"全期間事後探索・{FACTOR_NAMES[factor]} ({i}/{len(parts)})",
+            "同一競走条件におけるラベル別の好走・凡走傾向を探索",evidence,
+            "事後記述・比較未補正・固定評価未採用（母数と反例は確認事実）",
+            "少数例・欠損・相違を保留し、独立期間で再検証",
+            source_url,period,f"{n}走（当区分）／{coverage['observations']}走（全対象）",
+            "全区分のID・保存・独立再読を確認し、別期間で検証",record_id]
+        if any(units(str(v))>45000 for v in row):
+            raise ValueError("factor record exceeds safe cell size")
+        output.append(row)
+    if cursor!=len(groups):
+        raise RuntimeError("factor partition coverage mismatch")
+    return output
+
+def prepare_factor_records(get, *, batch_get, progress, observed_at, source_url, factor):
+    """Formal private research task only; same full-period read and source gates.
+
+    Caller checks existing research IDs and saves with the existing exclusive
+    research writer. Does not write, run a task, or authorize a prediction.
+    Never call from the public workflow or print private candidates.
+    """
+    headers={}
+    data=read_all(get,progress=progress,headers=headers,batch_get=batch_get)
+    summary=summarize(data,headers=headers,private_details=True)
+    period,digest=snapshot_identity(data,headers)
+    return factor_research_records(summary,factor,observed_at=observed_at,
+        period=period,source_digest=digest,source_url=source_url)
 
 def persist_progress(path, event):
     # Aggregate metadata only; never store source rows or credentials.
@@ -395,6 +493,33 @@ def self_test():
     assert receipt["writes"]==0 and not receipt["official_research_saved"]
     assert receipt["legacy_held_rows_excluded"] == 0
     assert receipt["nar_received_link_counts"] == {}
+    # Synthetic private factor records: all groups preserved across partitions,
+    # same snapshot gives identical IDs, no detail crosses the public receipt.
+    from full_history_metrics import factor_profiles
+    cases={}
+    for i in range(6):
+        cases[i]={"domain":"NAR","race_id":f"test{i}","date":"2026-01-01",
+          "raw":{"csv":{"父馬名":"PRIVATE_TEST_"+str(i)}},"finish":i+1}
+    profile=factor_profiles(cases,private_details=True)
+    private={**sample,"source_rows":{"T":6},"research":{"factor_profiles":profile}}
+    fargs=dict(period=args["period"],source_digest=args["source_digest"],source_url=args["source_url"],
+               detail_units=1500)
+    rows=factor_research_records(private,"sire",observed_at="2026-01-03T00:00:00+09:00",**fargs)
+    again=factor_research_records(private,"sire",observed_at="2026-01-04T00:00:00+09:00",**fargs)
+    assert len(rows)>1 and [v[0] for v in rows]==[v[0] for v in again]
+    pieces=[json.loads(v[5]) for v in rows]
+    assert sum(len(p["conditions"]) for p in pieces)==6
+    assert sum(p["partition_observations"] for p in pieces)==6
+    assert pieces[0]["group_start"]==1 and pieces[-1]["group_end"]==6
+    assert all(p["partition_count"]==len(rows) and not p["prediction_authorized"] for p in pieces)
+    assert factor_research_records(private,"dam",observed_at="2026-01-03T00:00:00+09:00",**fargs)==[]
+    public=acceptance_receipt({**private,"legacy_held_races":0,"conflicts":0},first)
+    assert "PRIVATE_TEST" not in json.dumps(public)
+    saved=[RESEARCH_HEADER.copy()]
+    for row in rows:
+        assert save_research_record(row,lambda:saved,saved.append)=="SAVED_VERIFIED"
+    for row in again:
+        assert save_research_record(row,lambda:saved,saved.append)=="ALREADY_PRESENT_VERIFIED"
     nar_receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":0,
         "conflicts":0,"received_links":{"audited_receipts":1,"joined":2}},first)
     assert nar_receipt["nar_received_link_counts"] == {"audited_receipts":1,"joined":2}
