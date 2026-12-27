@@ -1,6 +1,8 @@
 """Private read-only Sheets adapter; output aggregate counts only."""
 import json
 import os
+import time
+import random
 from urllib.parse import quote
 from full_history_foundation import build
 from full_history_links import integrate
@@ -62,10 +64,18 @@ def live():
     session = AuthorizedSession(credentials)
     base = "https://sheets.googleapis.com/v4/spreadsheets/"+os.environ["JRA_SHEET_ID"]
     def get(path,params):
-        response = session.get(base+path,params=params,timeout=60)
-        if response.status_code != 200:
-            raise RuntimeError("Sheets read failed: "+str(response.status_code))
-        return response.json()
+        # Pace requests across the shared service-account quota.
+        for attempt in range(7):
+            time.sleep(1.25)
+            response = session.get(base+path,params=params,timeout=60)
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code not in (429,500,502,503,504) or attempt == 6:
+                raise RuntimeError("Sheets read failed: "+str(response.status_code))
+            retry = response.headers.get("Retry-After","")
+            delay = max(2**attempt, int(retry) if retry.isdecimal() else 0)
+            time.sleep(delay + random.random())
+        raise RuntimeError("unreachable")
     print(json.dumps(summarize(read_all(get)),ensure_ascii=False))
 
 def self_test():
