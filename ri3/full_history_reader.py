@@ -157,20 +157,22 @@ def save_research_record(row, read_rows, append_row):
     """
     if len(row) != 13 or not row[0].startswith("RI3-RESEARCH-") or row[0] != row[12]:
         raise ValueError("invalid research record")
-    def find():
+    def find(*, exact=False):
         rows = read_rows()
         if not rows or rows[0] != RESEARCH_HEADER:
             raise ValueError("research header mismatch")
         matches = [r for r in rows[1:] if r and r[0] == row[0]]
         if len(matches) > 1:
             raise ValueError("duplicate research ID")
-        if matches and (matches[0][:1] + matches[0][2:] != row[:1] + row[2:]):
-            raise ValueError("research ID content conflict")
+        if matches:
+            same = (matches[0] == row) if exact else (matches[0][:1] + matches[0][2:] == row[:1] + row[2:])
+            if not same:
+                raise ValueError("research ID content conflict")
         return bool(matches)
     if find():
         return "ALREADY_PRESENT_VERIFIED"
     append_row(list(row))
-    if not find():
+    if not find(exact=True):
         raise RuntimeError("research save readback unconfirmed")
     return "SAVED_VERIFIED"
 
@@ -214,6 +216,33 @@ def persist_progress(path, event):
         if os.path.exists(temp):
             os.unlink(temp)
 
+def prepare_read_only(get, *, batch_get, progress, observed_at, source_url):
+    """Return an A:M candidate and aggregate receipt inside the caller process.
+    
+    Only the authorized official research task may use the candidate with its
+    existing private research writer. This function never writes to Sheets,
+    emits raw data or authorizes prediction. Public CI must use only receipt.
+    """
+    headers = {}
+    data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
+    summary = summarize(data, headers=headers)
+    record = prepare_snapshot_record(data, headers, summary,
+        observed_at=observed_at, source_url=source_url)
+    return record, acceptance_receipt(summary, record)
+
+def acceptance_receipt(summary, record):
+    """Explicit public-CI allowlist: no research values, labels or source URL."""
+    if summary.get("prediction_authorized") is not False:
+        raise ValueError("retrospective summary required")
+    return {"status":"RI3_READ_ONLY_CANDIDATE_PREPARED",
+            "prepared_research_id":record[0],
+            "source_rows":dict(summary["source_rows"]),
+            "result_races":summary["result_races"],
+            "legacy_held_races":summary["legacy_held_races"],
+            "conflicts":summary["conflicts"],
+            "prediction_authorized":False,"writes":0,
+            "official_research_saved":False}
+
 def live():
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
@@ -244,28 +273,30 @@ def live():
             persist_progress(progress_path, {'state': 'reading', **event})
         # Coverage is retained in the artifact; avoid repeating it in the log.
         print(json.dumps({'read_progress': {k:v for k,v in event.items() if k!="table_coverage"}}, ensure_ascii=False), file=sys.stderr, flush=True)
-    headers = {}
     def batch_get(areas):
         result = get('/values:batchGet', {'ranges': areas, 'valueRenderOption': 'FORMATTED_VALUE'})
         return result['valueRanges']
-    try:
-        data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
-    except Exception as exc:
-        if progress_path:
-            persist_progress(progress_path, {'state':'read_incomplete', **latest,
-                                             'error_type':type(exc).__name__})
-        raise
-    summary = summarize(data, headers=headers)
     from datetime import datetime
     from zoneinfo import ZoneInfo
-    record = prepare_snapshot_record(data, headers, summary,
-        observed_at=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(),
-        source_url='https://docs.google.com/spreadsheets/d/' + os.environ['JRA_SHEET_ID'] + '/edit')
-    summary['prepared_research_id'] = record[0]
-    print(json.dumps(summary,ensure_ascii=False))
+    try:
+        # The public repository's Actions job discards the private candidate.
+        # It must not publish the research row or detailed summary as an artifact.
+        _, receipt = prepare_read_only(get, batch_get=batch_get, progress=progress,
+            observed_at=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(),
+            source_url='https://docs.google.com/spreadsheets/d/' + os.environ['JRA_SHEET_ID'] + '/edit')
+    except Exception as exc:
+        if progress_path:
+            persist_progress(progress_path, {'state':'read_or_summary_incomplete', **latest,
+                                             'error_type':type(exc).__name__})
+        # Unexpected parser errors can contain cell values. Do not log them
+        # verbatim in the public repository.
+        reason=str(exc)
+        import re
+        safe_reason=reason if re.fullmatch(r"Sheets read failed: [1-5][0-9]{2}",reason) else type(exc).__name__
+        raise RuntimeError("RI3 read-only candidate incomplete: "+safe_reason) from None
+    print(json.dumps(receipt,ensure_ascii=False))
     if progress_path:
-        persist_progress(progress_path, {'state': 'read_and_summary_complete', **latest,
-                                        'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
+        persist_progress(progress_path, {'state':'read_and_summary_complete', **latest, **receipt})
 
 def self_test():
     from urllib.parse import unquote
@@ -331,6 +362,31 @@ def self_test():
     assert save_research_record(first, read, stored.append) == 'SAVED_VERIFIED'
     assert save_research_record(second, read, stored.append) == 'ALREADY_PRESENT_VERIFIED'
     assert len(stored) == 2
+    # New writes require exact A:M readback, while an already-present,
+    # identical deterministic ID preserves its original observation time.
+    wrong_time=[RESEARCH_HEADER.copy()]
+    def alter_time(row):
+        row[1]="unexpected time"
+        wrong_time.append(row)
+    try:
+        save_research_record(first,lambda:wrong_time,alter_time)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("altered observation time accepted on new write")
+    try:
+        save_research_record(first,lambda:[RESEARCH_HEADER.copy()],lambda row:None)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("missing readback accepted")
+    receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":0,
+        "conflicts":0,"research":{"private":"synthetic sensitive research values"}},first)
+    assert receipt["writes"]==0 and not receipt["official_research_saved"]
+    assert receipt["prepared_research_id"]==first[0]
+    assert "synthetic sensitive" not in json.dumps(receipt)
+    assert args["source_url"] not in json.dumps(receipt)
+    assert first[5] not in json.dumps(receipt)
     conflict = first.copy()
     conflict[5] = 'changed'
     try:
