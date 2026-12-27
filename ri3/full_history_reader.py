@@ -77,6 +77,26 @@ def summarize(data, headers=None):
             "conflicts":len(result["conflicts"]),"prediction_authorized":False,
             "masters_and_prerace_integrated":False}
 
+def research_record(summary, *, observed_at, period, source_digest, source_url):
+    """Prepare an A:M research record; no write authority or prediction adoption."""
+    import hashlib
+    import re
+    if not re.fullmatch(r"[0-9a-f]{64}", source_digest) or not period or not observed_at:
+        raise ValueError("research provenance required")
+    if summary.get("prediction_authorized") is not False:
+        raise ValueError("retrospective summary required")
+    canonical = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    key = hashlib.sha256(("RI3-retrospective-v1|" + source_digest + "|" + period + "|" + canonical).encode()).hexdigest()
+    record_id = "RI3-RESEARCH-" + key
+    row = [record_id, observed_at, "", "全期間事後研究・探索集計",
+           "条件別の好走傾向を探索する", canonical,
+           "探索研究・固定評価未採用", "独立検証後に採否判定",
+           source_url, period, str(summary["result_races"]) + "R",
+           "次回研究で適用条件・反例・時点を確認", record_id]
+    if any(len(str(v)) > 45000 for v in row):
+        raise ValueError("research record exceeds safe cell size; partition required")
+    return row
+
 def persist_progress(path, event):
     # Aggregate metadata only; never store source rows or credentials.
     import tempfile
@@ -145,6 +165,11 @@ def self_test():
     assert events[-1]['processed_grid_rows'] == 5
     assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
     assert len(data)==len(TABLES)
+    sample = {"prediction_authorized": False, "result_races": 2}
+    args = dict(period="2026-01-01/2026-01-02", source_digest="a"*64, source_url="https://www.jra.go.jp/")
+    first = research_record(sample, observed_at="2026-01-03", **args)
+    second = research_record(sample, observed_at="2026-01-04", **args)
+    assert len(first) == 13 and first[0] == second[0] == first[12]
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as directory:
