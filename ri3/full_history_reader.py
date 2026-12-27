@@ -61,6 +61,23 @@ def summarize(data):
             "conflicts":len(result["conflicts"]),"prediction_authorized":False,
             "masters_and_prerace_integrated":False}
 
+def persist_progress(path, event):
+    # Aggregate metadata only; never store source rows or credentials.
+    import tempfile
+    from pathlib import Path
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".progress-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(event, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
 def live():
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
@@ -82,10 +99,16 @@ def live():
             delay = max(2**attempt, int(retry) if retry.isdecimal() else 0)
             time.sleep(delay + random.random())
         raise RuntimeError("unreachable")
+    progress_path = os.environ.get('RI3_READ_PROGRESS_PATH')
     def progress(event):
         import sys
+        if progress_path:
+            persist_progress(progress_path, {'state': 'reading', **event})
         print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
-    print(json.dumps(summarize(read_all(get, progress=progress)),ensure_ascii=False))
+    summary = summarize(read_all(get, progress=progress))
+    print(json.dumps(summary,ensure_ascii=False))
+    if progress_path:
+        persist_progress(progress_path, {'state': 'read_and_summary_complete', 'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
 
 def self_test():
     from urllib.parse import unquote
@@ -105,6 +128,13 @@ def self_test():
     assert events[-1]['processed_grid_rows'] == 5
     assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
     assert len(data)==len(TABLES)
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'progress.json'
+        persist_progress(path, events[0])
+        persist_progress(path, events[-1])
+        assert json.loads(path.read_text(encoding='utf-8')) == events[-1]
 
 if __name__ == "__main__":
     import sys
