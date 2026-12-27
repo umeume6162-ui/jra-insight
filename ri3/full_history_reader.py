@@ -121,7 +121,7 @@ def summarize(data, headers=None):
         legacy_research_rows = list(candidates.values())
         legacy_held = len(held)
     result = build({"JRA":data["RI3_JRA_RESULTS"] + legacy_research_rows,"NAR":data["RI3_NAR_RESULTS"]},
-                   data["全出走馬成績"],data["全レース台帳"])
+                   data["全出走馬成績"],data["全レース台帳"],legacy_held_keys=legacy_held_details)
     links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
     received = join_received(result["records"],data["RI3_NAR_PRERACE"])
     from collections import Counter
@@ -245,6 +245,7 @@ def acceptance_receipt(summary, record):
             "result_races":summary["result_races"],
             "legacy_held_races":summary["legacy_held_races"],
             "legacy_held_reason_counts":dict(summary.get("legacy_held_reason_counts",{})),
+            "legacy_held_rows_excluded":summary.get("integration",{}).get("legacy_held_rows_excluded",0),
             "conflicts":summary["conflicts"],
             "prediction_authorized":False,"writes":0,
             "official_research_saved":False}
@@ -389,6 +390,13 @@ def self_test():
     receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":0,
         "conflicts":0,"research":{"private":"synthetic sensitive research values"}},first)
     assert receipt["writes"]==0 and not receipt["official_research_saved"]
+    assert receipt["legacy_held_rows_excluded"] == 0
+    held_receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":1,
+        "legacy_held_reason_counts":{"OFFICIAL_RUNNER_IDENTITY_OR_FINISH_MISMATCH":1},
+        "legacy_held_reasons":{"private-race-key":"OFFICIAL_RUNNER_IDENTITY_OR_FINISH_MISMATCH"},
+        "integration":{"legacy_held_rows_excluded":2},"conflicts":0},first)
+    assert held_receipt["legacy_held_rows_excluded"] == 2
+    assert "private-race-key" not in json.dumps(held_receipt)
     assert receipt["prepared_research_id"]==first[0]
     assert "synthetic sensitive" not in json.dumps(receipt)
     assert args["source_url"] not in json.dumps(receipt)
