@@ -97,3 +97,7 @@
 2026-12-28 JST: bounded horse ID enrichment request for existing official result; original race/runner identity, source, observation and count retained. This is an intake request, not a receipt.
 
 - 2026-11-23-TOKYO-09: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202605060920261123%2F25
+
+2026-12-28 JST: one reviewed horse ID enrichment request; existing official result, all runner identities and original observation preserved. Not a receipt.
+
+- 2026-11-23-TOKYO-08: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060820261123%2F91
