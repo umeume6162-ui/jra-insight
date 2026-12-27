@@ -3,22 +3,41 @@ import json
 from collections import Counter
 from full_history_foundation import norm, number
 
+def nar_receipt_validator():
+    """Reuse the existing NAR intake gate without opening new source connections."""
+    import sys
+    from pathlib import Path
+    nar_dir = str(Path(__file__).resolve().parent / "nar")
+    sys.path.insert(0, nar_dir)
+    try:
+        from owner_prerace import check_prerace
+    finally:
+        sys.path.pop(0)
+    return check_prerace
+
 def join_received(records, rows):
     counts = Counter()
-    seen = set()
+    check = nar_receipt_validator()
+    frequencies = Counter(row[0] for row in rows if row)
     for row in rows:
-        obj = json.loads(row[7])
-        payload = obj.get("capture", {}).get("payload", {})
-        if payload.get("race_id") != row[0] or not payload.get("roster_complete"):
+        counts["receipt_rows"] += 1
+        # Do not choose an arbitrary first copy when the same race occurs twice.
+        if not row or frequencies[row[0]] != 1:
+            counts["duplicate_or_empty_receipts"] += 1
+            continue
+        try:
+            if not all(isinstance(value, str) for value in row):
+                raise ValueError("invalid cell type")
+            check(row)
+            obj = json.loads(row[7])
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             counts["unusable_races"] += 1
             continue
-        for runner in payload.get("runners", []):
+        payload = obj["capture"]["payload"]
+        counts["audited_receipts"] += 1
+        for runner in payload["runners"]:
             counts["received_runners"] += 1
             key = (row[0], number(runner.get("馬番")))
-            if key in seen:
-                counts["duplicate_received"] += 1
-                continue
-            seen.add(key)
             target = records.get(key)
             if target is None:
                 counts["no_result"] += 1
@@ -26,7 +45,12 @@ def join_received(records, rows):
             if target["domain"] != "NAR" or norm(runner.get("馬名")) != target["name"]:
                 counts["identity_conflict"] += 1
                 continue
-            target["received_retrospective"] = {"raw":runner,"source":row[5],"observed_at":row[6],"banei":payload.get("banei"),"prediction_authorized":False}
+            target["received_retrospective"] = {
+                "raw":runner,"source":row[5],"observed_at":row[6],
+                "source_hash":row[8],"banei":row[2]=="03",
+                "usage":"RETROSPECTIVE_OWNER_RECEIPT_ONLY",
+                "direct_provider_acquisition_proven":False,
+                "prediction_authorized":False}
             counts["joined"] += 1
             if all(runner.get(k) for k in ("父馬名","母馬名","母父馬名")):
                 counts["pedigree_complete"] += 1
@@ -74,11 +98,73 @@ def join_jra_prerace(records, rows):
     return dict(counts)
 
 def self_test():
-    records = {("r",1):{"domain":"NAR","name":"馬"}}
-    obj = {"capture":{"payload":{"race_id":"r","roster_complete":True,"runners":[{"馬番":"1","馬名":"馬","父馬名":"父","母馬名":"母","母父馬名":"母父"}]}}}
-    row = ["r","","","","","source","time",json.dumps(obj)]
-    assert join_received(records,[row])["pedigree_complete"] == 1
-    assert not records[("r",1)]["received_retrospective"]["prediction_authorized"]
+    # Offline synthetic approved-receipt-shaped row; no actual provider archive.
+    import hashlib
+    check = nar_receipt_validator()
+    import owner_prerace as gate
+    from csv_intake import HEADERS
+    from unittest.mock import patch
+    approval = "SYNTHETIC_TEST_ONLY"
+    day = "2099-01-02"
+    name, sha, observed, source, receipt = ("209901_1234567890_race.zip",
+        "a"*64,"2099-01-01T12:00:00+09:00","https://www.keiba.go.jp/test","TEST")
+    with patch.dict(gate.APPROVAL_IDENTITIES,{approval:(name,sha,observed,source,receipt)},clear=True), \
+         patch.dict(gate.NAR_PRERACE_SCOPES,{approval:{day:(1,1)}},clear=True):
+        key = f"NAR|{day}|20|01"
+        compact_day = day.replace("-", "")
+        race = [""]*66
+        race[:3] = ["大井",compact_day,"1"]
+        race[26] = "1"
+        horse = [""]*36
+        horse[:3] = ["大井",compact_day,"1"]
+        horse[5:7] = ["1","TEST NAR"]
+        runner = dict(zip(HEADERS["horselist"],horse))
+        runner.update({"父馬名":"父","母馬名":"母","母父馬名":"母父"})
+        payload = {"race_id":key,"archive_filename":name,"archive_sha256":sha,
+            "received_at":observed,"provenance":"local_archive_receipt",
+            "race":dict(zip(HEADERS["racelist"],race)),"runners":[runner],
+            "paybacks":[],"result_fields_present":False,"roster_complete":True,
+            "banei":False,"official_finality_proven":False,"prerace_observation_proven":False}
+        def encoded(data):
+            return json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+        def digest(value):
+            return hashlib.sha256(value.encode()).hexdigest()
+        obj = {"race_id":key,"owner_receipt":receipt,"acceptance_approval":approval,
+            "direct_provider_acquisition_proven":False,"research_eligible":False,
+            "provenance":"owner_attested_prior_day_receipt",
+            "capture":{"payload":payload,"sha256":digest(encoded(payload))},
+            "runners":[{"horse_number":1,"horse_name":"TEST NAR"}]}
+        payload_text = encoded(obj)
+        row = [key,day,"20","1","1",source,observed,payload_text,digest(payload_text)]
+        assert check(row) == key
+        target = {"domain":"NAR","name":"TESTNAR"}
+        records = {(key,1):dict(target)}
+        assert join_received(records,[row])["pedigree_complete"] == 1
+        link = records[(key,1)]["received_retrospective"]
+        assert link["source_hash"] == row[8] and not link["prediction_authorized"]
+        assert not link["direct_provider_acquisition_proven"]
+        assert link["usage"] == "RETROSPECTIVE_OWNER_RECEIPT_ONLY"
+        for changed, reason in (({"name":"OTHER"},"identity_conflict"),
+                                ({"domain":"JRA"},"identity_conflict")):
+            records = {(key,1):{**target,**changed}}
+            assert join_received(records,[row])[reason] == 1
+            assert "received_retrospective" not in records[(key,1)]
+        records = {(key,1):dict(target)}
+        assert join_received(records,[row,row])["duplicate_or_empty_receipts"] == 2
+        bad = row.copy(); bad[8] = "0"*64
+        assert join_received(records,[bad])["unusable_races"] == 1
+        from copy import deepcopy
+        for update in ({"research_eligible":True},{"acceptance_approval":"unknown"},
+                       {"direct_provider_acquisition_proven":True}):
+            invalid_obj = {**obj,**update}
+            bad = row.copy(); bad[7] = encoded(invalid_obj); bad[8] = digest(bad[7])
+            assert join_received(records,[bad])["unusable_races"] == 1
+        invalid_obj = deepcopy(obj)
+        invalid_obj["capture"]["payload"]["runners"][0]["馬名"] = "ALTERED"
+        bad = row.copy(); bad[7] = encoded(invalid_obj); bad[8] = digest(bad[7])
+        assert join_received(records,[bad])["unusable_races"] == 1
+        assert join_received({},[row])["no_result"] == 1
+        assert "received_retrospective" not in records[(key,1)]
     from datetime import datetime
     from jra_prerace import SAMPLE, TZ, card_identity, time_gate
     from jra_prerace_ledger import row_for
