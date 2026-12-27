@@ -1,0 +1,21 @@
+name: RI3 research foundation
+on:
+  pull_request:
+    paths:
+      - 'ri3/full_history_*.py'
+      - '.github/workflows/ri3-research-foundation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python ri3/full_history_foundation.py
+      - run: python ri3/full_history_links.py
+      - run: python ri3/full_history_reader.py self-test
