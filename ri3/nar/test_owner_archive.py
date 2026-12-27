@@ -111,6 +111,61 @@ class OwnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"owner receipt mismatch"):
                 a.check_owner_row(future)
 
+    def test_daily_completed_results_real_zip(self):
+        period = "20261227"
+        name = period + "_1798350000_race.zip"
+        data = {kind: [] for kind in HEADERS}
+        def add(kind, number, **fields):
+            values = dict.fromkeys(HEADERS[kind], "") | {
+                "競馬場":"水沢", "競走年月日":period, "レース番号":str(number)} | fields
+            data[kind].append([values[h] for h in HEADERS[kind]])
+        for number in (1, 2, 3):
+            add("racelist", number, 頭数="2", レース名="TEST", 発走時刻="1200")
+            add("horselist", number, 馬番="1", 馬名="甲", 着順="1" if number != 2 else "")
+            add("horselist", number, 馬番="2", 馬名="乙", 着順="2" if number != 2 else "")
+            if number == 1:
+                add("payback", number, レース名="TEST", 単勝組番="1", **{"単勝払戻金（円）":"100"})
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+            for kind, rows in data.items():
+                contents = io.StringIO(newline="")
+                writer = csv.writer(contents)
+                writer.writerow(HEADERS[kind])
+                writer.writerows(rows)
+                archive.writestr(period + "_" + kind + ".csv", contents.getvalue().encode("utf-8-sig"))
+        raw = out.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        daily = {"receipt":"DAILY-FIXTURE", "filename":name,
+                 "observed_at":"2026-12-27T21:00:00+09:00",
+                 "source_url":"https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop"}
+        def validate(receipt):
+            return a.validate_receipts({"schema":"ri3.nar.owner-archive-receipts.v1",
+                       "receipts":{**a.load_receipts(),digest:receipt}})
+        approved = validate(daily)
+        self.assertIn(digest, validate(dict(daily, source_url=daily["source_url"]+"?vm=r")))
+        for bad in (dict(daily, source_url=a.SOURCE),
+                    dict(daily, observed_at="2026-12-26T21:00:00+09:00"),
+                    dict(daily, source_url=daily["source_url"]+"?unknown=1")):
+            with self.assertRaises(ValueError):
+                validate(bad)
+        with patch.object(a,"load_receipts",return_value=approved):
+            rows, held = a.build_rows(name, raw, digest)
+            self.assertEqual((len(rows),held),(1,2))
+            self.assertEqual(a.check_owner_row(rows[0]),rows[0][0])
+            self.assertEqual(rows[0][5],daily["source_url"])
+            self.assertIs(json.loads(rows[0][7])["direct_provider_acquisition_proven"],False)
+            wrong = rows[0].copy()
+            wrong[0] = wrong[0].replace("2026-12-27","2026-12-26")
+            wrong[1] = "2026-12-26"
+            payload = json.loads(wrong[7])
+            payload["race_id"] = wrong[0]
+            for info in [payload["race"], *payload["paybacks"], *(r["csv"] for r in payload["runners"])]:
+                info["競走年月日"] = "20261226"
+            wrong[7] = json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            wrong[8] = hashlib.sha256(wrong[7].encode()).hexdigest()
+            with self.assertRaisesRegex(ValueError,"daily archive row date mismatch"):
+                a.check_owner_row(wrong)
+
     def test_multiple_receipts_and_validation(self):
         legacy = a.receipt_for(a.APPROVED_SHA)
         self.assertEqual(legacy["receipt"],"RI3-20261221-NAR-OWNER-PROVENANCE")

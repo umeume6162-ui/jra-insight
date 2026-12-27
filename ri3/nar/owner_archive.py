@@ -35,8 +35,16 @@ def validate_receipts(manifest):
             raise ValueError("owner archive receipt must use canonical JST")
         url = urlsplit(receipt["source_url"])
         query = parse_qs(url.query, strict_parsing=True)
-        if (url.scheme != "https" or url.netloc != "www.keiba.go.jp" or url.fragment
-                or url.path != "/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop"
+        if url.scheme != "https" or url.netloc != "www.keiba.go.jp" or url.fragment:
+            raise ValueError("invalid official archive source")
+        if len(period) == 8:
+            # The official daily download is a distinct, interactive source.
+            # The receipt timestamp is local availability, not provider capture proof.
+            if (url.path != "/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop"
+                    or query not in ({}, {"vm":["r"]})
+                    or period > observed.strftime("%Y%m%d")):
+                raise ValueError("invalid daily archive source or date")
+        elif (url.path != "/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop"
                 or query != {"k_year":[period[:4]], "k_month":[str(int(period[4:6]))]}):
             raise ValueError("invalid official archive source")
         seen.add(receipt["receipt"])
@@ -86,6 +94,9 @@ def check_owner_row(row):
             or row[5] != receipt["source_url"] or row[6] != receipt["observed_at"] or row[1] > receipt["observed_at"][:10]
             or len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
+    period = receipt["filename"].split("_", 1)[0]
+    if len(period) == 8 and row[1].replace("-", "") != period:
+        raise ValueError("daily archive row date mismatch")
     race = data["race"]
     def identity(csv):
         return (TRACKS.get(csv["競馬場"]) == row[2]
