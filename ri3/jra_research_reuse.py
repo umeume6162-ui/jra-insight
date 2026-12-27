@@ -164,6 +164,59 @@ def build_context(rows, league, snapshot_at, decision_at, target_post_at, *, ser
             "returned_count":min(limit,len(candidates)),"references":[x[2] for x in candidates[:limit]],
             "authorized_model_changes":0,"historical_availability_independently_proven":False}
 
+def build_am_research_context(rows, snapshot_at):
+    """Private all-period A:M research handoff, NOT a prediction input.
+
+    A:M is the current canonical research write format. A knowledge ID may
+    differ from a record ID. Preserve the exact source period and evidence,
+    without assuming a COMMON label proves cross-league applicability.
+    """
+    snapshot = stamp(snapshot_at)
+    if not rows or list(rows[0]) != HEADER[:13]:
+        raise ValueError("unexpected A:M research header")
+    counts = Counter()
+    indexed = set()
+    references = []
+    for n, row in enumerate(rows[1:], 2):
+        if not row or not any(row):
+            continue
+        if len(row) > 13 or any(not isinstance(v, str) for v in row):
+            raise ValueError("invalid A:M row width or cell type")
+        r = list(row) + [""] * (13 - len(row))
+        key = r[0]
+        if not key or key in indexed:
+            raise ValueError("missing or duplicate research record ID")
+        indexed.add(key)
+        if not key.startswith("RI3-") or "KEIRIN" in key.upper():
+            counts["OTHER_OR_LEGACY_SCOPE"] += 1
+            continue
+        if record_day(r[1], snapshot) is None:
+            counts["RECORD_TIME_UNCONFIRMED"] += 1
+            continue
+        if not all(r[i].strip() for i in (3, 5, 6, 9, 10, 12)):
+            counts["INCOMPLETE_RESEARCH_RECORD"] += 1
+            continue
+        # This is a research-to-research reference, not the stricter
+        # prediction-time A:V gate. Never infer missing scope or period.
+        counts["RESEARCH_REVIEW_ONLY"] += 1
+        references.append({"record_id":key,"knowledge_id":r[12],
+            "source_row":n,"recorded_at":r[1],"theme":r[3],
+            "hypothesis":r[4],"evidence":r[5],"finding":r[6],
+            "improvement":r[7],"source":r[8],"data_period":r[9],
+            "sample":r[10],"next_validation":r[11],
+            "explicit_id_scope":sorted(scope(key)),
+            "usage":"RESEARCH_REVIEW_ONLY","fixed_weight_allowed":False,
+            "feature_input_allowed":False})
+    digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False,
+                    separators=(",",":")).encode()).hexdigest()
+    return {"usage":"PRIVATE_RESEARCH_REVIEW_ONLY","snapshot_at":snapshot_at,
+            "snapshot_sha256":digest,"records":len(indexed),
+            "counts":dict(sorted(counts.items())),
+            "reference_count":len(references),"references":references,
+            "prediction_authorized":False,"authorized_model_changes":0,
+            "historical_availability_independently_proven":False}
+
+
 def self_test():
     import unittest
     class Tests(unittest.TestCase):
@@ -232,6 +285,30 @@ def self_test():
             for period in ("JRA 2026-11-07〜12-26","JRA 2026-11-07〜12-26／JRA 2026-12-01〜24"):
                 r=self.row("RI3-JRA-NAR-TEST",period=period)
                 self.assertEqual(self.run_context(r)["candidate_count"],0)
+        def test_am_research_handoff(self):
+            first=self.row("RI3-20261227-COMMON-TEST",period="正式台帳全収録期間")[:13]
+            first[5]="限定受領と正式結果の照合条件"
+            first[6]="探索結果"
+            first[10]="587走"
+            first[12]="RI3-KNOWLEDGE-TEST"
+            second=first.copy(); second[0]="RI3-RESEARCH-"+"a"*64
+            future=first.copy(); future[0]="RI3-FUTURE"; future[1]="2026-12-28"
+            q=build_am_research_context([HEADER[:13], first, second, future],
+                                        "2026-12-27T23:00:00+09:00")
+            self.assertEqual(q["reference_count"],2)
+            self.assertEqual(q["counts"]["RECORD_TIME_UNCONFIRMED"],1)
+            self.assertEqual(q["references"][0]["knowledge_id"],"RI3-KNOWLEDGE-TEST")
+            self.assertEqual(q["references"][0]["data_period"],"正式台帳全収録期間")
+            self.assertEqual(q["references"][0]["explicit_id_scope"],[])
+            self.assertFalse(q["prediction_authorized"])
+            self.assertFalse(q["references"][0]["feature_input_allowed"])
+            self.assertFalse(q["references"][1]["fixed_weight_allowed"])
+            with self.assertRaises(ValueError):
+                build_am_research_context([HEADER[:13],first,first],
+                                          "2026-12-27T23:00:00+09:00")
+            # Canonical A:M support must not weaken the existing A:V gate.
+            legacy_gate=first.copy(); legacy_gate[0]="RI3-NAR-AM"; legacy_gate[12]=legacy_gate[0]
+            self.assertEqual(self.run_context(legacy_gate)["candidate_count"],0)
         def test_same_year_short_dates(self):
             self.assertEqual(period_end("2026-11-07〜12-26"),date(2026,12,26))
             self.assertIsNone(period_end("2026-12-31〜01-01"))
@@ -245,6 +322,7 @@ def self_test():
 if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rows",type=Path)
+    p.add_argument("--am-research",action="store_true",help="Private A:M research-only handoff")
     p.add_argument("--league",choices=("JRA","NAR"))
     p.add_argument("--snapshot-at")
     p.add_argument("--decision-at")
@@ -254,6 +332,11 @@ if __name__ == "__main__":
     a=p.parse_args()
     if a.rows is None:
         self_test()
+    elif a.am_research:
+        if not a.snapshot_at:
+            p.error("snapshot time required")
+        print(json.dumps(build_am_research_context(json.loads(a.rows.read_text()),
+                         a.snapshot_at),ensure_ascii=False))
     else:
         if not all((a.league,a.snapshot_at,a.decision_at,a.target_post_at)):
             p.error("league, snapshot, decision and target post required")
