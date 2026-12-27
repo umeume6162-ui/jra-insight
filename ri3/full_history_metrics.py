@@ -47,7 +47,8 @@ def factor_profiles(records):
     for r in records.values():
         raw = r["raw"]
         csv = raw.get("csv",{})
-        old = r.get("legacy") or [""]*27
+        old = list(r.get("legacy") or [])
+        old += [""] * max(0, 27 - len(old))
         received = (r.get("received_retrospective") or {}).get("raw",{})
         master = r.get("horse_master_retrospective") or {}
         meta = r.get("race_metadata",{})
