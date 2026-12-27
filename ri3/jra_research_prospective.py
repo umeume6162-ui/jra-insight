@@ -133,6 +133,175 @@ def evaluate(frozen, card_rows, result_rows):
             "paired":pairs,"paired_surfaces":surface_pairs}
 
 
+# Canonical current private Sheets layouts, separate from frozen research JSON.
+PREDICTION_HEADER = ["レースID","開催日","競馬場","レース番号","レース名","距離","馬場","分析日時",
+    "馬番","馬名","印","展開仮説","評価根拠","不安材料","買い目","点数","判断","情報源URL","検証状態"]
+VALIDATION_HEADER = ["レースID","開催日","レース名","馬番","馬名","事前印","着順","通過順位","上がり3F",
+    "実際の展開","一致した点","読み違えた点","敗因仮説","改善点","結果出典URL","検証日時"]
+NAR_LEDGER_HEADER = ["race_id","race_date","track_code","race_number","runner_count",
+                 "source_url","observed_at","payload_json","sha256"]
+JRA_LEDGER_HEADER = [*NAR_LEDGER_HEADER[:2],"track",*NAR_LEDGER_HEADER[3:]]
+
+def build_verification_queue(predictions, validations, results, *, snapshot_at):
+    """Private common JRA/NAR handoff; never decide an outcome or write a row.
+
+    All inputs are complete current-snapshot rows with headers. Results are
+    separated by domain (JRA/NAR). A fingerprint distinguishes row versions
+    without inventing a stored or independently proven pre-race prediction ID.
+    The current A:S/A:P layouts do not identify the prior prediction version
+    in a validation row. Existing validations therefore require review,
+    not automatic replay, overwrite, or a claim of a verified forecast.
+    """
+    from collections import defaultdict
+    from datetime import date
+    import re
+    from unicodedata import normalize
+    snapshot=stamp(snapshot_at)
+    def canonical(obj):
+        return json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+    def read(rows,header):
+        if not rows or list(rows[0])!=header:
+            raise ValueError("unexpected source header")
+        for no,row in enumerate(rows[1:],2):
+            if not row or not any(row):
+                continue
+            if len(row)>len(header) or any(not isinstance(v,str) for v in row):
+                raise ValueError("invalid source row width or cell type")
+            yield no,list(row)+[""]*(len(header)-len(row))
+    def horse(n,name):
+        v=normalize("NFKC",n).strip()
+        label=normalize("NFKC",name).strip()
+        return (int(v),label) if v.isascii() and v.isdecimal() and 1<=int(v)<=24 and label else None
+    def domain_of(key,day):
+        if re.fullmatch("NAR\\|"+re.escape(day)+r"\|[0-9]{2}\|[0-9]{2}",key):
+            return "NAR"
+        if re.fullmatch(re.escape(day)+r"-[A-Z]+-[0-9]{2}",key):
+            return "JRA"
+        return None
+    def day_valid(value):
+        try:
+            return date.fromisoformat(value).isoformat()==value
+        except ValueError:
+            return False
+    existing=defaultdict(list)
+    bad_validation=0
+    for no,row in read(validations,VALIDATION_HEADER):
+        h=horse(row[3],row[4])
+        if not row[0] or not day_valid(row[1]) or not h:
+            bad_validation+=1
+            continue
+        existing[(row[0],row[1],h[0])].append((no,h[1]))
+    indexes=defaultdict(list)
+    if set(results)!={"JRA","NAR"}:
+        raise ValueError("both result domains required")
+    for domain,rows in results.items():
+        for no,row in read(rows,JRA_LEDGER_HEADER if domain=="JRA" else NAR_LEDGER_HEADER):
+            indexes[(domain,row[0])].append((no,row))
+    groups=defaultdict(list)
+    counts=Counter()
+    held=[]
+    for no,row in read(predictions,PREDICTION_HEADER):
+        counts["prediction_rows"]+=1
+        h=horse(row[8],row[9])
+        domain=domain_of(row[0],row[1]) if day_valid(row[1]) else None
+        try:
+            reviewed_at=stamp(row[7])
+        except (ValueError,TypeError):
+            reviewed_at=None
+        if not domain or not h or reviewed_at is None or reviewed_at>snapshot:
+            held.append({"source_row":no,"state":"HOLD_IDENTITY_OR_ANALYSIS_TIME"})
+            counts["unassigned_prediction_rows"]+=1
+            continue
+        groups[(domain,row[0],row[1],row[7])].append((no,row,h))
+    races=Counter(k[:3] for k in groups)
+    entries=[]
+    for (domain,key,day,at),items in sorted(groups.items()):
+        # Same horse number twice, even identical, is an ambiguous version.
+        numbers=Counter(h[0] for _,_,h in items)
+        # Include all cells in the snapshot fingerprint, but ignore source row
+        # positions for stability under inserted blank rows. Never re-save it
+        # as a historical prediction ID.
+        ordered=sorted((row for _,row,_ in items),key=canonical)
+        fingerprint=hashlib.sha256(canonical(ordered).encode()).hexdigest()
+        matching=0
+        conflicting=0
+        for _,_,h in items:
+            matches=existing[(key,day,h[0])]
+            if matches:
+                if len(matches)==1 and matches[0][1]==h[1]:
+                    matching+=1
+                else:
+                    conflicting+=1
+        finals=indexes[(domain,key)]
+        final_digest=None
+        final_row_number=None
+        result_state="MISSING_RESULT"
+        matched_result_horses=0
+        result_roster_size=None
+        if len(finals)>1:
+            result_state="DUPLICATE_RESULT"
+        elif len(finals)==1:
+            no,row=finals[0]
+            try:
+                payload=checked_payload(row)
+                actual_key=(payload.get("race",{}).get("レースID") if domain=="JRA"
+                            else payload.get("race_id"))
+                if actual_key!=key or row[1]!=day or stamp(row[6])<=stamp(at) or stamp(row[6])>snapshot:
+                    raise ValueError("result identity or time")
+                final_digest=row[8]
+                final_row_number=no
+                if payload.get("race_disposition")=="CANCELLED":
+                    result_state="CANCELLED_RESULT_REVIEW"
+                else:
+                    roster={}
+                    runners=payload["runners"]
+                    if not isinstance(runners,list) or len(runners)!=int(row[4]) or not runners:
+                        raise ValueError("result roster size")
+                    for runner in runners:
+                        h=horse(str(runner.get("馬番") if domain=="JRA" else runner.get("horse_number")),
+                                str((runner.get("馬名") if domain=="JRA" else runner.get("horse_name")) or ""))
+                        if not h or h[0] in roster:
+                            raise ValueError("result roster identity")
+                        roster[h[0]]=h[1]
+                    result_roster_size=len(roster)
+                    matched_result_horses=sum(roster.get(h[0])==h[1] for _,_,h in items)
+                    result_state=("RESULT_REFERENCE_AVAILABLE" if matched_result_horses==len(items)
+                        else "HOLD_RESULT_RUNNER_IDENTITY")
+            except (ValueError,KeyError,TypeError,AttributeError):
+                result_state="INVALID_RESULT_REFERENCE"
+                final_digest=None
+                final_row_number=None
+        tentative=any("暫定" in row[18] for _,row,_ in items)
+        if any(n>1 for n in numbers.values()):
+            state="HOLD_DUPLICATE_PREDICTION_HORSE"
+        elif races[(domain,key,day)]>1:
+            state="HOLD_MULTIPLE_PREDICTION_VERSIONS"
+        elif matching or conflicting:
+            state="REVIEW_EXISTING_VALIDATION_VERSION"
+        elif result_state!="RESULT_REFERENCE_AVAILABLE":
+            state=result_state
+        elif tentative:
+            state="REVIEW_TENTATIVE_NOT_FIXED"
+        else:
+            state="REVIEW_FROZEN_PROVENANCE"
+        counts[state]+=1
+        entries.append({"domain":domain,"race_id":key,"race_date":day,"analysis_timestamp":at,
+            "candidate_fingerprint":fingerprint,"prediction_source_rows":[no for no,_,_ in items],
+            "prediction_runner_rows":len(items),"existing_matching_validation_rows":matching,
+            "existing_conflicting_validation_rows":conflicting,"result_reference_state":result_state,
+            "result_source_row":final_row_number,"result_payload_sha256":final_digest,
+            "result_roster_size":result_roster_size,"matched_result_runner_rows":matched_result_horses,
+            "tentative_label_present":tentative,"state":state,
+            "stored_prediction_id":None,"independent_frozen_proof":False,
+            "verification_authorized":False})
+    counts["prediction_versions"]=len(entries)
+    counts["invalid_validation_rows"]=bad_validation
+    if sum(e["prediction_runner_rows"] for e in entries)+len(held)!=counts["prediction_rows"]:
+        raise RuntimeError("prediction row coverage mismatch")
+    return {"usage":"PRIVATE_VERIFICATION_HANDOFF_ONLY","snapshot_at":snapshot_at,
+            "counts":dict(counts),"entries":entries,"held_prediction_rows":held,
+            "writes":0,"verification_authorized":False,"prediction_authorized":False}
+
 def self_test():
     day="2026-12-26";key=day+"-TEST-01"
     observed=day+"T07:00:00+09:00";post=day+"T12:00:00+09:00";now=day+"T08:00:00+09:00"
@@ -165,6 +334,39 @@ def self_test():
             raise AssertionError("invalid prospective record accepted")
         except ValueError:
             pass
+    # Synthetic current A:S and A:P sheets; no actual forecast or results.
+    before=day+"T08:00:00+09:00"; now=day+"T18:00:00+09:00"
+    jkey=day+"-TEST-01"; nkey="NAR|"+day+"|32|01"
+    def forecast(key,n,name,when=before,status="発走前・結果未照合"):
+        r=[""]*19; r[0]=key; r[1]=day; r[7]=when; r[8]=str(n); r[9]=name; r[18]=status
+        return r
+    def final(key,nar=False,observed=day+"T13:00:00+09:00"):
+        obj={"race_id":key,"runners":[{"horse_number":1,"horse_name":"TEST B"}]} if nar else {"race":{"レースID":key},"runners":[{"馬番":"1","馬名":"TEST A"}]}
+        p=json.dumps(obj)
+        return [key,day,"TEST","1","1","https://example.invalid",observed,p,hashlib.sha256(p.encode()).hexdigest()]
+    def queue(pred,ver=(),j=(final(jkey),),n=(final(nkey,True),)):
+        return build_verification_queue([PREDICTION_HEADER,*pred],[VALIDATION_HEADER,*ver],
+            {"JRA":[JRA_LEDGER_HEADER,*j],"NAR":[NAR_LEDGER_HEADER,*n]},snapshot_at=now)
+    a=forecast(jkey,1,"TEST A")
+    b=forecast(nkey,1,"TEST B",status="発走前・暫定・結果未照合")
+    q=queue([a,b])
+    by={e["domain"]:e for e in q["entries"]}
+    assert by["JRA"]["state"]=="REVIEW_FROZEN_PROVENANCE"
+    assert by["NAR"]["state"]=="REVIEW_TENTATIVE_NOT_FIXED"
+    assert by["NAR"]["matched_result_runner_rows"]==1
+    assert queue([forecast(jkey,1,"OTHER")])["entries"][0]["state"]=="HOLD_RESULT_RUNNER_IDENTITY"
+    assert all(not e["verification_authorized"] and e["stored_prediction_id"] is None for e in q["entries"])
+    assert queue([a,a])["entries"][0]["state"]=="HOLD_DUPLICATE_PREDICTION_HORSE"
+    assert queue([a,forecast(jkey,1,"TEST A",when=day+"T09:00:00+09:00")])["counts"]["HOLD_MULTIPLE_PREDICTION_VERSIONS"]==2
+    v=[""]*16; v[0]=jkey; v[1]=day; v[3]="1"; v[4]="TEST A"
+    assert queue([a],[v])["entries"][0]["state"]=="REVIEW_EXISTING_VALIDATION_VERSION"
+    assert queue([a],j=())["entries"][0]["state"]=="MISSING_RESULT"
+    broken=final(jkey); broken[8]="wrong"
+    assert queue([a],j=[broken])["entries"][0]["state"]=="INVALID_RESULT_REFERENCE"
+    assert queue([a],j=[final(jkey,observed=before)])["entries"][0]["state"]=="INVALID_RESULT_REFERENCE"
+    assert queue([forecast(jkey,1,"TEST A",when=day)])["counts"]["unassigned_prediction_rows"]==1
+    assert queue([a])["entries"][0]["candidate_fingerprint"]==queue([[],a])["entries"][0]["candidate_fingerprint"]
+    assert q["writes"]==0
     print("RI3_JRA_PROSPECTIVE_EVALUATION_SELF_TEST_OK")
 
 
