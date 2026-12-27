@@ -449,6 +449,41 @@ def evaluate_weight_change_groups(races, *, threshold=10):
             "fixed_adjustment_authorized": False}
 
 
+def observed_label_rates(records, *, scope, target_day, cutoff, strength=20, min_starts=5):
+    """Scoped, time-bounded label history, not a verified person-ID join.
+
+    Each row is (scope, race_date, observed_at, label, numeric_finish).
+    Caller supplies source-scoped labels, never merges names across providers.
+    A role with no eligible prior observations remains missing.
+    """
+    from collections import Counter
+    from datetime import date, datetime
+    from fractions import Fraction
+    if type(strength) is not int or strength < 0 or type(min_starts) is not int or min_starts < 1:
+        raise ValueError("invalid shrinkage settings")
+    day = date.fromisoformat(target_day)
+    until = datetime.fromisoformat(cutoff)
+    if until.utcoffset() is None:
+        raise ValueError("timezone required")
+    starts, podium = Counter(), Counter()
+    for domain, race_date, observed_at, label, finish in records:
+        if domain != scope or not label or type(finish) is not int or finish <= 0:
+            continue
+        observed = datetime.fromisoformat(observed_at)
+        if observed.utcoffset() is None:
+            raise ValueError("timezone required")
+        if date.fromisoformat(race_date) >= day or observed > until:
+            continue
+        starts[label] += 1
+        podium[label] += finish <= 3
+    total = sum(starts.values())
+    baseline = Fraction(sum(podium.values()),total) if total else None
+    rates = {key: (Fraction(podium[key]) + strength*baseline)/(n+strength)
+             for key,n in starts.items() if n >= min_starts}
+    return {"rates":rates,"starts":dict(starts),"prior_total":total,"baseline":baseline,
+            "official_identity_join_authorized":False,"fixed_weight_authorized":False}
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -587,6 +622,16 @@ def self_test():
         pass
     else:
         raise AssertionError("duplicate weight study race accepted")
+    label_data = [("A","2026-12-20","2026-12-20T18:00:00+09:00","x",1),
+                  ("A","2026-12-20","2026-12-20T18:10:00+09:00","y",4),
+                  ("A","2026-12-21","2026-12-23T18:00:00+09:00","x",4),
+                  ("B","2026-12-20","2026-12-20T18:00:00+09:00","x",4)]
+    l = observed_label_rates(label_data,scope="A",target_day="2026-12-22",
+                             cutoff="2026-12-21T20:00:00+09:00",strength=2,min_starts=1)
+    assert l["rates"] == {"x":Fraction(2,3),"y":Fraction(1,3)} and l["prior_total"] == 2
+    assert not l["official_identity_join_authorized"]
+    assert not observed_label_rates(label_data,scope="A",target_day="2026-12-22",
+                                    cutoff="2026-12-21T20:00:00+09:00",min_starts=2)["rates"]
     print("RI3 shared comparison tests passed")
 
 
