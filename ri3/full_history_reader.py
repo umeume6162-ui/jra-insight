@@ -182,6 +182,86 @@ def save_research_record(row, read_rows, append_row):
         raise RuntimeError("research save readback unconfirmed")
     return "SAVED_VERIFIED"
 
+class ResearchBatchIncomplete(RuntimeError):
+    """Stopped safely; verified receipts and pending IDs are private task state."""
+    def __init__(self, receipts, pending_ids):
+        super().__init__("research batch incomplete; inspect receipt and resume via preflight")
+        self.receipts = receipts
+        self.pending_ids = pending_ids
+
+
+def save_research_records(rows, read_rows, append_row):
+    """Save candidates with the existing exclusive RAW research writer.
+
+    One full independent preflight read and one post-write read, not two
+    full reads for every partition. Never retries an uncertain append.
+    Caller retains writer exclusion for the entire call. No new permission,
+    sheet, API, or writer is supplied by this adapter.
+    """
+    candidates = [list(row) for row in rows]
+    expected = {}
+    for row in candidates:
+        if (len(row) != 13 or not isinstance(row[0], str)
+                or not row[0].startswith("RI3-RESEARCH-") or row[0] != row[12]
+                or row[0] in expected):
+            raise ValueError("invalid or duplicate research candidate ID")
+        expected[row[0]] = row
+    if not expected:
+        return {}
+
+    def read_matches():
+        actual = read_rows()
+        if not actual or actual[0] != RESEARCH_HEADER:
+            raise ValueError("research header mismatch")
+        matched = {}
+        for row in actual[1:]:
+            if not row or row[0] not in expected:
+                continue
+            if row[0] in matched:
+                raise ValueError("duplicate research ID")
+            matched[row[0]] = list(row)
+        return matched
+
+    existing = read_matches()
+    receipts = {}
+    # Check every candidate before making ANY change.
+    for key, row in existing.items():
+        target = expected[key]
+        if row[:1] + row[2:] != target[:1] + target[2:]:
+            raise ValueError("research ID content conflict")
+        receipts[key] = "ALREADY_PRESENT_VERIFIED"
+    pending = [key for key in expected if key not in existing]
+    if not pending:
+        return receipts
+
+    attempted = []
+    interrupted = False
+    for key in pending:
+        attempted.append(key)
+        try:
+            append_row(expected[key].copy())
+        except Exception:
+            # The remote append may have happened despite the response.
+            # Stop immediately; independent readback resolves what is known.
+            interrupted = True
+            break
+    after = read_matches()
+    for key, row in existing.items():
+        if after.get(key) != row:
+            raise ValueError("existing research record changed during batch")
+    for key in attempted:
+        if key not in after:
+            continue
+        if after[key] != expected[key]:
+            raise ValueError("research batch exact A:M readback conflict")
+        receipts[key] = ("SAVED_VERIFIED_AFTER_UNKNOWN_RESPONSE"
+                         if interrupted and key == attempted[-1] else "SAVED_VERIFIED")
+    remaining = [key for key in expected if key not in receipts]
+    if remaining:
+        raise ResearchBatchIncomplete(receipts, remaining)
+    return receipts
+
+
 def snapshot_identity(data, headers):
     """Identify the full source window and content without publishing rows."""
     import hashlib
@@ -520,6 +600,61 @@ def self_test():
         assert save_research_record(row,lambda:saved,saved.append)=="SAVED_VERIFIED"
     for row in again:
         assert save_research_record(row,lambda:saved,saved.append)=="ALREADY_PRESENT_VERIFIED"
+    # Multi-partition save: two complete reads, no duplicate append, exact
+    # independent reread, preflight all conflicts, resume a partial batch.
+    bulk = [RESEARCH_HEADER.copy()]
+    bulk_reads = []
+    def bulk_read():
+        bulk_reads.append(1)
+        return [r.copy() for r in bulk]
+    assert set(save_research_records(rows, bulk_read, bulk.append).values()) == {"SAVED_VERIFIED"}
+    assert len(bulk_reads) == 2 and len(bulk) == len(rows)+1
+    assert set(save_research_records(again, bulk_read, bulk.append).values()) == {"ALREADY_PRESENT_VERIFIED"}
+    assert len(bulk_reads) == 3 and len(bulk) == len(rows)+1
+    conflicted = [RESEARCH_HEADER.copy(), rows[-1].copy()]
+    conflicted[-1][5] = "changed"
+    try:
+        save_research_records(rows, lambda:conflicted, conflicted.append)
+    except ValueError:
+        assert len(conflicted) == 2
+    else:
+        raise AssertionError("batch preflight conflict accepted")
+    partial = [RESEARCH_HEADER.copy()]
+    def interrupted_append(row):
+        partial.append(row)
+        raise TimeoutError("unknown response")
+    try:
+        save_research_records(rows, lambda:partial, interrupted_append)
+    except ResearchBatchIncomplete as exc:
+        assert exc.receipts == {rows[0][0]:"SAVED_VERIFIED_AFTER_UNKNOWN_RESPONSE"}
+        assert exc.pending_ids == [r[0] for r in rows[1:]]
+    else:
+        raise AssertionError("partial batch reported complete")
+    assert len(partial) == 2
+    assert save_research_records(again, lambda:partial, partial.append)[rows[0][0]] == "ALREADY_PRESENT_VERIFIED"
+    assert len(partial) == len(rows)+1
+    try:
+        save_research_records(rows, lambda:[RESEARCH_HEADER.copy()], lambda row:None)
+    except ResearchBatchIncomplete as exc:
+        assert not exc.receipts and len(exc.pending_ids) == len(rows)
+    else:
+        raise AssertionError("missing batch readback accepted")
+    changed_after = [RESEARCH_HEADER.copy()]
+    def alter_batch_time(row):
+        row[1] = "unexpected"
+        changed_after.append(row)
+    try:
+        save_research_records(rows, lambda:changed_after, alter_batch_time)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("changed new observation accepted")
+    try:
+        save_research_records([rows[0], rows[0]], lambda:bulk, bulk.append)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("duplicate input accepted")
     nar_receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":0,
         "conflicts":0,"received_links":{"audited_receipts":1,"joined":2}},first)
     assert nar_receipt["nar_received_link_counts"] == {"audited_receipts":1,"joined":2}
