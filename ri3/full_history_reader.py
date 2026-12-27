@@ -21,45 +21,86 @@ def column(n):
         out = chr(65+r)+out
     return out
 
+def range_identity(area):
+    """Compare complete A1 coordinates, accepting optional sheet-name quoting."""
+    import re
+    if not isinstance(area, str) or "!" not in area:
+        raise ValueError("missing response range identity")
+    sheet, coords = area.rsplit("!", 1)
+    if sheet.startswith("'") and sheet.endswith("'"):
+        sheet = sheet[1:-1].replace("''", "'")
+    if not sheet or not re.fullmatch(r"[A-Z]+[1-9][0-9]*:[A-Z]+[1-9][0-9]*", coords):
+        raise ValueError("invalid response range identity")
+    return sheet, coords
+
+def validated_block(expected, response, *, row_limit, width):
+    if not isinstance(response, dict) or range_identity(response.get("range")) != range_identity(expected):
+        raise ValueError("response range identity mismatch")
+    if response.get("majorDimension", "ROWS") != "ROWS":
+        raise ValueError("response is not row-major")
+    # Sheets legitimately omits values for an entirely empty range and
+    # trailing blank cells. Never truncate a response that exceeds its bounds.
+    values = response.get("values", [])
+    if (not isinstance(values, list) or len(values) > row_limit
+        or any(not isinstance(row, list) or len(row)>width for row in values)):
+        raise ValueError("response exceeds requested range bounds")
+    return values
+
 def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
     if chunk < 1:
         raise ValueError("invalid chunk")
     meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
     grids = {s["properties"]["title"]:s["properties"]["gridProperties"] for s in meta["sheets"]}
     data = {}
-    total_ranges = sum((grids[name]['rowCount'] + chunk - 1) // chunk for name in TABLES)
-    processed_ranges = 0
+    coverage = {}
     for name,width in TABLES.items():
         grid = grids[name]
-        if grid["columnCount"] < width:
-            raise ValueError("source schema width mismatch")
+        if grid["columnCount"] < width or grid["rowCount"] < 1:
+            raise ValueError("source schema width or row count mismatch")
+        coverage[name] = {"total_grid_rows":grid["rowCount"], "processed_grid_rows":0,
+                          "nonempty_rows":0, "total_ranges":(grid["rowCount"]+chunk-1)//chunk,
+                          "processed_ranges":0}
+    total_ranges = sum(v["total_ranges"] for v in coverage.values())
+    processed_ranges = 0
+    def emit(name=None):
+        if progress is not None:
+            current = coverage[name] if name is not None else {}
+            progress({"table":name, **current, "processed_ranges":processed_ranges,
+                      "total_ranges":total_ranges, "remaining_ranges":total_ranges-processed_ranges,
+                      "table_coverage":{k:dict(v) for k,v in coverage.items()}})
+    emit()
+    for name,width in TABLES.items():
+        grid = grids[name]
         rows = []
         bounds = [(start, min(start+chunk-1,grid["rowCount"])) for start in range(1,grid["rowCount"]+1,chunk)]
         areas = [f"'{name}'!A{start}:{column(width)}{end}" for start,end in bounds]
-        def blocks():
-            size = 4 if batch_get else 1
-            for i in range(0, len(areas), size):
-                group = areas[i:i+size]
-                if batch_get:
-                    result = batch_get(group)
-                    if len(result) != len(group):
-                        raise ValueError("batch response range count mismatch")
-                    yield from result
-                else:
-                    yield get("/values/"+quote(group[0],safe=""),{"valueRenderOption":"FORMATTED_VALUE"}).get("values",[])
-        for (start,end), values in zip(bounds, blocks(), strict=True):
-            for offset,row in enumerate(values):
-                if start+offset == 1:
-                    if not row or not row[0]:
-                        raise ValueError("missing source header")
-                    if headers is not None:
-                        headers[name] = row
-                    continue
-                if any(v not in ("",None) for v in row):
-                    rows.append((row+[""]*width)[:width])
-            processed_ranges += 1
-            if progress is not None:
-                progress({'table': name, 'processed_grid_rows': end, 'total_grid_rows': grid['rowCount'], 'nonempty_rows': len(rows), 'processed_ranges': processed_ranges, 'total_ranges': total_ranges})
+        size = 4 if batch_get else 1
+        for i in range(0, len(areas), size):
+            group = areas[i:i+size]
+            limits = bounds[i:i+size]
+            if batch_get:
+                result = batch_get(group)
+                if not isinstance(result, list) or len(result) != len(group):
+                    raise ValueError("batch response range count mismatch")
+            else:
+                result = [get("/values/"+quote(group[0],safe=""),{"valueRenderOption":"FORMATTED_VALUE"})]
+            # Validate the entire batch before advancing any coverage.
+            blocks = [validated_block(area, response, row_limit=end-start+1, width=width)
+                      for area,response,(start,end) in zip(group,result,limits,strict=True)]
+            for (start,end), values in zip(limits,blocks,strict=True):
+                if start == 1 and (not values or not values[0] or not values[0][0]):
+                    raise ValueError("missing source header")
+                for offset,row in enumerate(values):
+                    if start+offset == 1:
+                        if headers is not None:
+                            headers[name] = row
+                        continue
+                    if any(v not in ("",None) for v in row):
+                        rows.append(row+[""]*(width-len(row)))
+                processed_ranges += 1
+                coverage[name].update(processed_grid_rows=end, nonempty_rows=len(rows),
+                                      processed_ranges=coverage[name]["processed_ranges"]+1)
+                emit(name)
         data[name] = rows
     return data
 
@@ -195,16 +236,25 @@ def live():
             time.sleep(delay + random.random())
         raise RuntimeError("unreachable")
     progress_path = os.environ.get('RI3_READ_PROGRESS_PATH')
+    latest = {}
     def progress(event):
         import sys
+        latest.update(event)
         if progress_path:
             persist_progress(progress_path, {'state': 'reading', **event})
-        print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
+        # Coverage is retained in the artifact; avoid repeating it in the log.
+        print(json.dumps({'read_progress': {k:v for k,v in event.items() if k!="table_coverage"}}, ensure_ascii=False), file=sys.stderr, flush=True)
     headers = {}
     def batch_get(areas):
         result = get('/values:batchGet', {'ranges': areas, 'valueRenderOption': 'FORMATTED_VALUE'})
-        return [v.get('values', []) for v in result['valueRanges']]
-    data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
+        return result['valueRanges']
+    try:
+        data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
+    except Exception as exc:
+        if progress_path:
+            persist_progress(progress_path, {'state':'read_incomplete', **latest,
+                                             'error_type':type(exc).__name__})
+        raise
     summary = summarize(data, headers=headers)
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -214,22 +264,29 @@ def live():
     summary['prepared_research_id'] = record[0]
     print(json.dumps(summary,ensure_ascii=False))
     if progress_path:
-        persist_progress(progress_path, {'state': 'read_and_summary_complete', 'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
+        persist_progress(progress_path, {'state': 'read_and_summary_complete', **latest,
+                                        'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
 
 def self_test():
     from urllib.parse import unquote
     def get(path,params):
         if not path:
             return {"sheets":[{"properties":{"title":k,"gridProperties":{"rowCount":5,"columnCount":v}}} for k,v in TABLES.items()]}
-        area = unquote(path)
+        area = unquote(path.removeprefix("/values/"))
         if "A1:" in area:
-            return {"values":[["header"],["first"]]}
-        if "A3:" in area:
-            return {"values":[[],["later"]]}
-        return {"values":[["last"]]}
+            values=[["header"],["first"]]
+        elif "A3:" in area:
+            values=[[],["later"]]
+        else:
+            values=[["last"]]
+        return {"range":area,"majorDimension":"ROWS","values":values}
     events = []
     data = read_all(get,chunk=2,progress=events.append)
-    assert len(events) == 3 * len(TABLES)
+    assert len(events) == 1 + 3 * len(TABLES)
+    assert events[0]["remaining_ranges"] == 3 * len(TABLES)
+    assert events[-1]["remaining_ranges"] == 0
+    assert all(v["processed_grid_rows"]==5 and v["processed_ranges"]==3
+               for v in events[-1]["table_coverage"].values())
     assert events[-1]['processed_ranges'] == events[-1]['total_ranges']
     assert events[-1]['processed_grid_rows'] == 5
     assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
@@ -237,9 +294,33 @@ def self_test():
     calls = []
     def fake_batch(areas):
         calls.append(areas)
-        return [get('/values/'+quote(a,safe=''),{}).get('values',[]) for a in areas]
+        return [get('/values/'+quote(a,safe=''),{}) for a in areas]
     assert read_all(get,chunk=2,batch_get=fake_batch) == data
     assert len(calls) == len(TABLES)
+    # Real Sheets responses may omit quotes around a simple tab name.
+    assert validated_block("'RI3_JRA_RESULTS'!A1:I2",
+        {"range":"RI3_JRA_RESULTS!A1:I2","majorDimension":"ROWS"},
+        row_limit=2,width=9)==[]
+    # No false progress or accepted rows for wrong order, shape or bounds.
+    from copy import deepcopy
+    def reject_batch(change):
+        observed=[]
+        def bad_batch(areas):
+            return change(deepcopy(fake_batch(areas)))
+        try:
+            read_all(get,chunk=2,batch_get=bad_batch,progress=observed.append)
+        except ValueError:
+            assert len(observed)==1 and observed[0]["processed_ranges"]==0
+        else:
+            raise AssertionError("invalid batch accepted")
+    reject_batch(lambda r:list(reversed(r)))
+    reject_batch(lambda r:r[:-1])
+    reject_batch(lambda r:[{**r[0],"range":"Other!A1:I2"},*r[1:]])
+    reject_batch(lambda r:[{**r[0],"range":"RI3_JRA_RESULTS!A1:I3"},*r[1:]])
+    reject_batch(lambda r:[{**r[0],"majorDimension":"COLUMNS"},*r[1:]])
+    reject_batch(lambda r:[{**r[0],"values":[["x"]]*3},*r[1:]])
+    reject_batch(lambda r:[{**r[0],"values":[["x"]*10]},*r[1:]])
+    reject_batch(lambda r:[{**r[0],"values":[]},*r[1:]])
     sample = {"prediction_authorized": False, "result_races": 2}
     args = dict(period="2026-01-01/2026-01-02", source_digest="a"*64, source_url="https://www.jra.go.jp/")
     first = research_record(sample, observed_at="2026-01-03", **args)
