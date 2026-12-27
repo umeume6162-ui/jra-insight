@@ -307,7 +307,99 @@ def evaluate_factor_batch(races, *, weights):
     return report
 
 
-def evaluate_timed_batch(records, *, weights, retrospective=False):
+def evaluate_top_k_model_comparison(races, *, required, models, baseline, k):
+    """Compare explicit candidate models on one identical complete runner pool.
+
+    Every race supplies independently verified normalized factors and results.
+    All required factors must be observed even for models using a subset.
+    An explicitly empty weight mapping represents a uniform comparison only.
+    Missing ranks anywhere in the field or no numeric winner exclude the entire
+    race; all methods have the same denominator. No model is approved here.
+    """
+    from fractions import Fraction
+    required = tuple(required)
+    if (not required or len(set(required)) != len(required)
+            or any(not isinstance(f, str) or not f for f in required)):
+        raise ValueError("required factors must be nonempty and unique")
+    if (type(k) is not int or k <= 0 or not isinstance(models, dict)
+            or not models or not isinstance(baseline, str) or baseline not in models):
+        raise ValueError("positive k and explicit baseline required")
+    weights = {}
+    for name, weight in models.items():
+        if not isinstance(name, str) or not name or not isinstance(weight, dict):
+            raise ValueError("invalid model definition")
+        if not set(weight).issubset(required):
+            raise ValueError("model uses factor outside common pool")
+        weights[name] = {f: Fraction(w) for f, w in weight.items()}
+        if any(w <= 0 for w in weights[name].values()):
+            raise ValueError("positive model weights required")
+    totals = {m: {"winner_probability": Fraction(0),
+                  "expected_podium_members": Fraction(0), "boundary_tied": 0,
+                  "winner_vs_baseline": dict(higher=0, lower=0, equal=0),
+                  "podium_vs_baseline": dict(higher=0, lower=0, equal=0)}
+              for m in weights}
+    report = {"races": 0, "declared": 0, "scored": 0, "compared": 0,
+              "unknown_outcome": 0, "insufficient_pool": 0,
+              "k": k, "baseline": baseline, "models": totals,
+              "counterexamples": [], "fixed_weight_authorized": False}
+    seen = set()
+    directions = {-1: "lower", 0: "equal", 1: "higher"}
+    fields = (("winner_probability", "winner_vs_baseline"),
+              ("expected_podium_members", "podium_vs_baseline"))
+    for race in races:
+        key = race["race_id"]
+        if not isinstance(key, str) or not key or key in seen:
+            raise ValueError("duplicate or empty race identity")
+        seen.add(key)
+        factors, outcomes = race["factors"], race["outcomes"]
+        if not factors or set(factors) != set(outcomes):
+            raise ValueError("field identity mismatch")
+        if any(v is not None and (type(v) is not int or v <= 0)
+               for v in outcomes.values()):
+            raise ValueError("invalid finish")
+        # Validate observed values, including incomplete rows, before exclusions.
+        for row in factors.values():
+            for f in required:
+                v = row.get(f)
+                if v is not None and not 0 <= Fraction(v) <= 1:
+                    raise ValueError("normalized factors must be within [0, 1]")
+        pool = complete_score_pool(factors, required)
+        report["races"] += 1
+        report["declared"] += len(factors)
+        report["scored"] += len(pool)
+        if any(v is None for v in outcomes.values()) or 1 not in outcomes.values():
+            report["unknown_outcome"] += 1
+            continue
+        if len(pool) < k:
+            report["insufficient_pool"] += 1
+            continue
+        evaluated = {}
+        for name, w in weights.items():
+            if w:
+                observed = compose_observed_scores(pool, w)
+            else:
+                observed = dict.fromkeys(pool, Fraction(1))
+            scores = {n: observed.get(n) for n in factors}
+            evaluated[name] = evaluate_observed_top_k(scores, outcomes, k=k)
+        report["compared"] += 1
+        reference = evaluated[baseline]
+        for name, values in evaluated.items():
+            target = totals[name]
+            target["boundary_tied"] += int(values["boundary_tied"])
+            for metric, paired in fields:
+                value = values[metric]
+                target[metric] += value
+                direction = compare_direction(value, reference[metric])
+                target[paired][directions[direction]] += 1
+                if direction < 0:
+                    report["counterexamples"].append({"race_id": key,
+                        "method": name, "metric": metric,
+                        "baseline": baseline, "candidate": value,
+                        "reference": reference[metric]})
+    return report
+
+
+def _accept_timed_records(records, *, retrospective):
     """Gate normalized research inputs before invoking the shared evaluator.
 
     Each record contains separate feature and result observations.
@@ -347,9 +439,23 @@ def evaluate_timed_batch(records, *, weights, retrospective=False):
             rejected.append({"race_id": key, "reason": str(exc)})
             continue
         accepted.append(record)
+    return accepted, rejected
+
+
+def evaluate_timed_batch(records, *, weights, retrospective=False):
+    accepted, rejected = _accept_timed_records(records, retrospective=retrospective)
     return {"usage": "RETROSPECTIVE" if retrospective else "TIMED_REPLAY",
             "rejected": rejected,
             "evaluation": evaluate_factor_batch(accepted, weights=weights)}
+
+
+def evaluate_timed_top_k_comparison(records, *, required, models, baseline, k,
+                                   retrospective=False):
+    """Use the existing timing and identity gate before the common comparison."""
+    accepted, rejected = _accept_timed_records(records, retrospective=retrospective)
+    return {"usage": "RETROSPECTIVE" if retrospective else "TIMED_REPLAY",
+            "rejected": rejected, "evaluation": evaluate_top_k_model_comparison(
+                accepted, required=required, models=models, baseline=baseline, k=k)}
 
 
 def join_observed_field(features, results):
@@ -632,8 +738,62 @@ def self_test():
     assert not l["official_identity_join_authorized"]
     assert not observed_label_rates(label_data,scope="A",target_day="2026-12-22",
                                     cutoff="2026-12-21T20:00:00+09:00",min_starts=2)["rates"]
+    # Explicit model subsets share the same observed pool, even when a
+    # method would otherwise score a horse excluded by another factor.
+    models = {"a": {"a": 1}, "b": {"b": 1}, "both": {"a": 1, "b": 1},
+              "uniform": {}}
+    comparison = {"race_id": "compare", "factors": {
+        1: {"a": 1, "b": 0}, 2: {"a": 0, "b": 1},
+        3: {"a": 1, "b": None}, 4: {"a": 0, "b": 0}},
+        "outcomes": {1: 1, 2: 4, 3: 2, 4: 3}}
+    extra = dict(comparison, race_id="unknown", outcomes={1: 1, 2: 4, 3: None, 4: 3})
+    small = dict(comparison, race_id="small", factors={
+        1: {"a": 1, "b": 0}, 2: {"a": None, "b": 1},
+        3: {"a": 1, "b": None}, 4: {"a": None, "b": 0}})
+    args = dict(required=("a", "b"), models=models, baseline="a", k=2)
+    top_batch = evaluate_top_k_model_comparison([comparison, extra, small], **args)
+    assert top_batch["races"] == 3 and top_batch["compared"] == 1
+    assert top_batch["unknown_outcome"] == 1 and top_batch["insufficient_pool"] == 1
+    assert top_batch["declared"] == 12 and top_batch["scored"] == 7
+    assert top_batch["models"]["a"]["winner_probability"] == 1
+    assert top_batch["models"]["a"]["expected_podium_members"] == Fraction(3, 2)
+    assert top_batch["models"]["b"]["winner_probability"] == Fraction(1, 2)
+    assert top_batch["models"]["b"]["winner_vs_baseline"]["lower"] == 1
+    assert top_batch["models"]["uniform"]["winner_probability"] == Fraction(2, 3)
+    assert top_batch["models"]["uniform"]["boundary_tied"] == 1
+    assert any(r["method"] == "b" and r["metric"] == "winner_probability"
+               for r in top_batch["counterexamples"])
+    assert not top_batch["fixed_weight_authorized"]
+    for invalid, config in [
+        ([comparison, comparison], args),
+        ([dict(comparison, outcomes={1: 1})], args),
+        ([dict(comparison, outcomes={1: 1, 2: 0, 3: 2, 4: 3})], args),
+        ([dict(comparison, factors={**comparison["factors"], 3: {"a": 2, "b": None}})], args),
+        ([comparison], dict(args, models={"a": {"c": 1}})),
+        ([comparison], dict(args, models={"a": {"a": 0}})),
+        ([comparison], dict(args, required=("a", "a"))),
+        ([comparison], dict(args, k=0))]:
+        try:
+            evaluate_top_k_model_comparison(invalid, **config)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid comparison accepted")
+    timed_top = dict(timed, **comparison)
+    assert evaluate_timed_top_k_comparison([timed_top], **args)["evaluation"]["compared"] == 1
+    assert len(evaluate_timed_top_k_comparison(
+        [dict(timed_top, usage="LIMITED_RECEIPT")], **args)["rejected"]) == 1
+    assert evaluate_timed_top_k_comparison(
+        [dict(timed_top, usage="LIMITED_RECEIPT")], retrospective=True,
+        **args)["evaluation"]["compared"] == 1
+    assert len(evaluate_timed_top_k_comparison(
+        [dict(timed_top, feature_observed_at=timed_top["result_observed_at"])],
+        **args)["rejected"]) == 1
+    assert len(evaluate_timed_top_k_comparison(
+        [dict(timed_top, identity_verified=False)], **args)["rejected"]) == 1
     print("RI3 shared comparison tests passed")
 
 
 if __name__ == "__main__":
     self_test()
+
