@@ -21,7 +21,7 @@ def column(n):
         out = chr(65+r)+out
     return out
 
-def read_all(get, *, chunk=200, progress=None, headers=None):
+def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
     if chunk < 1:
         raise ValueError("invalid chunk")
     meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
@@ -34,10 +34,20 @@ def read_all(get, *, chunk=200, progress=None, headers=None):
         if grid["columnCount"] < width:
             raise ValueError("source schema width mismatch")
         rows = []
-        for start in range(1,grid["rowCount"]+1,chunk):
-            end = min(start+chunk-1,grid["rowCount"])
-            area = f"'{name}'!A{start}:{column(width)}{end}"
-            values = get("/values/"+quote(area,safe=""),{"valueRenderOption":"FORMATTED_VALUE"}).get("values",[])
+        bounds = [(start, min(start+chunk-1,grid["rowCount"])) for start in range(1,grid["rowCount"]+1,chunk)]
+        areas = [f"'{name}'!A{start}:{column(width)}{end}" for start,end in bounds]
+        def blocks():
+            size = 4 if batch_get else 1
+            for i in range(0, len(areas), size):
+                group = areas[i:i+size]
+                if batch_get:
+                    result = batch_get(group)
+                    if len(result) != len(group):
+                        raise ValueError("batch response range count mismatch")
+                    yield from result
+                else:
+                    yield get("/values/"+quote(group[0],safe=""),{"valueRenderOption":"FORMATTED_VALUE"}).get("values",[])
+        for (start,end), values in zip(bounds, blocks(), strict=True):
             for offset,row in enumerate(values):
                 if start+offset == 1:
                     if not row or not row[0]:
@@ -191,7 +201,10 @@ def live():
             persist_progress(progress_path, {'state': 'reading', **event})
         print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
     headers = {}
-    data = read_all(get, progress=progress, headers=headers)
+    def batch_get(areas):
+        result = get('/values:batchGet', {'ranges': areas, 'valueRenderOption': 'FORMATTED_VALUE'})
+        return [v.get('values', []) for v in result['valueRanges']]
+    data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
     summary = summarize(data, headers=headers)
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -221,6 +234,12 @@ def self_test():
     assert events[-1]['processed_grid_rows'] == 5
     assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
     assert len(data)==len(TABLES)
+    calls = []
+    def fake_batch(areas):
+        calls.append(areas)
+        return [get('/values/'+quote(a,safe=''),{}).get('values',[]) for a in areas]
+    assert read_all(get,chunk=2,batch_get=fake_batch) == data
+    assert len(calls) == len(TABLES)
     sample = {"prediction_authorized": False, "result_races": 2}
     args = dict(period="2026-01-01/2026-01-02", source_digest="a"*64, source_url="https://www.jra.go.jp/")
     first = research_record(sample, observed_at="2026-01-03", **args)
