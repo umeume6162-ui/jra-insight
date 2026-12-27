@@ -25,7 +25,7 @@ def race_context(record):
         going="unknown"
     return domain,track,surface,distance,going
 
-def analyze(records):
+def analyze(records, *, private_details=False):
     races = defaultdict(list)
     for row in records.values():
         races[row["race_id"]].append(row)
@@ -54,11 +54,12 @@ def analyze(records):
             label = "above" if w > mean else "other"
             g[label+"_n"] += 1
             g[label+"_top3"] += int(r["finish"]<=3)
-    return {"groups":dict(groups),"factor_profiles":factor_profiles(records),"prediction_authorized":False,"adoption":"exploratory_only"}
+    return {"groups":dict(groups),"factor_profiles":factor_profiles(records, private_details=private_details),"prediction_authorized":False,"adoption":"exploratory_only"}
 
-def factor_profiles(records):
+def factor_profiles(records, *, private_details=False):
     """Descriptive conditional counts; never infer identities from names."""
-    totals = defaultdict(lambda: [0,0])
+    totals = defaultdict(lambda: [0,0,0,0])
+    dates = defaultdict(set)
     missing = defaultdict(int)
     pedigree_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
@@ -120,18 +121,51 @@ def factor_profiles(records):
                 continue
             k=(*context,factor,str(value))
             totals[k][0]+=1
-            totals[k][1]+=int(r["finish"]<=3)
+            totals[k][1]+=int(r["finish"]==1)
+            totals[k][2]+=int(r["finish"]<=2)
+            totals[k][3]+=int(r["finish"]<=3)
+            if private_details and re.fullmatch(r"\d{4}-\d{2}-\d{2}",str(r.get("date",""))):
+                dates[k].add(r["date"])
     # Only aggregate coverage in logs; no raw labels or individual records.
     coverage=defaultdict(lambda: {"observations":0,"top3":0,"condition_groups":0})
-    for k,(n,t) in totals.items():
+    for k,(n,w,p,t) in totals.items():
         c=coverage[k[-2]]
         c["observations"]+=n
         c["top3"]+=t
         c["condition_groups"]+=1
-    return {"coverage":dict(coverage),"missing":dict(missing),
+    profile = {"coverage":dict(coverage),"missing":dict(missing),
             "pedigree_conflicts":dict(pedigree_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
             "identity_resolution":False}
+    if private_details:
+        # A comparison is descriptive: identical explicit race conditions,
+        # other observed labels only. Missing labels/outcomes are not losses.
+        from collections import Counter
+        contexts = defaultdict(Counter)
+        for k,counts in totals.items():
+            contexts[k[:-1]].update(dict(enumerate(counts)))
+        def metrics(counts):
+            n,w,p,t = counts
+            return {"n":n,"wins":w,"top2":p,"top3":t,"outside_top3":n-t,
+                    "win_rate":round(w/n,6) if n else None,
+                    "top2_rate":round(p/n,6) if n else None,
+                    "top3_rate":round(t/n,6) if n else None}
+        details=[]
+        for k,counts in sorted(totals.items()):
+            domain,track,surface,distance,going,factor,label=k
+            others=[contexts[k[:-1]][i]-v for i,v in enumerate(counts)]
+            good_key=(*k[:4],"良",*k[5:])
+            comparable="unknown" not in (track,surface,distance,going)
+            good=totals.get(good_key) if comparable and going in ("稍重","重","不良") else None
+            days=dates[k]
+            details.append({"domain":domain,"track":track,"surface":surface,
+                "distance":distance,"going":going,"factor":factor,"label":label,
+                "observed":metrics(counts),"other_labels_same_condition":metrics(others) if comparable else None,
+                "same_label_good_going":metrics(good) if good else None,
+                "first_result_date":min(days) if days else None,
+                "last_result_date":max(days) if days else None})
+        profile["private_condition_groups"]=details
+    return profile
 
 def self_test():
     a={"domain":"JRA","race_id":"r","raw":{"斤量":"55"},"finish":1}
@@ -157,6 +191,16 @@ def self_test():
     assert profile["coverage"]["damsire"]["observations"]==2
     assert profile["missing"]["damsire"]==2
     assert not profile["identity_resolution"]
+    assert "private_condition_groups" not in profile
+    cases={1:{**base,"date":"2026-12-01","horse_master_retrospective":master},
+           2:{**base,"date":"2026-12-02","finish":2,"horse_master_retrospective":master},
+           3:{**base,"date":"2026-12-03","finish":4,"horse_master_retrospective":master}}
+    detail=factor_profiles(cases,private_details=True)["private_condition_groups"]
+    sire=next(d for d in detail if d["factor"]=="sire")
+    assert sire["observed"]=={"n":3,"wins":1,"top2":2,"top3":2,"outside_top3":1,
+        "win_rate":0.333333,"top2_rate":0.666667,"top3_rate":0.666667}
+    assert sire["other_labels_same_condition"] is None  # unknown condition is not a matched comparison
+    assert sire["first_result_date"]=="2026-12-01" and sire["last_result_date"]=="2026-12-03"
     # NAR official result CSV itself contains pedigree and breeder labels.
     nar={"domain":"NAR","race_id":"n","raw":{"csv":{"父馬名":"父A","母馬名":"母A",
          "母父馬名":"母父A","生産牧場名":"牧場A","負担重量":"55"}},"finish":1,
