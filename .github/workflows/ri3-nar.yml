@@ -244,6 +244,7 @@ jobs:
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
           RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
+          RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
         run: python ri3/nar/owner_archive.py
 
   owner-prerace-receipt:
@@ -280,7 +281,8 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       (github.event.head_commit.message == 'Accept approved NAR prior-day archive 96R' ||
-       github.event.head_commit.message == 'Accept registered NAR prior-day archive')
+       github.event.head_commit.message == 'Accept registered NAR prior-day archive' ||
+       startsWith(github.event.head_commit.message, 'Accept registered NAR prior-day archive '))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
@@ -302,5 +304,6 @@ jobs:
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
           RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
+          RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
         run: python ri3/nar/accept_owner_prerace.py
 
