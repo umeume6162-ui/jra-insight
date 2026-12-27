@@ -1,0 +1,89 @@
+"""Private read-only Sheets adapter; output aggregate counts only."""
+import json
+import os
+from urllib.parse import quote
+from full_history_foundation import build
+
+TABLES = {"RI3_JRA_RESULTS":9,"RI3_NAR_RESULTS":9,"RI3_JRA_PRERACE":9,
+          "RI3_NAR_PRERACE":9,"全出走馬成績":27,"全レース台帳":26,
+          "馬マスター":13,"出走馬データ":17,"コースマスター":15,
+          "騎手マスター":7,"調教師マスター":7,"生産者マスター":6}
+
+def column(n):
+    out = ""
+    while n:
+        n, r = divmod(n-1,26)
+        out = chr(65+r)+out
+    return out
+
+def read_all(get, *, chunk=200):
+    if chunk < 1:
+        raise ValueError("invalid chunk")
+    meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
+    grids = {s["properties"]["title"]:s["properties"]["gridProperties"] for s in meta["sheets"]}
+    data = {}
+    for name,width in TABLES.items():
+        grid = grids[name]
+        if grid["columnCount"] < width:
+            raise ValueError("source schema width mismatch")
+        rows = []
+        for start in range(1,grid["rowCount"]+1,chunk):
+            end = min(start+chunk-1,grid["rowCount"])
+            area = f"'{name}'!A{start}:{column(width)}{end}"
+            values = get("/values/"+quote(area,safe=""),{"valueRenderOption":"FORMATTED_VALUE"}).get("values",[])
+            for offset,row in enumerate(values):
+                if start+offset == 1:
+                    if not row or not row[0]:
+                        raise ValueError("missing source header")
+                    continue
+                if any(v not in ("",None) for v in row):
+                    rows.append((row+[""]*width)[:width])
+        data[name] = rows
+    return data
+
+def summarize(data):
+    result = build({"JRA":data["RI3_JRA_RESULTS"],"NAR":data["RI3_NAR_RESULTS"]},
+                   data["全出走馬成績"],data["全レース台帳"])
+    return {"source_rows":{k:len(v) for k,v in data.items()},
+            "result_races":result["race_count"],"integration":result["counts"],
+            "conflicts":len(result["conflicts"]),"prediction_authorized":False,
+            "masters_and_prerace_integrated":False}
+
+def live():
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import AuthorizedSession
+    credentials = service_account.Credentials.from_service_account_info(
+        json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
+        scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+    session = AuthorizedSession(credentials)
+    base = "https://sheets.googleapis.com/v4/spreadsheets/"+os.environ["JRA_SHEET_ID"]
+    def get(path,params):
+        response = session.get(base+path,params=params,timeout=60)
+        if response.status_code != 200:
+            raise RuntimeError("Sheets read failed: "+str(response.status_code))
+        return response.json()
+    print(json.dumps(summarize(read_all(get)),ensure_ascii=False))
+
+def self_test():
+    from urllib.parse import unquote
+    def get(path,params):
+        if not path:
+            return {"sheets":[{"properties":{"title":k,"gridProperties":{"rowCount":5,"columnCount":v}}} for k,v in TABLES.items()]}
+        area = unquote(path)
+        if "A1:" in area:
+            return {"values":[["header"],["first"]]}
+        if "A3:" in area:
+            return {"values":[[],["later"]]}
+        return {"values":[["last"]]}
+    data = read_all(get,chunk=2)
+    assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
+    assert len(data)==len(TABLES)
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["self-test"]:
+        self_test()
+    elif sys.argv[1:] == ["read"]:
+        live()
+    else:
+        raise SystemExit("Specify self-test or read")
