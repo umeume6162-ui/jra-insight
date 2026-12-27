@@ -3,11 +3,12 @@ import json
 import os
 from urllib.parse import quote
 from full_history_foundation import build
+from full_history_links import integrate
 
 TABLES = {"RI3_JRA_RESULTS":9,"RI3_NAR_RESULTS":9,"RI3_JRA_PRERACE":9,
           "RI3_NAR_PRERACE":9,"全出走馬成績":27,"全レース台帳":26,
-          "馬マスター":13,"出走馬データ":17,"コースマスター":15,
-          "騎手マスター":7,"調教師マスター":7,"生産者マスター":6}
+          "馬マスター":13,"出走馬データ":26,"コースマスター":15,
+          "騎手マスター":7,"調教師マスター":7,"生産者マスター":6,"血統・関係者分析":17,"コース・馬場分析":16}
 
 def column(n):
     out = ""
@@ -44,7 +45,8 @@ def read_all(get, *, chunk=200):
 def summarize(data):
     result = build({"JRA":data["RI3_JRA_RESULTS"],"NAR":data["RI3_NAR_RESULTS"]},
                    data["全出走馬成績"],data["全レース台帳"])
-    return {"source_rows":{k:len(v) for k,v in data.items()},
+    links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
+    return {"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
             "result_races":result["race_count"],"integration":result["counts"],
             "conflicts":len(result["conflicts"]),"prediction_authorized":False,
             "masters_and_prerace_integrated":False}
