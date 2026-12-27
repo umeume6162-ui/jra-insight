@@ -21,7 +21,7 @@ def column(n):
         out = chr(65+r)+out
     return out
 
-def read_all(get, *, chunk=200, progress=None):
+def read_all(get, *, chunk=200, progress=None, headers=None):
     if chunk < 1:
         raise ValueError("invalid chunk")
     meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
@@ -42,6 +42,8 @@ def read_all(get, *, chunk=200, progress=None):
                 if start+offset == 1:
                     if not row or not row[0]:
                         raise ValueError("missing source header")
+                    if headers is not None:
+                        headers[name] = row
                     continue
                 if any(v not in ("",None) for v in row):
                     rows.append((row+[""]*width)[:width])
@@ -51,13 +53,27 @@ def read_all(get, *, chunk=200, progress=None):
         data[name] = rows
     return data
 
-def summarize(data):
-    result = build({"JRA":data["RI3_JRA_RESULTS"],"NAR":data["RI3_NAR_RESULTS"]},
+def summarize(data, headers=None):
+    legacy_research_rows = []
+    legacy_held = 0
+    if headers is not None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from jra_legacy_migration import inherited_plan
+        now = datetime.now(ZoneInfo('Asia/Tokyo'))
+        existing = {r[0]: r for r in data['RI3_JRA_RESULTS']}
+        candidates, _, held = inherited_plan(
+            [headers['全レース台帳']] + data['全レース台帳'],
+            [headers['全出走馬成績']] + data['全出走馬成績'],
+            existing, now.date(), now.isoformat())
+        legacy_research_rows = list(candidates.values())
+        legacy_held = len(held)
+    result = build({"JRA":data["RI3_JRA_RESULTS"] + legacy_research_rows,"NAR":data["RI3_NAR_RESULTS"]},
                    data["全出走馬成績"],data["全レース台帳"])
     links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
     received = join_received(result["records"],data["RI3_NAR_PRERACE"])
     return {"research":analyze(result["records"]),"received_links":received,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
-            "result_races":result["race_count"],"integration":result["counts"],
+            "result_races":result["race_count"],"legacy_research_only_races":len(legacy_research_rows),"legacy_held_races":legacy_held,"integration":result["counts"],
             "conflicts":len(result["conflicts"]),"prediction_authorized":False,
             "masters_and_prerace_integrated":False}
 
@@ -105,7 +121,8 @@ def live():
         if progress_path:
             persist_progress(progress_path, {'state': 'reading', **event})
         print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
-    summary = summarize(read_all(get, progress=progress))
+    headers = {}
+    summary = summarize(read_all(get, progress=progress, headers=headers), headers=headers)
     print(json.dumps(summary,ensure_ascii=False))
     if progress_path:
         persist_progress(progress_path, {'state': 'read_and_summary_complete', 'source_rows': summary['source_rows'], 'result_races': summary['result_races']})
