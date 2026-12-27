@@ -384,6 +384,71 @@ def join_observed_field(features, results):
             "outcomes": outcomes, "identity_verified": True}
 
 
+def evaluate_weight_change_groups(races, *, threshold=10):
+    """Retrospective, race-paired bodyweight change diagnostic, not a causal model.
+
+    Runners contain raw observed (finish, change_kg, bodyweight_kg) triples.
+    Missing or nonnumeric observations are excluded, never scored as failures.
+    Compare absolute changes and both directions separately against the same
+    race's smaller-change group. No fixed model adjustment is authorized.
+    """
+    import re
+    from fractions import Fraction
+    if type(threshold) is not int or threshold <= 0:
+        raise ValueError("positive integer threshold required")
+
+    def integer(value, *, signed=False):
+        if type(value) not in (str, int):
+            return None
+        raw = str(value).strip()
+        if not re.fullmatch(r"[+-]?[0-9]+" if signed else r"[0-9]+", raw):
+            return None
+        return int(raw)
+
+    labels = ("small", "gain", "loss", "large")
+    def counts():
+        return {k: {"runners": 0, "podium": 0} for k in labels}
+    comparisons = {k: {"higher": 0, "lower": 0, "equal": 0,
+                       "not_comparable": 0, "delta_sum": Fraction(0)}
+                   for k in ("gain", "loss", "large")}
+    total = counts()
+    seen = set()
+    declared = eligible = missing = 0
+    for race in races:
+        key = race["race_id"]
+        if not isinstance(key, str) or not key or key in seen:
+            raise ValueError("duplicate or missing race identity")
+        seen.add(key)
+        local = counts()
+        for raw_rank, raw_change, raw_weight in race["runners"]:
+            declared += 1
+            rank = integer(raw_rank)
+            change = integer(raw_change, signed=True)
+            weight = integer(raw_weight)
+            if rank is None or rank <= 0 or change is None or weight is None or weight <= 0:
+                missing += 1
+                continue
+            eligible += 1
+            category = "gain" if change >= threshold else "loss" if change <= -threshold else "small"
+            for group in ((category, "large") if category != "small" else (category,)):
+                for target in (local, total):
+                    target[group]["runners"] += 1
+                    target[group]["podium"] += int(rank <= 3)
+        baseline = local["small"]
+        for group, report in comparisons.items():
+            other = local[group]
+            if not baseline["runners"] or not other["runners"]:
+                report["not_comparable"] += 1
+                continue
+            delta = Fraction(other["podium"], other["runners"]) - Fraction(baseline["podium"], baseline["runners"])
+            report["higher" if delta > 0 else "lower" if delta < 0 else "equal"] += 1
+            report["delta_sum"] += delta
+    return {"usage": "RETROSPECTIVE_WEIGHT_CHANGE_ONLY", "threshold": threshold,
+            "races": len(seen), "declared": declared, "eligible": eligible,
+            "missing": missing, "groups": total, "paired": comparisons,
+            "fixed_adjustment_authorized": False}
+
+
 def self_test():
     from fractions import Fraction
     assert compare_direction(1, 0) == 1
@@ -504,6 +569,24 @@ def self_test():
     assert evaluate_observed_top_k({1: 1, 2: 0}, {1: None, 2: 1}, k=1)["winner_probability"] is None
     assert evaluate_observed_top_k({1: 1, 2: 0}, {1: 2, 2: 3}, k=1)["winner_probability"] is None
     assert evaluate_observed_top_k({1: 1, 2: 0}, {1: 1, 2: 2}, k=1)["winner_probability"] == 1
+    weight = evaluate_weight_change_groups([
+        {"race_id": "a", "runners": [("1", "+10", "480"), ("4", "-10", "460"),
+                                    ("2", "0", "470"), ("取消", "+12", "480"),
+                                    ("3", "", "470"), ("3", "8", "計不")]},
+        {"race_id": "b", "runners": [("5", "0", "475"), ("1", "-12", "490")]},
+    ])
+    assert weight["declared"] == 8 and weight["eligible"] == 5 and weight["missing"] == 3
+    assert weight["groups"]["large"] == {"runners": 3, "podium": 2}
+    assert weight["paired"]["gain"]["equal"] == 1 and weight["paired"]["gain"]["not_comparable"] == 1
+    assert weight["paired"]["loss"]["lower"] == 1 and weight["paired"]["loss"]["higher"] == 1
+    assert weight["paired"]["large"]["delta_sum"] == Fraction(1, 2)
+    assert not weight["fixed_adjustment_authorized"]
+    try:
+        evaluate_weight_change_groups([{"race_id": "r", "runners": []}] * 2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("duplicate weight study race accepted")
     print("RI3 shared comparison tests passed")
 
 
