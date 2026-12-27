@@ -252,7 +252,12 @@ def parse_card(document, url):
         # a numbered current CARD and an explicitly headed HISTORY table of
         # five past entries. Owner-approved acceptance job 155745858978
         # also observed the same explicit roles in three four-row history tables.
-        # No heuristic based only on row count or order.
+        # 2026-12-27 repeated scheduled diagnostics (run 52101399099,
+        # job 161103026812) also show explicitly headed one-row HISTORY
+        # sections beside complete 16- and 12-runner cards. A history
+        # section may have fewer than five observations. Its semantic
+        # heading, columns, direct links and absence of current-card
+        # numbering/frame cells are mandatory, never row count or order alone.
         # Continue through the unchanged complete-card validator below.
         def current_card_shape(v):
             return (v["heading_roles"]==["CARD"]
@@ -266,7 +271,7 @@ def parse_card(document, url):
                     and {"HORSE_NAME","TIME"}.issubset(v["header_roles"])
                     and "HORSE_NUMBER" not in v["header_roles"]
                     and v["data_rows"]==v["horse_rows"]==v["direct_profile_link_rows"]
-                    and v["horse_rows"] in (4,5)
+                    and 1<=v["horse_rows"]<=5
                     and v["number_cells"]==v["frame_cell_rows"]==v["nested_table_count"]==0)
         current_indexes=[i for i,v in enumerate(shapes) if current_card_shape(v)]
         history_indexes=[i for i,v in enumerate(shapes) if reviewed_history_shape(v)]
@@ -445,7 +450,7 @@ def parser_self_test():
     assert all(v["contiguous_from_one"] for v in report["candidate_shapes"])
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
     assert "accessU" not in capture.getvalue() and "試験騎手" not in capture.getvalue()
-    # Only the reviewed explicit CARD + five-row HISTORY shape may resolve.
+    # Only a complete explicit CARD + bounded, explicit HISTORY shape may resolve.
     # Model the observed semantic headings and columns, not horse identities.
     historical_row=row1.replace('<td class="num">1</td>','').replace('<td class="waku" rowspan="2"><img alt="枠1"></td>','')
     historical='<h3>過去5年の成績</h3><table class="history unknown-secret"><thead><tr><th>年</th><th>着順</th><th>馬名</th><th>タイム</th></tr></thead><tbody>'+historical_row*5+'</tbody></table>'
@@ -464,8 +469,33 @@ def parser_self_test():
     assert roles[1]["number_cells"]==0 and "unknown-secret" not in capture.getvalue()
     assert "試験馬" not in capture.getvalue() and "2024100001" not in capture.getvalue()
     assert records[1]["status"]=="RI3_CARD_EXPLICIT_HISTORY_TABLE_EXCLUDED"
+    for count in (1,2,3,4,5):
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert parse_card(current+historical.replace(historical_row*5,historical_row*count),SAMPLE)["runners"]==card["runners"]
+    # Reproduce the reviewed 12/27 structural counts with synthetic identities.
+    for count in (12,16):
+        rows=[]
+        for n in range(1,count+1):
+            rows.append(row2.replace('>2</td>',f'>{n}</td>')
+                        .replace('2024100002',f'202410{n:04d}')
+                        .replace('試験馬2',f'試験馬{n}')
+                        .replace('<tr>','<tr><td class="waku"><img alt="枠1"></td>'))
+        full=current.replace(row1+row2,''.join(rows)).replace("<th>枠番</th>","").replace("<th>馬名</th>","")
+        one_history=historical.replace(historical_row*5,historical_row).replace("<th>年</th>","").replace("<th>着順</th>","")
+        with contextlib.redirect_stdout(io.StringIO()):
+            parsed=parse_card(full+one_history,SAMPLE)
+            assert [r["horse_number"] for r in parsed["runners"]]==list(range(1,count+1))
+            assert len({r["horse_id"] for r in parsed["runners"]})==count
+    # 12/27 Nakayama 9 has one nonnumeric horse number. Never infer it
+    # from adjacent rows or from the history table.
+    partial=current.replace('>2</td>','></td>')+historical
     with contextlib.redirect_stdout(io.StringIO()):
-        assert parse_card(current+historical.replace(historical_row*5,historical_row*4),SAMPLE)["runners"]==card["runners"]
+        try:
+            parse_card(partial,SAMPLE)
+        except ValueError as exc:
+            assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
+        else:
+            raise AssertionError("partially numbered multiple table accepted")
     reversed_tables=header+historical+current[len(header):]
     with contextlib.redirect_stdout(io.StringIO()):
         assert parse_card(reversed_tables,SAMPLE)["runners"]==card["runners"]
@@ -476,7 +506,8 @@ def parser_self_test():
         current.replace("出馬表","別表")+historical,
         current+historical.replace("<th>タイム</th>","<th>別項目</th>"),
         current+historical.replace("<th>年</th>","<th>馬番</th>"),
-        current+historical.replace(historical_row*5,historical_row*3),
+        current+historical.replace(historical_row*5,historical_row).replace("過去5年の成績","別表"),
+        current+current[len(header):],
         current+historical.replace(historical_row*5,historical_row*6),
         current+historical.replace(historical_row,historical_row.replace('<td class="horse">','<td class="num">1</td><td class="horse">'),1),
         current+historical+historical,
@@ -567,3 +598,4 @@ if __name__=="__main__":
         parser_probe()
     else:
         shape_probe(args.reviewed_key)
+
