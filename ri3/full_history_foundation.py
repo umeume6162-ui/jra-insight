@@ -10,7 +10,7 @@ def number(value):
     s = norm(value)
     return int(s) if s.isdecimal() and int(s) > 0 else None
 
-def build(ledgers, legacy_rows, legacy_races):
+def build(ledgers, legacy_rows, legacy_races, *, legacy_held_keys=()):
     """Inputs are full, headerless Sheets rows; retain source boundaries."""
     records, conflicts = {}, []
     races = set()
@@ -36,9 +36,16 @@ def build(ledgers, legacy_rows, legacy_races):
                     race_metadata=payload.get('race', {}), source_hash=row[8] if len(row)>8 else None)
                 counts[domain] += 1
     old = {r[0]: r for r in legacy_races}
+    held = set(legacy_held_keys)
     seen = set()
     for row in legacy_rows:
         counts["legacy_read"] += 1
+        # The whole legacy race failed the canonical eligibility comparison.
+        # Do not attach its auxiliary fields even to matching individual horses.
+        # The independently accepted official result remains in records.
+        if row[0] in held:
+            counts["legacy_held_rows_excluded"] += 1
+            continue
         key = (row[0], number(row[2]))
         if key in seen:
             conflicts.append((key, "duplicate legacy"))
@@ -77,6 +84,13 @@ def self_test():
     assert len(result["records"]) == 1
     assert result["counts"]["legacy_joined"] == 1
     assert not result["prediction_authorized"]
+    old[21] = "父"
+    held = build({"JRA":[row]},[old],[race],legacy_held_keys={"r"})
+    assert held["race_count"] == 1
+    assert held["records"][("r",1)]["finish"] == 1
+    assert held["records"][("r",1)]["legacy"] is None
+    assert held["counts"]["legacy_held_rows_excluded"] == 1
+    assert "legacy_joined" not in held["counts"]
     old[4] = "別馬"
     assert len(build({"JRA":[row]},[old],[race])["conflicts"]) == 1
 
