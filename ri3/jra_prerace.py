@@ -259,13 +259,17 @@ def parse_card(document, url):
         # heading, columns, direct links and absence of current-card
         # numbering/frame cells are mandatory, never row count or order alone.
         # Continue through the unchanged complete-card validator below.
-        def current_card_shape(v):
+        def current_card_structure(v):
             return (v["heading_roles"]==["CARD"]
                     and "HORSE_NUMBER" in v["header_roles"]
                     and 1<=v["horse_rows"]<=18
-                    and v["data_rows"]==v["horse_rows"]==v["number_cells"]==v["numeric_cells"]==v["unique_numbers"]==v["direct_profile_link_rows"]==v["jockey_cell_rows"]
-                    and v["contiguous_from_one"] and v["frame_cell_rows"]>0
+                    and v["data_rows"]==v["horse_rows"]==v["number_cells"]==v["direct_profile_link_rows"]==v["jockey_cell_rows"]
+                    and v["frame_cell_rows"]>0
                     and v["nested_table_count"]==0)
+        def current_card_shape(v):
+            return (current_card_structure(v)
+                    and v["horse_rows"]==v["numeric_cells"]==v["unique_numbers"]
+                    and v["contiguous_from_one"])
         def reviewed_history_shape(v):
             return (v["heading_roles"]==["HISTORY"]
                     and {"HORSE_NAME","TIME"}.issubset(v["header_roles"])
@@ -275,6 +279,15 @@ def parse_card(document, url):
                     and v["number_cells"]==v["frame_cell_rows"]==v["nested_table_count"]==0)
         current_indexes=[i for i,v in enumerate(shapes) if current_card_shape(v)]
         history_indexes=[i for i,v in enumerate(shapes) if reviewed_history_shape(v)]
+        # A uniquely identified CARD with a missing/non-numeric number is
+        # still incomplete, not an ambiguous table. Diagnose without accepting
+        # it, assigning a number, or using the numbering-pending fallback.
+        structural_indexes=[i for i,v in enumerate(shapes) if current_card_structure(v)]
+        if (len(tables)==2 and len(structural_indexes)==1 and len(history_indexes)==1
+            and structural_indexes[0]!=history_indexes[0]):
+            v=shapes[structural_indexes[0]]
+            if v["numeric_cells"]<v["number_cells"]:
+                raise ValueError("RI3_CARD_NUMBERING_PARTIAL")
         if (len(tables)!=2 or len(current_indexes)!=1 or len(history_indexes)!=1
             or current_indexes[0]==history_indexes[0]):
             raise ValueError("RI3_CARD_RUNNER_TABLE_ABSENT" if not tables else "RI3_CARD_RUNNER_TABLE_MULTIPLE")
@@ -488,14 +501,32 @@ def parser_self_test():
             assert len({r["horse_id"] for r in parsed["runners"]})==count
     # 12/27 Nakayama 9 has one nonnumeric horse number. Never infer it
     # from adjacent rows or from the history table.
-    partial=current.replace('>2</td>','></td>')+historical
+    rows=[]
+    for n in range(1,15):
+        rows.append(row2.replace('>2</td>',f'>{n}</td>')
+                    .replace('2024100002',f'202410{n:04d}')
+                    .replace('試験馬2',f'試験馬{n}')
+                    .replace('<tr>','<tr><td class="waku"><img alt="枠1"></td>'))
+    fourteen=current.replace(row1+row2,''.join(rows))
+    for missing in ("", "-", "未定"):
+        partial=fourteen.replace('class="num">7<',f'class="num">{missing}<')
+        for candidate in (partial+historical,header+historical+partial[len(header):]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    parse_card(candidate,SAMPLE)
+                except ValueError as exc:
+                    assert type(exc) is ValueError and str(exc)=="RI3_CARD_NUMBERING_PARTIAL"
+                else:
+                    raise AssertionError("partially numbered multiple table accepted")
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                parse_card(partial+historical.replace("過去5年の成績","別表"),SAMPLE)
+            except ValueError as exc:
+                assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
+            else:
+                raise AssertionError("unknown history structure accepted")
     with contextlib.redirect_stdout(io.StringIO()):
-        try:
-            parse_card(partial,SAMPLE)
-        except ValueError as exc:
-            assert str(exc)=="RI3_CARD_RUNNER_TABLE_MULTIPLE"
-        else:
-            raise AssertionError("partially numbered multiple table accepted")
+        assert len(parse_card(fourteen+historical,SAMPLE)["runners"])==14
     reversed_tables=header+historical+current[len(header):]
     with contextlib.redirect_stdout(io.StringIO()):
         assert parse_card(reversed_tables,SAMPLE)["runners"]==card["runners"]
