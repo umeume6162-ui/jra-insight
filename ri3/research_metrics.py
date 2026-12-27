@@ -75,6 +75,45 @@ def evaluate_observed_scores(scores, outcomes):
     }
 
 
+def evaluate_observed_top_k(scores, outcomes, *, k):
+    """Exact top-k capture with fractional boundary ties; no arbitrary tie break.
+
+    Only observed scores can be selected. Fewer than k scored runners means
+    insufficient coverage, not a loss. Any potentially selected unknown finish
+    makes outcome metrics unknown. The winner metric measures probability of
+    capturing at least one winner under uniform selection at the boundary.
+    No weights, source or deployment decisions are made here.
+    """
+    from fractions import Fraction
+    from math import comb
+    if type(k) is not int or k <= 0 or set(scores) != set(outcomes):
+        raise ValueError("invalid k or field identity mismatch")
+    if any(v is not None and (type(v) is not int or v <= 0) for v in outcomes.values()):
+        raise ValueError("invalid finish")
+    known = {key: Fraction(value) for key, value in scores.items() if value is not None}
+    out = {"declared": len(scores), "scored": len(known), "k": k,
+           "eligible": len(known) >= k, "boundary_tied": False,
+           "winner_probability": None, "expected_podium_members": None}
+    if not out["eligible"]:
+        return out
+    threshold = sorted(known.values(), reverse=True)[k - 1]
+    above = {key for key, value in known.items() if value > threshold}
+    boundary = {key for key, value in known.items() if value == threshold}
+    slots = k - len(above)
+    out["boundary_tied"] = slots < len(boundary)
+    if any(outcomes[key] is None for key in above | boundary):
+        return out
+    winners = {key for key, rank in outcomes.items() if rank == 1}
+    podium = {key for key, rank in outcomes.items() if rank is not None and rank <= 3}
+    if winners:
+        misses = len(boundary - winners)
+        out["winner_probability"] = (Fraction(1) if above & winners else
+            1 - Fraction(comb(misses, slots), comb(len(boundary), slots)))
+    out["expected_podium_members"] = (len(above & podium)
+        + Fraction(slots * len(boundary & podium), len(boundary)))
+    return out
+
+
 def compose_observed_scores(factors, weights):
     """Experimental weighted composition of normalized observed factors.
     Weights are explicit research inputs, never defaults or approved weights.
@@ -455,6 +494,16 @@ def self_test():
         pass
     else:
         raise AssertionError("invalid normalized factor accepted")
+    top = evaluate_observed_top_k({1: 1, 2: 0, 3: 0, 4: 0}, {1: 4, 2: 1, 3: 2, 4: 3}, k=3)
+    assert top["winner_probability"] == Fraction(2, 3)
+    assert top["expected_podium_members"] == 2 and top["boundary_tied"]
+    tied_winners = evaluate_observed_top_k({1: 1, 2: 1, 3: 1, 4: 1}, {1: 1, 2: 1, 3: 3, 4: 4}, k=2)
+    assert tied_winners["winner_probability"] == Fraction(5,6)
+    assert tied_winners["expected_podium_members"] == Fraction(3,2)
+    assert not evaluate_observed_top_k({1: 1, 2: None}, {1: 1, 2: 2}, k=2)["eligible"]
+    assert evaluate_observed_top_k({1: 1, 2: 0}, {1: None, 2: 1}, k=1)["winner_probability"] is None
+    assert evaluate_observed_top_k({1: 1, 2: 0}, {1: 2, 2: 3}, k=1)["winner_probability"] is None
+    assert evaluate_observed_top_k({1: 1, 2: 0}, {1: 1, 2: 2}, k=1)["winner_probability"] == 1
     print("RI3 shared comparison tests passed")
 
 
