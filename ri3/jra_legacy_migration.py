@@ -302,7 +302,7 @@ def inherited_row(race_rows, runner_rows, key, today, observed):
                 RI3_alternate_source_count=sum(r.get("RI3_source_linkage_pending") is True for r in runners))
     return row_for(key, race["出典URL"], race, runners, observed)
 
-def inherited_plan(race_rows, runner_rows, existing, today, observed):
+def inherited_plan(race_rows, runner_rows, existing, today, observed, *, held_details=None):
     """All legacy keys partitioned into candidates, existing and held; no writes."""
     keys = sorted({r["レースID"] for r in records(race_rows, RACE_REQUIRED)})
     # Validate runner header before classifying individual keys.
@@ -320,8 +320,13 @@ def inherited_plan(race_rows, runner_rows, existing, today, observed):
                 already.append(key)
             else:
                 candidates[key] = inherited_row(race_rows, runner_rows, key, today, observed)
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as exc:
             held.append(key)
+            if held_details is not None:
+                # Keep the existing decision unchanged. Only known machine
+                # codes are retained, never exception text containing cells.
+                code=str(exc)
+                held_details[key]=code if re.fullmatch(r"(?:LEGACY|OFFICIAL|RI3)_[A-Z0-9_]+",code) else type(exc).__name__
     return candidates, already, held
 
 def legacy_snapshot(ledger):
@@ -416,6 +421,18 @@ def self_test():
     from unittest.mock import Mock, patch
     current = datetime(2026,12,16,22,0,tzinfo=ZoneInfo("Asia/Tokyo"))
     row = row_for(key,url,official_race,official_runners,current.isoformat())
+    # Read-only callers can retain explicit hold reasons without changing the
+    # existing writer's candidate, already-present or held classification.
+    details={}
+    wrong=deepcopy(hrows)
+    wrong[1][4]="2"
+    baseline=inherited_plan(rrows,wrong,{key:row},today,current.isoformat())
+    diagnosed=inherited_plan(rrows,wrong,{key:row},today,current.isoformat(),held_details=details)
+    assert baseline==diagnosed and diagnosed[2]==[key]
+    assert details=={key:"LEGACY_RUNNER_COVERAGE_MISMATCH"}
+    matched={}
+    assert inherited_plan(rrows,hrows,{key:row},today,current.isoformat(),held_details=matched)[1]==[key]
+    assert matched=={}
     led = Mock()
     led.metadata.return_value=[{"properties":{"title":TAB,"sheetId":TAB_ID}}]
     led.read.return_value={}
