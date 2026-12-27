@@ -36,4 +36,13 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_READ_PROGRESS_PATH: ${{ runner.temp }}/ri3-read-progress.json
         run: python ri3/full_history_reader.py read
+      - name: Retain aggregate read progress
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ri3-read-progress-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ri3-read-progress.json
+          if-no-files-found: warn
+          retention-days: 7
