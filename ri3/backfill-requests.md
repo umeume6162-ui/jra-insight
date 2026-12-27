@@ -105,3 +105,7 @@
 2026-12-28 JST: one reviewed horse ID enrichment request; existing official result, all runner identities and original observation preserved. Not a receipt.
 
 - 2026-11-23-TOKYO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202605060620261123%2F06
+
+2026-12-28 JST: one reviewed horse ID enrichment request; existing official result, all runner identities and original observation preserved. Not a receipt.
+
+- 2026-11-23-TOKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060520261123%2F72
