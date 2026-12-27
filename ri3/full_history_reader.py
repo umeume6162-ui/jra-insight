@@ -21,12 +21,14 @@ def column(n):
         out = chr(65+r)+out
     return out
 
-def read_all(get, *, chunk=200):
+def read_all(get, *, chunk=200, progress=None):
     if chunk < 1:
         raise ValueError("invalid chunk")
     meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
     grids = {s["properties"]["title"]:s["properties"]["gridProperties"] for s in meta["sheets"]}
     data = {}
+    total_ranges = sum((grids[name]['rowCount'] + chunk - 1) // chunk for name in TABLES)
+    processed_ranges = 0
     for name,width in TABLES.items():
         grid = grids[name]
         if grid["columnCount"] < width:
@@ -43,6 +45,9 @@ def read_all(get, *, chunk=200):
                     continue
                 if any(v not in ("",None) for v in row):
                     rows.append((row+[""]*width)[:width])
+            processed_ranges += 1
+            if progress is not None:
+                progress({'table': name, 'processed_grid_rows': end, 'total_grid_rows': grid['rowCount'], 'nonempty_rows': len(rows), 'processed_ranges': processed_ranges, 'total_ranges': total_ranges})
         data[name] = rows
     return data
 
@@ -77,7 +82,10 @@ def live():
             delay = max(2**attempt, int(retry) if retry.isdecimal() else 0)
             time.sleep(delay + random.random())
         raise RuntimeError("unreachable")
-    print(json.dumps(summarize(read_all(get)),ensure_ascii=False))
+    def progress(event):
+        import sys
+        print(json.dumps({'read_progress': event}, ensure_ascii=False), file=sys.stderr, flush=True)
+    print(json.dumps(summarize(read_all(get, progress=progress)),ensure_ascii=False))
 
 def self_test():
     from urllib.parse import unquote
@@ -90,7 +98,11 @@ def self_test():
         if "A3:" in area:
             return {"values":[[],["later"]]}
         return {"values":[["last"]]}
-    data = read_all(get,chunk=2)
+    events = []
+    data = read_all(get,chunk=2,progress=events.append)
+    assert len(events) == 3 * len(TABLES)
+    assert events[-1]['processed_ranges'] == events[-1]['total_ranges']
+    assert events[-1]['processed_grid_rows'] == 5
     assert all([r[0] for r in rows]==["first","later","last"] for rows in data.values())
     assert len(data)==len(TABLES)
 
