@@ -7,6 +7,24 @@ def weight(value):
     m = re.fullmatch(r"[☆★△▲◇減]?\s*(\d+(?:\.\d+)?)\s*", str(value or ""))
     return float(m.group(1)) if m and float(m.group(1)) > 0 else None
 
+def race_context(record):
+    """Common explicit conditions; never infer a missing course from venue."""
+    meta=record.get("race_metadata") or {}
+    domain=record["domain"]
+    track=norm(meta.get("競馬場")) or "unknown"
+    surface=norm(meta.get("芝ダート障害") if domain=="JRA" else meta.get("芝ダート区分"))
+    if domain=="NAR" and track in ("帯広ば","帯広"):
+        surface="ばんえい"
+    elif surface not in ("芝","ダート","障害","ばんえい"):
+        surface="unknown"
+    distance=norm(meta.get("距離m") if domain=="JRA" else meta.get("距離"))
+    if not re.fullmatch(r"[1-9][0-9]*",distance):
+        distance="unknown"
+    going=norm(meta.get("馬場状態") if domain=="JRA" else meta.get("馬場"))
+    if going not in ("良","稍重","重","不良"):
+        going="unknown"
+    return domain,track,surface,distance,going
+
 def analyze(records):
     races = defaultdict(list)
     for row in records.values():
@@ -14,10 +32,7 @@ def analyze(records):
     groups = defaultdict(lambda: {"races":0,"eligible":0,"excluded":0,"above_n":0,"above_top3":0,"other_n":0,"other_top3":0,"legacy_used":0,"received_used":0})
     for rows in races.values():
         first = rows[0]
-        meta = first.get("race_metadata", {})
-        track = meta.get("競馬場","unknown")
-        surface = meta.get("芝ダート障害","unknown")
-        key = "|".join((first["domain"],str(track),str(surface)))
+        key = "|".join(race_context(first)[:3])
         g = groups[key]
         g["races"] += 1
         weighted = []
@@ -69,17 +84,20 @@ def factor_profiles(records):
         if not (same_domain and r.get("official_id") and
                 str(master[0])==str(r["official_id"]) and norm(master[1])==r.get("name")):
             master=[""]*13
-        meta = r.get("race_metadata",{})
-        context = (r["domain"],str(meta.get("競馬場","unknown")),str(meta.get("芝ダート障害","unknown")))
+        context = race_context(r)
+        result_csv = csv if r["domain"]=="NAR" else {}
         # These are explanatory source labels, not reconciled sire IDs.
         # A disagreement is held instead of preferring whichever source
         # happens to appear first. Consistent multiple sources count once.
         pedigree={}
         for factor,legacy_col,received_col,master_col in (
-            ("sire",21,"父馬名",4),("dam",22,"母馬名",5),("damsire",23,"母父馬名",6)):
+            ("sire",21,"父馬名",4),("dam",22,"母馬名",5),("damsire",23,"母父馬名",6),
+            ("breeder_label",None,"生産牧場名",None)):
             supplied={source:norm(value) for source,value in (
-                ("legacy",old[legacy_col]),("received",received.get(received_col)),
-                ("master",master[master_col])) if norm(value)}
+                ("result_csv",result_csv.get(received_col)),
+                ("legacy",old[legacy_col] if legacy_col is not None else ""),
+                ("received",received.get(received_col)),
+                ("master",master[master_col] if master_col is not None else "")) if norm(value)}
             labels=set(supplied.values())
             if len(labels)>1:
                 pedigree_conflicts[factor]+=1
@@ -94,8 +112,7 @@ def factor_profiles(records):
         factors = {**pedigree,
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
-                   "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師"),
-                   "breeder_label":received.get("生産牧場名")}
+                   "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
         for factor,value in factors.items():
             if not value or not r.get("finish"):
                 missing[factor]+=1
@@ -106,7 +123,7 @@ def factor_profiles(records):
     # Only aggregate coverage in logs; no raw labels or individual records.
     coverage=defaultdict(lambda: {"observations":0,"top3":0,"condition_groups":0})
     for k,(n,t) in totals.items():
-        c=coverage[k[3]]
+        c=coverage[k[-2]]
         c["observations"]+=n
         c["top3"]+=t
         c["condition_groups"]+=1
@@ -139,6 +156,22 @@ def self_test():
     assert profile["coverage"]["damsire"]["observations"]==2
     assert profile["missing"]["damsire"]==2
     assert not profile["identity_resolution"]
+    # NAR official result CSV itself contains pedigree and breeder labels.
+    nar={"domain":"NAR","race_id":"n","raw":{"csv":{"父馬名":"父A","母馬名":"母A",
+         "母父馬名":"母父A","生産牧場名":"牧場A","負担重量":"55"}},"finish":1,
+         "race_metadata":{"競馬場":"佐賀","芝ダート区分":"ダート","距離":"1300","馬場":"稍重"}}
+    banei={**nar,"race_id":"b","race_metadata":{"競馬場":"帯広ば","芝ダート区分":"ダート","距離":"200","馬場":""}}
+    assert race_context(nar)==("NAR","佐賀","ダート","1300","稍重")
+    assert race_context(banei)==("NAR","帯広ば","ばんえい","200","unknown")
+    assert race_context({"domain":"JRA","race_metadata":{"競馬場":"中山","芝ダート障害":"芝","距離m":"1600","馬場状態":"良"}})==("JRA","中山","芝","1600","良")
+    assert race_context({"domain":"NAR","race_metadata":{"競馬場":"佐賀"}})==("NAR","佐賀","unknown","unknown","unknown")
+    nar_profile=factor_profiles({1:nar,2:banei,3:{**nar,"received_retrospective":{"raw":{"父馬名":"別の父"}}}})
+    assert nar_profile["coverage"]["sire"]["observations"]==2
+    assert nar_profile["coverage"]["sire"]["condition_groups"]==2
+    assert nar_profile["pedigree_conflicts"]["sire"]==1
+    assert nar_profile["pedigree_sources"]["sire"]["result_csv"]==2
+    assert nar_profile["pedigree_sources"]["breeder_label"]["result_csv"]==3
+    assert "NAR|帯広ば|ばんえい" in analyze({1:nar,2:banei})["groups"]
     mismatch=list(master)
     mismatch[10]="https://www.keiba.go.jp/a"
     assert "sire" not in factor_profiles({1:{**base,"horse_master_retrospective":mismatch}})["coverage"]
