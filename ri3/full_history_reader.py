@@ -97,6 +97,32 @@ def research_record(summary, *, observed_at, period, source_digest, source_url):
         raise ValueError("research record exceeds safe cell size; partition required")
     return row
 
+RESEARCH_HEADER = ["記録ID","記録日時","レースID","テーマ","事前仮説","確認事実","検証結果","改善方針","根拠URL","データ期間","サンプル数","次回確認","知見ID"]
+
+def save_research_record(row, read_rows, append_row):
+    """Adapter contract: caller must hold existing writer exclusion.
+    read_rows must independently fetch the entire A:M range, including header.
+    append_row must target only the existing research sheet using RAW values.
+    """
+    if len(row) != 13 or not row[0].startswith("RI3-RESEARCH-") or row[0] != row[12]:
+        raise ValueError("invalid research record")
+    def find():
+        rows = read_rows()
+        if not rows or rows[0] != RESEARCH_HEADER:
+            raise ValueError("research header mismatch")
+        matches = [r for r in rows[1:] if r and r[0] == row[0]]
+        if len(matches) > 1:
+            raise ValueError("duplicate research ID")
+        if matches and (matches[0][:1] + matches[0][2:] != row[:1] + row[2:]):
+            raise ValueError("research ID content conflict")
+        return bool(matches)
+    if find():
+        return "ALREADY_PRESENT_VERIFIED"
+    append_row(list(row))
+    if not find():
+        raise RuntimeError("research save readback unconfirmed")
+    return "SAVED_VERIFIED"
+
 def persist_progress(path, event):
     # Aggregate metadata only; never store source rows or credentials.
     import tempfile
@@ -170,6 +196,19 @@ def self_test():
     first = research_record(sample, observed_at="2026-01-03", **args)
     second = research_record(sample, observed_at="2026-01-04", **args)
     assert len(first) == 13 and first[0] == second[0] == first[12]
+    stored = [RESEARCH_HEADER.copy()]
+    read = lambda: [r.copy() for r in stored]
+    assert save_research_record(first, read, stored.append) == 'SAVED_VERIFIED'
+    assert save_research_record(second, read, stored.append) == 'ALREADY_PRESENT_VERIFIED'
+    assert len(stored) == 2
+    conflict = first.copy()
+    conflict[5] = 'changed'
+    try:
+        save_research_record(conflict, read, stored.append)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('conflicting record accepted')
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as directory:
