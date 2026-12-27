@@ -3,23 +3,28 @@ import json
 import os
 from google.oauth2 import service_account
 from google.auth.transport.requests import AuthorizedSession
-from drive_intake import download_archive
+from drive_intake import download_archive, explicit_receipt_digest, find_approved_archive
 from owner_prerace import build_rows, select_approval, receipt_identity, matches_scope
 from prerace_store import read_with_backoff, save_batch
 from jra_intake import Ledger
 
 def main():
-    expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
+    selector = "Accept registered NAR prior-day archive"
+    selected = explicit_receipt_digest(os.environ.get("RI3_NAR_REQUEST_MESSAGE", ""), selector, legacy_message=selector)
+    expected = selected or os.environ["RI3_NAR_ARCHIVE_SHA256"]
     approval = select_approval(expected)
     explicit = os.environ.get("RI3_PRERACE_APPROVAL")
     if explicit and explicit != approval:
         raise ValueError("explicit approval mismatch")
-    receipt_identity(approval)
+    approved_name, *_ = receipt_identity(approval)
     creds = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
         scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
-        name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
+        if selected:
+            name, raw = find_approved_archive(session, approved_name, expected)
+        else:
+            name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
     rows = build_rows(name, raw, expected, approval)
     if not matches_scope(rows, approval):
         raise ValueError("approved scope mismatch")
