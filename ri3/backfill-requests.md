@@ -113,3 +113,5 @@
 2026-12-28 JST: one reviewed horse ID enrichment request; existing official result, all runner identities and original observation preserved. Not a receipt.
 
 - 2026-11-23-TOKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202605060420261123%2F9C
+
+2026-12-28 JST: historical-date intake request for 2026-12-05. Existing ledger has 29 races; official index discovery only, normal past-result gate, missing keys only; no prerace reconstruction. Not a storage receipt.
