@@ -160,14 +160,18 @@ def main():
     import os
     from google.oauth2 import service_account
     from google.auth.transport.requests import AuthorizedSession
-    from drive_intake import download_archive
+    from drive_intake import download_archive, explicit_receipt_digest, find_approved_archive
     from jra_intake import Ledger
     from result_store import read_with_backoff, save_batch, partition_archive_rows
-    expected = os.environ["RI3_NAR_ARCHIVE_SHA256"]
-    receipt_for(expected)  # Reject unapproved input before Drive or ledger access.
+    selected = explicit_receipt_digest(os.environ.get("RI3_NAR_REQUEST_MESSAGE", ""), "RI3-NAR-OWNER-RECEIPT:")
+    expected = selected or os.environ["RI3_NAR_ARCHIVE_SHA256"]
+    receipt = receipt_for(expected)  # Reject unapproved input before Drive or ledger access.
     creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
-        name,raw = download_archive(session,os.environ["RI3_NAR_DRIVE_FILE_ID"],expected)
+        if selected:
+            name,raw = find_approved_archive(session,receipt["filename"],expected)
+        else:
+            name,raw = download_archive(session,os.environ["RI3_NAR_DRIVE_FILE_ID"],expected)
     rows,held = build_rows(name,raw,expected)
     client = Ledger()
     existing = read_with_backoff(client)
