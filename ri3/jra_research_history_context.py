@@ -139,6 +139,96 @@ def aggregate_only(context):
     return dict(context,races=[{k:v for k,v in r.items() if k!="horses"} for r in context["races"]])
 
 
+def evaluate_snapshot_history(cards, results):
+    """Historical card-by-card exact-ID coverage and same-pool score comparison.
+
+    Each card uses its recorded check time; never a later result observation or
+    later ID enrichment. Comparisons are retrospective, not original forecasts.
+    No historical result is used as the current race's scoring input.
+    """
+    from fractions import Fraction
+    from research_metrics import evaluate_observed_scores, complete_score_pool
+    from jra_research_replay import career_podium_rate, recent_podium_rate, outcome
+    counters = Counter()
+    by_date = {}
+    by_pool = {}
+    for label in ("any_history", "two_history"):
+        by_pool[label] = {"compared_races": 0, "pool_runners": 0,
+                          "winner_in_pool": 0, "models": {
+                              k: {"winner_credit": Fraction(0), "podium_credit": Fraction(0)}
+                              for k in ("career", "recent", "ledger", "equal_mean")}}
+    for key, row in sorted(cards.items()):
+        p = json.loads(row[7])
+        card, t = p["card"], p["timing"]
+        check, post = stamp(t["checked_at"]), stamp(t["scheduled_post_at"])
+        if not stamp(row[6]) <= check < post:
+            raise ValueError("invalid snapshot boundary")
+        ctx = build_verified({key:row}, results, t["checked_at"])
+        if ctx["available_cards"] != 1:
+            raise ValueError("snapshot unavailable")
+        ctx = ctx["races"][0]
+        day = by_date.setdefault(row[1], Counter())
+        factors = {}
+        numeric_counts = {}
+        for horse, detail in zip(card["runners"], ctx["horses"], strict=True):
+            n = int(horse["horse_number"])
+            if n != int(detail["horse_number"]):
+                raise ValueError("snapshot runner identity mismatch")
+            h = detail["history_context"]
+            numeric = h["numeric_finishes"]
+            numeric_counts[n] = numeric
+            factors[n] = {"career":career_podium_rate(horse),
+                          "recent":recent_podium_rate(horse, stamp(row[6])),
+                          "ledger":Fraction(h["top3_finishes"], numeric) if numeric else None}
+            for group in (counters, day):
+                group["runners"] += 1
+                group["official_id_runners"] += bool(horse.get("horse_id"))
+                group["history_matched"] += bool(h["history_runs"])
+                group["history_runs"] += h["history_runs"]
+                group["numeric_history"] += numeric > 0
+                group["two_numeric_history"] += numeric >= 2
+                group["same_surface_distance"] += bool(h["same_surface_distance_runs"])
+                group["same_track_surface_distance"] += bool(h["same_track_surface_distance_runs"])
+        for group in (counters, day):
+            group["cards"] += 1
+        if key not in results:
+            counters["missing_result"] += 1
+            continue
+        row_after = results[key]
+        ranks = outcome(card, json.loads(row_after[7]))
+        if ranks is None or stamp(row_after[6]) <= post:
+            counters["identity_or_time_mismatch"] += 1
+            continue
+        counters["joined_result"] += 1
+        if any(v is None for v in ranks.values()) or 1 not in ranks.values():
+            counters["unknown_finish_or_winner"] += 1
+            continue
+        pool = complete_score_pool(factors, ("career", "recent", "ledger"))
+        for label, target in by_pool.items():
+            selected = {n:f for n,f in pool.items()
+                        if numeric_counts[n] >= (2 if label == "two_history" else 1)}
+            if len(selected) < 2:
+                continue
+            target["compared_races"] += 1
+            target["pool_runners"] += len(selected)
+            target["winner_in_pool"] += any(ranks[n] == 1 for n in selected)
+            for name, aggregate in target["models"].items():
+                scores = {n:None for n in ranks}
+                for n, vals in selected.items():
+                    scores[n] = (sum(vals.values(), Fraction(0))/3
+                                 if name == "equal_mean" else vals[name])
+                metric = evaluate_observed_scores(scores, ranks)
+                aggregate["winner_credit"] += metric["winner_credit"]
+                aggregate["podium_credit"] += metric["podium_credit"]
+    return {"usage":"RETROSPECTIVE_HISTORY_SNAPSHOT_REPLAY_ONLY",
+            "counts":dict(counters), "by_date":{k:dict(v) for k,v in by_date.items()},
+            "pools":by_pool, "fixed_weight_authorized":False, "actual_prediction_claim":False}
+
+
+def snapshot_replay(card_rows, result_rows):
+    return evaluate_snapshot_history(audit_cards(card_rows), audit_results(result_rows))
+
+
 def self_test():
     race="2026-12-27-TEST-01"
     def result(day,observed,finish="2",distance="2000",enriched=False):
@@ -165,15 +255,50 @@ def self_test():
     assert build_verified({race:r},{},post)["available_cards"]==0
     assert course({"race_name":"障害3歳以上","course_text":"コース:2,970メートル(芝→ダート)"})==("障害",2970)
     assert not out["fixed_weight_authorized"]
-    print("history context: 8 checks passed")
+    from copy import deepcopy
+    replay_card = deepcopy(card)
+    for i, h in enumerate(replay_card["runners"]):
+        h["horse_name"] = "A" if i == 0 else "B"
+        h["horse_cell_text"] = "(1.1.1.1)" if i == 0 else "(0.0.0.4)"
+        h["past_runs_text"] = {"a":"2026年12月20日 東京 1着 10頭" if i == 0 else "2026年12月20日 東京 8着 10頭",
+                               "b":"2026年12月19日 東京 2着 10頭" if i == 0 else "2026年12月19日 東京 7着 10頭"}
+    replay_row = r.copy()
+    replay_row[7] = json.dumps({"card":replay_card,"timing":{"checked_at":obs,"scheduled_post_at":post}})
+    old = results[0].copy()
+    old_obj = json.loads(old[7])
+    old_obj["runners"].append({"馬ID":"2024100002","馬番":2,"着順":"5"})
+    old[7] = json.dumps(old_obj)
+    late = results[1].copy()
+    final = result("2026-12-27","2026-12-27T16:00:00+09:00")
+    final_obj = json.loads(final[7])
+    final_obj["runners"] = [{"馬ID":"2024100001","馬番":1,"馬名":"A","着順":"1"},
+                            {"馬ID":"2024100002","馬番":2,"馬名":"B","着順":"2"}]
+    final[7] = json.dumps(final_obj)
+    eval_rows = {x[0]:x for x in (old, late, final)}
+    replay = evaluate_snapshot_history({race:replay_row},eval_rows)
+    assert replay["counts"]["history_runs"] == 2 and replay["counts"]["joined_result"] == 1
+    assert replay["counts"]["two_numeric_history"] == 0
+    assert replay["pools"]["any_history"]["compared_races"] == 1
+    assert replay["pools"]["any_history"]["pool_runners"] == 2
+    assert replay["pools"]["any_history"]["models"]["ledger"]["winner_credit"] == 1
+    assert replay["pools"]["two_history"]["compared_races"] == 0
+    assert not replay["actual_prediction_claim"]
+    pending = evaluate_snapshot_history({race:replay_row},{old[0]:old})
+    assert pending["counts"]["missing_result"] == 1 and pending["pools"]["any_history"]["compared_races"] == 0
+    print("history context and snapshot replay checks passed")
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cards",type=Path);p.add_argument("--results",type=Path);p.add_argument("--as-of")
     p.add_argument("--private-horse-context",action="store_true")
+    p.add_argument("--snapshot-replay",action="store_true")
     a=p.parse_args()
-    if not any((a.cards,a.results,a.as_of)):
+    if a.snapshot_replay:
+        if not a.cards or not a.results or a.as_of or a.private_horse_context:
+            p.error("snapshot replay requires cards and results only")
+        print(json.dumps(snapshot_replay(json.loads(a.cards.read_text()),json.loads(a.results.read_text())),ensure_ascii=False,default=str))
+    elif not any((a.cards,a.results,a.as_of)):
         self_test()
     elif not all((a.cards,a.results,a.as_of)):
         p.error("cards, results and as-of required together")
