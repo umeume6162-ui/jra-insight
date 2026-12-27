@@ -51,6 +51,55 @@ def download_archive(session, file_id, expected_sha):
         raise ValueError("Drive archive integrity mismatch")
     return name, bytes(raw)
 
+def explicit_receipt_digest(message, prefix, *, legacy_message=None):
+    """Return an explicit SHA selector, or None only for a legacy request."""
+    if message == legacy_message:
+        return None
+    lines = [line for line in message.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return None
+    if len(lines) != 1:
+        raise ValueError("ambiguous archive selector")
+    match = re.fullmatch(re.escape(prefix) + r" ([0-9a-f]{64})", lines[0])
+    if not match:
+        raise ValueError("invalid archive selector")
+    return match[1]
+
+
+def find_approved_archive(session, filename, expected_sha):
+    """Resolve one registered filename/digest among files already shared with the writer.
+
+    No folder-wide scan, write, permission change, guessed file ID, or provider request.
+    An ambiguous or incomplete search stops; the existing downloader rechecks bytes.
+    """
+    if not re.fullmatch(r"(\d{6}|\d{8})_\d{9,12}_race\.zip", filename):
+        raise ValueError("invalid approved filename")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ValueError("invalid expected SHA")
+    with session.get("https://www.googleapis.com/drive/v3/files", params={
+            "q": "trashed = false and name = '" + filename + "'",
+            "corpora": "user", "pageSize": 100,
+            "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,mimeType,trashed)"},
+            timeout=30, allow_redirects=False) as response:
+        if response.status_code != 200:
+            raise drive_failure(response, "APPROVED_LOOKUP")
+        data = response.json()
+    if data.get("nextPageToken") or data.get("incompleteSearch") or not isinstance(data.get("files"), list):
+        raise ValueError("incomplete approved archive lookup")
+    matches = [m for m in data["files"] if
+               m.get("name") == filename and m.get("sha256Checksum") == expected_sha
+               and m.get("trashed") is False and m.get("mimeType") == "application/zip"]
+    if len(matches) != 1:
+        raise ValueError("approved archive lookup must match exactly one file")
+    file_id = matches[0].get("id")
+    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
+        raise ValueError("invalid matched Drive file ID")
+    name, raw = download_archive(session, file_id, expected_sha)
+    if name != filename:
+        raise ValueError("approved filename changed")
+    return name, raw
+
+
 def main():
     import os
     import json
@@ -87,7 +136,7 @@ def self_test():
             self.responses = iter(responses)
             self.calls = 0
         def get(self, url, **kwargs):
-            assert url.startswith("https://www.googleapis.com/drive/v3/files/")
+            assert url.startswith("https://www.googleapis.com/drive/v3/files")
             assert kwargs["allow_redirects"] is False
             self.calls += 1
             return next(self.responses)
@@ -117,6 +166,33 @@ def self_test():
              "phase=METADATA http=403 reason=forbidden")
     rejected(Session(Response(200, meta), Response(302, {})),
              "phase=MEDIA http=302")
+    prefix = "RI3-NAR-OWNER-RECEIPT:"
+    assert explicit_receipt_digest("save\n"+prefix+" "+digest, prefix) == digest
+    assert explicit_receipt_digest("legacy", prefix) is None
+    for bad in (prefix+" invalid", prefix+" "+digest+"\n"+prefix+" "+digest):
+        try:
+            explicit_receipt_digest(bad,prefix)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid selector accepted")
+    listed = dict(meta,id="synthetic_id",mimeType="application/zip")
+    good = Session(Response(200, {"files":[listed]}), Response(200, meta), Response(200, body=raw))
+    assert find_approved_archive(good, meta["name"], digest) == (meta["name"],raw)
+    assert good.calls == 3
+    for payload in ({"files":[]}, {"files":[listed,listed]}, {"files":[listed],"nextPageToken":"more"},
+                    {"files":[listed],"incompleteSearch":True}, {"files":[dict(listed,sha256Checksum="0"*64)]}):
+        bad = Session(Response(200,payload))
+        try:
+            find_approved_archive(bad,meta["name"],digest)
+        except ValueError:
+            assert bad.calls == 1
+        else:
+            raise AssertionError("invalid lookup accepted")
+    # Same name, different hash is not selected; byte integrity is still enforced.
+    good = Session(Response(200,{"files":[dict(listed,sha256Checksum="0"*64),listed]}),
+                   Response(200,meta),Response(200,body=raw))
+    assert find_approved_archive(good,meta["name"],digest) == (meta["name"],raw)
     print("RI3_NAR_DRIVE_SELF_TEST_OK")
 
 
