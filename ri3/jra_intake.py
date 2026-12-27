@@ -6,6 +6,8 @@ specification gates, GAS or V2 writer. Never publishes race contents.
 Operational recovery: the existing owner main-push scheduled-accept marker
 runs the same bounded collector and serialized writer; an invocation is not
 proof of a saved race until independent ledger readback succeeds.
+If a bounded run reports pending keys, a later recovery invocation may
+collect those missing keys without changing the original verified rows.
 """
 import argparse
 import hashlib
