@@ -248,6 +248,7 @@ def acceptance_receipt(summary, record):
             "legacy_held_reason_counts":dict(summary.get("legacy_held_reason_counts",{})),
             "legacy_held_rows_excluded":summary.get("integration",{}).get("legacy_held_rows_excluded",0),
             "jra_prerace_link_counts":dict(summary.get("jra_prerace_links",{})),
+            "nar_received_link_counts":dict(summary.get("received_links",{})),
             "conflicts":summary["conflicts"],
             "prediction_authorized":False,"writes":0,
             "official_research_saved":False}
@@ -393,6 +394,10 @@ def self_test():
         "conflicts":0,"research":{"private":"synthetic sensitive research values"}},first)
     assert receipt["writes"]==0 and not receipt["official_research_saved"]
     assert receipt["legacy_held_rows_excluded"] == 0
+    assert receipt["nar_received_link_counts"] == {}
+    nar_receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":0,
+        "conflicts":0,"received_links":{"audited_receipts":1,"joined":2}},first)
+    assert nar_receipt["nar_received_link_counts"] == {"audited_receipts":1,"joined":2}
     held_receipt=acceptance_receipt({**sample,"source_rows":{"T":2},"legacy_held_races":1,
         "legacy_held_reason_counts":{"OFFICIAL_RUNNER_IDENTITY_OR_FINISH_MISMATCH":1},
         "legacy_held_reasons":{"private-race-key":"OFFICIAL_RUNNER_IDENTITY_OR_FINISH_MISMATCH"},
