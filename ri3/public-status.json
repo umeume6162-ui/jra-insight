@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-28T04:12:49+09:00",
+  "audited_at": "2026-12-28T08:36:30+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -533,7 +533,7 @@
   },
   "result_quality": {
     "legacy_recorded_races": 245,
-    "missing_horse_ids": 2334,
+    "missing_horse_ids": 2322,
     "official_capture_races": 190,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
