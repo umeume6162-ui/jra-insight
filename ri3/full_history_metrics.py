@@ -109,8 +109,9 @@ def factor_profiles(records):
                     pedigree_sources[factor][source]+=1
             else:
                 pedigree[factor]=""
+        card = (r.get("jra_card_retrospective") or {}).get("raw",{})
         factors = {**pedigree,
-                   "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番"),
+                   "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
         for factor,value in factors.items():
@@ -172,6 +173,8 @@ def self_test():
     assert nar_profile["pedigree_sources"]["sire"]["result_csv"]==2
     assert nar_profile["pedigree_sources"]["breeder_label"]["result_csv"]==3
     assert "NAR|帯広ば|ばんえい" in analyze({1:nar,2:banei})["groups"]
+    card_only={**base,"jra_card_retrospective":{"raw":{"frame":2},"prediction_authorized":False}}
+    assert factor_profiles({1:card_only})["coverage"]["frame"]["observations"] == 1
     mismatch=list(master)
     mismatch[10]="https://www.keiba.go.jp/a"
     assert "sire" not in factor_profiles({1:{**base,"horse_master_retrospective":mismatch}})["coverage"]
