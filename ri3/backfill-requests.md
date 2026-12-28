@@ -141,3 +141,11 @@
 - 2026-11-01-TOKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604111020261101%2F8C
 - 2026-11-01-TOKYO-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604111120261101%2F41
 - 2026-11-01-TOKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604111220261101%2F17
+
+2026-12-28 JST: reviewed five missing official November 1 Tokyo results, races 1–5; existing single writer, no prerace reconstruction. Not a storage receipt.
+
+- 2026-11-01-TOKYO-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110120261101%2F10
+- 2026-11-01-TOKYO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604110220261101%2FA4
+- 2026-11-01-TOKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110320261101%2F7A
+- 2026-11-01-TOKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604110420261101%2F0E
+- 2026-11-01-TOKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110520261101%2FE4
