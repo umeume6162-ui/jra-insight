@@ -129,3 +129,7 @@
 2026-12-28 JST: resume historical-date intake for 2026-11-08 after second verified 12-race bounded run (36 listed, 29 present, 7 remaining). Existing writer, missing keys only. Not a storage receipt.
 
 2026-12-28 JST: historical-date intake request for 2026-11-30. Existing ledger has 2 races; official index discovery only, normal past-result gate, missing keys only; no prerace reconstruction. Not a storage receipt.
+
+2026-12-28 JST: verified current result 2026-11-23-TOKYO-03 has 11 runners and 11 missing official horse IDs. One reviewed enrichment request through existing single writer; preserve race/runner identity, observation, original hash and count. No prerace reconstruction. Not a storage receipt.
+
+- 2026-11-23-TOKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060320261123%2F08
