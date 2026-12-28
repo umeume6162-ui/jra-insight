@@ -15,9 +15,12 @@ def normalized(rows):
     return [["" if cell is None else cell for cell in row] for row in rows]
 
 def run_private_research(*, get, batch_get=None, record_progress, clock,
-                         source_url, factor, writer_context=None, append_raw=None,
+                         source_url, factor=None, factors=None, writer_context=None, append_raw=None,
                          chunk=None):
-    """Execute one explicit factor over all sources, inside the formal task.
+    """Execute explicit factor(s) over one full source snapshot, inside the formal task.
+
+    Pass factor for backward compatibility or factors for a batch, never both.
+    Each selected factor is accounted for even if no observations exist.
 
     get/batch_get are the authorized private Sheets callbacks. record_progress
     MUST persist to the existing private management record. clock returns an
@@ -31,8 +34,14 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
     core reads stop instead. A verification queue is not authorization to
     validate a forecast.
     """
-    if factor not in FACTOR_NAMES or not callable(record_progress):
-        raise ValueError("explicit factor and private progress callback required")
+    if (factor is None) == (factors is None):
+        raise ValueError("select factor or factors, not both")
+    if factors is not None and not isinstance(factors, (list, tuple)):
+        raise ValueError("factors must be an explicit sequence")
+    selected = (factor,) if factors is None else tuple(factors)
+    if (not selected or any(not isinstance(f, str) or f not in FACTOR_NAMES for f in selected)
+            or len(set(selected)) != len(selected) or not callable(record_progress)):
+        raise ValueError("explicit distinct factors and private progress callback required")
     if (writer_context is None) != (append_raw is None):
         raise ValueError("writer requires both exclusion and RAW append")
     state = {}
@@ -50,7 +59,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
             auxiliary_failures[stage] = type(exc).__name__
             report("auxiliary_incomplete", auxiliary_failures=dict(auxiliary_failures))
             return None
-    report("metadata")
+    report("metadata", selected_factors=list(selected))
     try:
         meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
         grids = {s["properties"]["title"]:s["properties"]["gridProperties"] for s in meta["sheets"]}
@@ -85,9 +94,17 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
         report("aggregate")
         summary = summarize(data, headers=headers, private_details=True)
         period,digest = snapshot_identity(data,headers)
-        rows = factor_research_records(summary,factor,observed_at=observed_at,
-                  period=period,source_digest=digest,source_url=source_url)
-        report("candidate_prepared", candidate_count=len(rows))
+        rows = []
+        factor_counts = {}
+        for selected_factor in selected:
+            report("prepare_factor", current_factor=selected_factor,
+                   factor_candidate_counts=dict(factor_counts))
+            generated = factor_research_records(summary,selected_factor,observed_at=observed_at,
+                        period=period,source_digest=digest,source_url=source_url)
+            rows.extend(generated)
+            factor_counts[selected_factor] = len(generated)
+        report("candidate_prepared", candidate_count=len(rows),
+               current_factor=None, factor_candidate_counts=dict(factor_counts))
         context = (auxiliary("research_context", lambda:build_am_research_context(history, observed_at))
                    if history is not None else None)
         queue = (auxiliary("verification_queue", lambda:build_verification_queue(predictions,validations,{
@@ -115,7 +132,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                    "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
                 "verification_queue":queue,"verification_queue_prepared":queue is not None,
-                "candidates":rows,"receipts":receipts,
+                "candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
                 "auxiliary_failures":dict(auxiliary_failures),
                 "prediction_authorized":False,"verification_authorized":False}
     except ResearchBatchIncomplete as exc:
@@ -254,6 +271,33 @@ def self_test():
         assert result["receipts"][record[0]]=="SAVED_VERIFIED_AFTER_UNKNOWN_RESPONSE"
         assert events[-1]["stage"]=="research_saved_and_reread"
         tables["研究・改善履歴"].pop()
+        # Several factors share one physical read and one locked save batch.
+        record2=record.copy()
+        record2[0]=record2[12]="RI3-RESEARCH-"+"b"*64
+        def factor_fixture(summary,factor,**kwargs):
+            return {"frame":[record],"sire":[record2],"dam":[]}[factor]
+        before=len(calls)
+        batch_kwargs={k:v for k,v in kwargs.items() if k!="factor"}
+        with patch.object(sys.modules[__name__],"factor_research_records",side_effect=factor_fixture):
+            result=run_private_research(**batch_kwargs,factors=["frame","sire","dam"],
+                         writer_context=lock,append_raw=append)
+            assert result["factor_candidate_counts"]=={"frame":1,"sire":1,"dam":0}
+            assert result["receipts"]=={record[0]:"SAVED_VERIFIED",record2[0]:"SAVED_VERIFIED"}
+            assert calls[before:].count("RI3_JRA_RESULTS")==calls[before:].count("RI3_NAR_RESULTS")==1
+            assert calls[before:].count("研究・改善履歴")==3
+            assert not locked and not result["prediction_authorized"]
+            result=run_private_research(**batch_kwargs,factors=["frame","sire","dam"],
+                         writer_context=lock,append_raw=append)
+            assert result["receipts"]=={record[0]:"ALREADY_PRESENT_VERIFIED",record2[0]:"ALREADY_PRESENT_VERIFIED"}
+            assert len(tables["研究・改善履歴"])==3
+            del tables["研究・改善履歴"][1:]
+        for invalid in ([],["frame","frame"],["unknown"],"frame"):
+            try:
+                run_private_research(**batch_kwargs,factors=invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid multi-factor request accepted")
         # Direct saver failure receipt tested below without altering callbacks.
         stored=[RESEARCH_HEADER.copy()]
         reads=0
