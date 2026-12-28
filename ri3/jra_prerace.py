@@ -155,8 +155,8 @@ class CardNumberingPending(ValueError):
     """A recognized horse table has no assigned horse numbers."""
 
 
-def parse_card(document, url):
-    """Extract one complete card. This parser alone never establishes prerace time."""
+def parse_card(document, url, *, before_runners=None):
+    """Extract one complete card; an optional caller gate runs after identity/post validation."""
     from lxml import html
     from unicodedata import normalize
     from jra_source import nodes, one, value, profile_id
@@ -190,6 +190,10 @@ def parse_card(document, url):
     if not t:
         raise ValueError("RI3_CARD_POST_TIME")
     post=datetime(event.year,event.month,event.day,int(t[1]),int(t[2]),tzinfo=TZ)
+    # A capture can reject a closed observation window before inspecting runner
+    # tables that may already reflect race-day changes. No runner is accepted here.
+    if before_runners is not None:
+        before_runners(post)
     course=field(header,"*","course")
     race_name=field(header,"*","race_name")
     if not course or not race_name:
