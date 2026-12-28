@@ -133,3 +133,11 @@
 2026-12-28 JST: verified current result 2026-11-23-TOKYO-03 has 11 runners and 11 missing official horse IDs. One reviewed enrichment request through existing single writer; preserve race/runner identity, observation, original hash and count. No prerace reconstruction. Not a storage receipt.
 
 - 2026-11-23-TOKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202605060320261123%2F08
+
+2026-12-28 JST: reviewed five missing official November 1 Tokyo results; existing single writer, no prerace reconstruction. Not a storage receipt.
+
+- 2026-11-01-TOKYO-08: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110820261101%2F03
+- 2026-11-01-TOKYO-09: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110920261101%2FB8
+- 2026-11-01-TOKYO-10: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604111020261101%2F8C
+- 2026-11-01-TOKYO-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604111120261101%2F41
+- 2026-11-01-TOKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604111220261101%2F17
