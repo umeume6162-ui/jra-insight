@@ -1,88 +1,40 @@
-# RI3 NAR intake — 2026-12-16
-Current scope: JRA and NAR only, no GAS. Preserve verified historical horse-racing data; distinguish migration, archive receipt, and formal current intake. Dated sections below are historical observations, not current operating instructions.
+# RI3 NAR 公式データ取得・保存
 
-Official NAR manual (2026-05-21): https://www.keiba.go.jp/pdf/manual/data_pdf_manual.pdf
-Official monthly listing: https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop
-Observed official December 2026 race ZIP link on that listing: https://www.keiba.go.jp/KeibaWeb/DataDownload/RaceDataDownload?type=monthly&k_year=2026&k_month=12
-Daily and monthly race ZIPs are documented to include racelist (66 fields), horselist (36), payback (54); horse list contains pedigree, DOB and performance fields but no official horse ID. Monthly files may include future published cards; payback can have multiple rows for dead heats. Do not assume historical records are complete.
-Terms: https://www.keiba.go.jp/terms.html ; FAQ: https://www.keiba.go.jp/qa.html . General terms restrict unauthorized reproduction and excessive/unauthorized access; official downloads are provided to users. FAQ restricts commercial use and modified republication. Specific download terms link in current manual and automated retrieval/redistribution limits still require confirmation; no unrestricted license inferred. No automated download performed.
-Local archive inspector validates exact expected ZIP members, bounded sizes, CSV shape, race keys, duplicate horses, orphan rows, and count inconsistencies. Input files remain private; output counts/hash only. Synthetic CI is not live retrieval or formal save. The track mapping is a design mapping pending live validation. Missing/cancelled horses, special ranks, dead heats and archive variants must be tested on real approved samples before formal storage.
-Next acceptance: confirm download-specific conditions and supported access; inspect a real manually downloaded official archive privately; verify actual encoding/headers/venue labels; independently confirm result finality and expected runner count (including cancellations); separate RI3_NAR_RESULTS and RI3_NAR_PRERACE, atomic write/readback, idempotency; capture time proven by actual acquisition, never infer prerace status from archive filename. NAR horse identities and JRA crosslinks require official evidence; no names-only join. Banei separate analysis category. No raw CSV or race-row publication without separate review.
-JRA remains active: PR #81 merged 0972db497ec9548d457ca3ec561b18c1f39cd34c. New schedule 08:23/16:23/18:23/20:23/22:23 JST results, 13:43/15:43/17:43/19:43/21:43/23:43 Thu-Sun prerace. Actual scheduled save unproven.
+現行の運用判断は[正本「現行仕様」](https://docs.google.com/spreadsheets/d/1pOure7IU_kS9EL1wmg4yDQaJGBw40YBagO3yfsxpcq4/edit)と[RI3 README](../../README.md)に従う。本書は既存NAR実装の利用手順であり、新規の取得・保存依頼ではない。RI3構築100％を最優先に、取得したデータを研究・予想・検証・学習へつなげる。
 
-## 2026-12-22 owner direction — acquisition first
-Official published values are adopted as-is. Do not repeat same-source comparisons or hold otherwise usable official results merely for missing supplementary fields. Prioritize acquisition, existing writer storage, readback and permitted publication; supplement missing fields afterward. Keep minimum source, race/runner identity, duplicate prevention, time separation and access conditions. Historical inspection notes below do not impose additional current intake requirements. PR #147 was closed unmerged because additional inspection is not the priority. Existing owner-receipt scope remains limited; do not infer unattended provider permission from official origin. Next acquisition work: use the documented interactive official ZIP or explicitly permitted delivery, not another inspection-only development cycle.
+## 公式原典とアクセス条件
 
-## 2026-12-16 official schema and intake boundary
-- Rechecked the 2026-05-21 manual pages 3, 5, 7–8: runner count field 27, horse number field 6, finish field 32, clock field 33, win horse/amount fields 5/6, ordered trifecta fields 50–53. The ordinary-result candidate now cross-checks these values. Incomplete ranks, cancellations, dead heats, and ambiguous exception codes remain held. No candidate is proof of official finality or pre-race observation.
-- robots.txt was observed to disallow /KeibaWeb/DataDownload/ and /KeibaWeb/TodayRaceInfo/ for general robots. Do not automate these requests or spoof user agents. General terms apply to the documented download feature; no separate permission for unattended access has been established. Use the official interactive download with the user's own browser and retain the ZIP privately, or use an explicitly permitted delivery method.
-- Official monthly page for manual sample: https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12 . No actual ZIP has been received; no official records saved.
-- Existing dedicated NAR tabs were created and reread: RI3_NAR_RESULTS (73150004) and RI3_NAR_PRERACE (73150005), header-only, A:I, with frozen first row. Do not write production rows before real-file schema and independent official finality checks. No old ledger migration or JRA changes.
+- 公式マニュアル: https://www.keiba.go.jp/pdf/manual/data_pdf_manual.pdf
+- 月別開催情報・手動ZIP: https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop
+- 当日開催情報・手動ZIP: https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop
+- 利用条件: https://www.keiba.go.jp/terms.html ・ FAQ: https://www.keiba.go.jp/qa.html
 
-## First actual owner-downloaded monthly archive validation — 2026-12-16
-Owner supplied 202612_1797267646_race.zip, 696512 bytes, SHA-256 38241d6448b80155f93ee654ae83bdd12c5587594300f6ef5eaf7e8870c63ca2. Keep the raw archive private (conversation upload); no raw CSV or individual race rows committed. All three CSVs are UTF-8 with BOM, actual header widths 66/36/54. Real venue label 帯広ば maps to 03; exact full CSV headers now checked to prevent shifted-column acceptance. Date range 2026-12-01..18, 11 venues, 720 distinct race keys, 7541 horse rows, 582 payout rows over 580 distinct races; no duplicate race or horse keys, no orphan race joins, no roster count mismatches. Banei 72 races. 7541/7541 horse rows have father/mother/maternal-grandfather names (names are not verified global horse IDs).
-Local inspection using the PR ordinary-result consistency logic with actual venue mapping: 473 ordinary-result candidates (4975 horse rows), 102 missing/exception finish cases (1094 rows), 3 exceptional rank sequences (34 rows), 2 multi-payback races (20 rows), 140 no-payback races (1418 rows; no rank or clock present). The 107 held result races are not necessarily bad data: cancellations, dead heats and exceptional formats require verification. All 580 payout races date Dec 1–14; no-payout races date Dec 15–18. Filename integer corresponds to Dec 15 02:00:46 JST if interpreted as Unix seconds, not proven acquisition time; upload is later, so no pre-race observation claim. No formal writes, no automatic provider access, no independent finality verification. Next: independently validate an ordinary race with an authorized official result copy, verify provenance, implement strict atomic private row save and replay; then address exception formats. Preserve both result and pre-race proof gates.
+公式の対話的ダウンロードを利用し、原本を非公開で保全する。公式ZIPの存在は無人取得・転載の許可を意味しない。robots.txtにより拒否された経路を自動取得せず、拒否回避・ユーザーエージェント偽装を行わない。新しいアクセス許可は別途確認する。現行の許可された原本受領経路と静的PDFの承認範囲のみを利用する。認証情報・Drive ID・ZIP・個別原本行は公開しない。
 
-## 2026-12-16 01:40 JST local receipt recheck
-Reopened owner ZIP and matched SHA-256 38241d6448b80155f93ee654ae83bdd12c5587594300f6ef5eaf7e8870c63ca2. Verified again 720 races, 7541 runner rows, 580 payout keys (582 rows), 473 ordinary candidates (4975 rows), 107 held, 140 no payout. Across payout keys, 263 blank finish ranks carry margin labels: 172 競走取止め, 50 出走取消, 24 競走中止, 17 競走除外. These are runner rows, not distinct races; do not treat them as missing finish errors or certify exceptional results without separate validation. The local receipt includes future dates Dec17 (35 races,348 rows) and Dec18 (12 races,120 rows). All have no payout, no finish/time/margin/final popularity/bodyweight, no lap/sectional/corner results or weather/going in the inspected fields. Observed before their race dates; this proves local file availability before the date, not original provider download time or authenticated direct capture. New receipt logic uses runtime JST, strict next-day boundary, rejects all populated result fields, mismatched counts and payouts. Local candidates only; no formal save, automatic source request, publication or assertion of full-day coverage. Keep manually received archive separate from independently verified official results and production pre-race proof.
+## 原本の形式と保存原則
 
-## 2026-12-17 Funabashi read-only probe (PR #103)
-Explicit one-time review only: 2026-12-07 Funabashi official static result PDF, 12 ordinary candidate races / 147 archive runner rows, six-field roster hashes. The existing robots check, redirect prohibition, request delay, response bound and private evidence handling apply. No automated ZIP requests, no schedule, no raw data, no Sheet credentials or formal row writes. An exact digest match is a review receipt only; separate vetted acceptance and existing single writer/readback remain required. Owner main commit marker selects this one PDF. Stop on denied/unavailable source or incomplete comparison; do not bypass.
+公式月次・日次ZIPはracelist（66列）、horselist（36列）、payback（54列）を含む。馬情報には血統・生年月日・成績などがあり、公式馬IDは含まれない。月次版には未実施の出馬表を含む場合があり、同着などで配当行は複数になり得る。日次版は `YYYYMMDD_timestamp_race.zip`。日次原本の各保存行はファイル名の開催日と一致し、その日は受領日より後であってはならない。
 
-## 2026-12-17 Funabashi reviewed formal acceptance (PR #104)
-Prior read-only receipt run 50045477732 / job 154278368635: all 12 races / 147 runner rows matched; no holds. Exact official PDF digest 1809b9a8579ddc87870dacf385a88e7399ed411ce734136680ec04e1565cd595 and original observation 2026-12-17T20:47:25+09:00 are pinned. Re-fetch only under the existing access policy, compare all reviewed rosters and full-row independently calculated fingerprints before any write; use existing serialized writer, exact replay and independent readback. Only six verified runner fields and known race identity/count; other fields remain unconfirmed. Result-only, not prerace or scheduled acquisition. Existing public audit on successful acceptance. No raw record publication.
+- 原本の出典・観測時点・SHA-256を保全する。同一原本の不要な反復検査を避ける。
+- 既存実装で対象ZIPメンバー・サイズ・CSVヘッダー・レースキー・馬番馬名・全頭構造・重複・公式確定結果を確認する。公式の取消・除外・中止・同着・開催取止めは公式表記を保持する。
+- 付加項目欠損のみで取得・保存・研究全体を止めず、欠損は推測補完しない。公式ID未確認は空欄、同名だけの横断結合は禁止。
+- 発走前観測と確定結果を分離する。受領日時やファイル名を直接の発走前取得証拠にしない。時点証拠不足の出走情報は事後研究に使用できるが、事前予想には使用しない。
+- ばんえい等の競走条件はJRA/NAR共通研究方式の条件変数として扱う。
 
-## 2026-12-17 bounded next PDF review (PR #107)
-Owner main marker selects Kasamatsu 2026-12-02 (9 candidate races, 96 runners) and Kanazawa 2026-12-11 (8 candidate races, 68 runners). Read-only comparison, existing robots and size limits, no credentials or formal writes. Actual match pending. Stop on source denial or incomplete comparison; second step is skipped if first fails.
+## 承認済み原本の確定結果保存
 
-## 2026-12-19 reviewed limited acceptance (PR #108 and #117)
-The original private monthly ZIP SHA-256 was reread and independently matched for the 17 reviewed race rosters, payout checks and canonical nine-cell row fingerprints. The previous 22 allowlist entries remain unchanged. Latest read-only CI run 50464734559 / job 155712256340 reproduced all 9 Kasamatsu (96 runners) and 8 Kanazawa (68 runners) rows from the exact reviewed official PDFs; writes 0. Main CI passed. PR #117 links each successful exclusive acceptance mode to the existing verified aggregate publication. Owner approved limited formal acceptance on 2026-12-19. First requested execution is Kasamatsu 2026-12-02 only; completion requires actual write/readback and publication verification, not this request. No new schedule or prerace claim.
+1. 新しい公式ZIPを所有者が明示承認した場合のみ、`owner_archive_receipts.json` に原本SHA-256、観測JST日時、正確なファイル名、公式出典URL、固有受領IDを記録する。既存の承認記録を変更しない。
+2. ZIPを非公開Driveへ置き、既存writerサービスアカウントに必要な読取権限のみ付与する。新規認証情報・権限・定時設定は追加しない。
+3. 既存の所有者main push条件（`[ri3-nar-owner-save]` と別の正確な行 `RI3-NAR-OWNER-RECEIPT: <64-lowercase-hex-sha256>`）を利用する。既存Drive読取経路で登録ファイル名とSHA-256が一意に一致する場合のみ処理する。既存の明示承認済みsecret参照方式も互換性として維持する。未知・曖昧・不一致の原本は保存しない。
+4. `ri3-nar.yml` の既存単一writer（JRAと共通の排他）で、未収録の確定結果のみ `RI3_NAR_RESULTS` に保存する。同日確定結果も既存の全頭・確定状態・配当・原本整合条件を満たせば保存対象。未確定や未来日の結果は含めない。同一原本の再投入や既存行の置換はしない。
+5. 実行ログと独立再読で保存を確認する。依頼作成・CI・設定・候補数だけでは保存成功としない。
 
-Kasamatsu one-time run 50465101848 / job 155713327905 completed: 9 new rows, 96 runners; independent ledger readback matched all 9 full-row fingerprints, 31 total races and 357 runners. Owner-approved second requested execution is Kanazawa 2026-12-11 only. Verify the actual result independently; do not count this request as a save.
+## 出走情報の保存と研究活用
 
+独立した事前観測条件を満たすか、事後研究の用途で所有者が明示承認した範囲のみを既存 `RI3_NAR_PRERACE` に保存する。事後研究用の事前日ZIPについては、`owner_prerace_receipts.json` に承認済み原本のSHA-256と日別レース・馬数を登録する。確定結果の承認だけではこの承認を兼ねない。既存の所有者main push経路は正確なメッセージ `Accept registered NAR prior-day archive <64-lowercase-hex-sha256>` を用いる。登録対象・日程・件数・キーが一致すること、既存排他・保存・独立再読・重複防止を維持する。元の承認記録や過去の保存フラグは変更しない。
 
-Private Drive receipt: owner-configured repository secrets; explicit read-only receipt run, no ledger writes.
+`research_eligibility.py` は事後研究用の文脈を識別し、`research_weight.py` は正の公式斤量を保持する。全期間の適格な公式結果、出走情報、血統、近走、旧競馬データ、既存研究を研究条件に応じて活用する。時点不明の出走情報は事後研究に限る。根拠のある結合結果を利用し、レース数・延べ馬数は重複計上しない。固定の過去件数を母集団上限にしない。
 
-Drive failure classification: one read-only diagnostic receipt after PR 127.
+## 実行と完了
 
-Owner reports Drive API enabled; verify private receipt once without ledger writes.
-
-Owner-attested archive: execute the approved one-time result batch with existing writer lock and independent readback; publish aggregate audit only after success.
-
-Owner-attested archive: execute the approved result-only batch save with independent readback; retain existing keys and hold unproven dates.
-
-2026-12-21: Resume approved owner archive with quota-aware reads and 100-race batches; existing ledger is audited before append.
-
-
-Owner-approved archive: read-only prior-day receipt candidate summary.
-
-2026-12-21: Owner-approved limited formal acceptance request for 96 races / 1,026 runners from prior-day receipt. Retain source, receipt and acquisition distinction; research eligibility remains false. Only count verified readback, not this request.
-
-## 2026-12-24 owner instruction — reuse existing horse-racing data
-The previously verified limited pre-race receipts may be used in private retrospective receipt research without changing their original stored authorization flag or claiming direct provider capture. Keep live pre-race eligibility separate: `research_eligibility.py` emits a distinct `RETROSPECTIVE_OWNER_RECEIPT_ONLY` context and retrospective counts. No new provider requests, no public raw data, no conversion into a historical saved prediction. `research_weight.py` preserves positive numeric official weights without the arbitrary 40–70 kg research gate; ordinary and ban-ei cohorts must remain separate.
-
-## NAR approved result archive reception (RI3)
-The existing owner-only owner-save workflow resolves the SHA-256 configured in `RI3_NAR_ARCHIVE_SHA256` against `owner_archive_receipts.json`. A new ZIP requires an explicitly owner-approved receipt entry with the observed JST time, exact filename, official source URL and unique receipt ID; retain every existing entry. Update the existing private Drive file ID and archive SHA secrets for the approved file, then use the existing `[ri3-nar-owner-save]` main-push marker. No Python edits or new writer are required per archive. Unapproved hashes are rejected before any Drive request, byte integrity and minimum result identity checks remain, and existing rows are never replaced. Result-only reception is not pre-race proof; the prior separately approved receipt scope is unchanged. Do not publish Drive file IDs, ZIP bytes, or race payloads.
-
-## Approved same-day finished results
-An explicitly approved owner archive may contain completed results dated on its JST receipt day. Result intake now admits these only when the existing complete roster, official finishing/non-finish or whole-race cancellation, payout, receipt identity and integrity checks pass. Future race dates and unfinished or incomplete results remain held. The receipt timestamp and provenance stay unchanged; this does not establish direct acquisition or live pre-race eligibility, and the separate prior-day receipt policy is unchanged.
-
-## Registered limited prior-day receipt acceptance
-Keep the original 96R/1,026-runner approval and all historical rows unchanged. A new independently owner-approved limited prior-day scope requires an entry in `owner_prerace_receipts.json` referring to an approved archive digest, with exact per-day race/runner totals. A result receipt alone never authorizes this scope. The existing owner-only main-push single writer accepts the exact commit message `Accept registered NAR prior-day archive` using the existing private Drive/sha secrets; the historic fixed 96R marker stays restricted to its original approval. Unknown/ambiguous digests, unapproved dates, scope mismatches and conflicting keys are rejected. Audit checks complete registered scopes; the public viewer displays their verified aggregate without a fixed 96R ceiling. Limited receipts remain retrospective only, never direct provider or live pre-race prediction proof.
-
-## Retrospective join aggregate feed
-The existing public audit now emits only the allowlisted counts in `nar.retrospective_join`, with `audit_state` and `coverage` (null when either ledger/scope or join is unverified). Coverage is separated into ORDINARY and BANEI; full identity matches, incomplete joins, missing official results, and known whole-race cancellations are separate. Matched means race key, horse number and normalized horse name match, not a saved pre-race prediction or proof of model accuracy. A cancellation never becomes a finish outcome. No raw runner names, hashes, sources or ledger rows are published. Collection counts remain independent of the research join.
-
-## 2026-12-25 approved archive save request
-Owner confirmed both existing archive reference settings updated for registered receipt RI3-20261225-NAR-OWNER-PROVENANCE. Execute the existing result-only single writer, retain existing keys and limited prior-day receipts, and independently verify storage and aggregate publication. This request is not evidence of successful storage.
-
-## 2026-12-27 approved archive acceptance
-PR #240 registered both owner-approved scopes. Existing result-only writer run 52013980563 (retry) saved 83 new races; existing 1,028 keys retained. Independent ledger read confirmed 83 races / 874 runners. Request the separately approved limited prior-day scope for 2026-12-28 through 2026-12-31 (117 races / 1,207 runners) using the existing exact owner marker. Receipt time is Library receipt, not direct provider observation. Do not treat this request as proof of limited storage. No schedule or writer changes.
-
-## Daily official ZIP receipt (2026-12-27)
-The official manual provides an interactive daily race ZIP (`YYYYMMDD_timestamp_race.zip`, refreshed approximately every two minutes), distinct from the monthly ZIP refreshed overnight. A separately owner-approved daily archive may be registered with the official Today's Race Information page `https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop` (optionally `?vm=r`). The filename's date must not be after receipt day; every saved row must match that exact day. Only completed results meeting the existing gates enter the same result-only single writer; unfinished races remain held. This is a manually received archive and never proves direct provider or pre-race acquisition. No unattended source HTTP, permissions, writer, schedule or existing registration changes. A fresh actual daily ZIP and explicit receipt approval are required for live intake.
-
-## Registered archive lookup without per-file secret rotation (2026-12-27)
-After explicit owner approval, register the immutable archive digest, original receipt time and filename in the existing manifest. Upload the ZIP privately to Drive and share reader access only with the existing writer service account. For result intake, an owner main push retains the existing `[ri3-nar-owner-save]` marker and includes a separate exact line `RI3-NAR-OWNER-RECEIPT: <64-lowercase-hex-sha256>`. For a separately registered limited prior-day scope, use the exact message `Accept registered NAR prior-day archive <64-lowercase-hex-sha256>`. The same existing writer lock, result/prerace gates, manifest approval, conflict handling and reread apply. The existing Drive read-only account looks up only the exact registered filename, selects a unique checksum match and rechecks metadata and downloaded bytes; incomplete, missing or duplicate matches stop. No new credential, persistent folder permission, file ID in Git, provider HTTP or schedule. Legacy markers retain their previous explicit secret-based behavior; no secret rotation is necessary for digest-selected requests. Limited receipts still do not prove pre-race acquisition. A fresh file must be received, approved, privately uploaded and shared with the writer; no automated retrieval from NAR is implied.
-
-2026-12-27: Owner-approved daily archive result-only intake requested via registered digest lookup, without secret rotation. Verify actual writer result and independent ledger readback; this request alone is not a save.
+NARの現役ChatGPT取得タスクは10:10／14:10／21:10 JST。これはActionsの定時取得を意味しない。現行Actionsは承認済み原本・静的PDFの許可範囲・読取監査・CIを既存経路で処理する。公式サイトからの無人ZIP取得と独立した発走前取得時点証明は未確立。各研究・予想・検証・学習は正式自動タスクで実施する。サイト追加開発・公開反映・サイトAPI操作は休止する。既存資産・原本・承認記録は保全する。過去の個別実行依頼は本書に残さず、現在の記録と未収録キーに基づき判断する。
