@@ -165,3 +165,12 @@
 - 2026-11-01-KYOTO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604110620261101%2F77
 - 2026-11-01-KYOTO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110720261101%2F0B
 - 2026-11-01-KYOTO-08: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110820261101%2FC0
+
+### 2026-12-28 — Kyoto 2026-11-01 races 9–12
+
+Reviewed missing official JRA results; request only, not a storage receipt. Previous batch races 4–8 verified saved (5 races, 76 runners).
+
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110920261101%2F75
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604111020261101%2F6A
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604111120261101%2F40
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604111220261101%2FD4
