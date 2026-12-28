@@ -66,11 +66,13 @@ def explicit_receipt_digest(message, prefix, *, legacy_message=None):
     return match[1]
 
 
-def find_approved_archive(session, filename, expected_sha):
+def find_approved_archive(session, filename, expected_sha, *, direct_file_id=None, direct_sha=None):
     """Resolve one registered filename/digest among files already shared with the writer.
 
     No folder-wide scan, write, permission change, guessed file ID, or provider request.
-    An ambiguous or incomplete search stops; the existing downloader rechecks bytes.
+    An ambiguous, incomplete, or mismatching search stops. Only a complete empty
+    HTTP 200 result may use the already-configured private reference for this exact
+    SHA; the existing downloader rechecks metadata and bytes under the same identity.
     """
     if not re.fullmatch(r"(\d{6}|\d{8})_\d{9,12}_race\.zip", filename):
         raise ValueError("invalid approved filename")
@@ -89,14 +91,24 @@ def find_approved_archive(session, filename, expected_sha):
     matches = [m for m in data["files"] if
                m.get("name") == filename and m.get("sha256Checksum") == expected_sha
                and m.get("trashed") is False and m.get("mimeType") == "application/zip"]
-    if len(matches) != 1:
-        raise ValueError("approved archive lookup must match exactly one file")
-    file_id = matches[0].get("id")
-    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
-        raise ValueError("invalid matched Drive file ID")
+    if not data["files"]:
+        if direct_sha != expected_sha or not isinstance(direct_file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", direct_file_id):
+            raise ValueError("approved archive lookup empty; no matching private reference")
+        file_id = direct_file_id
+        mode = "EXACT_PRIVATE_REFERENCE"
+    elif not matches:
+        raise ValueError("approved archive lookup metadata mismatch")
+    elif len(matches) != 1:
+        raise ValueError("approved archive lookup ambiguous")
+    else:
+        file_id = matches[0].get("id")
+        if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
+            raise ValueError("invalid matched Drive file ID")
+        mode = "EXACT_LOOKUP"
     name, raw = download_archive(session, file_id, expected_sha)
     if name != filename:
         raise ValueError("approved filename changed")
+    print("RI3_NAR_APPROVED_ARCHIVE_RESOLVED mode=" + mode)
     return name, raw
 
 
@@ -193,6 +205,41 @@ def self_test():
     good = Session(Response(200,{"files":[dict(listed,sha256Checksum="0"*64),listed]}),
                    Response(200,meta),Response(200,body=raw))
     assert find_approved_archive(good,meta["name"],digest) == (meta["name"],raw)
+    # Empty successful listing: direct reference must already select this exact SHA.
+    good = Session(Response(200, {"files":[]}), Response(200, meta), Response(200, body=raw))
+    assert find_approved_archive(good,meta["name"],digest,direct_file_id="synthetic_id",direct_sha=digest) == (meta["name"],raw)
+    assert good.calls == 3
+    for response, sha, file_id in (
+        (Response(200, {"files":[]}), "0"*64, "synthetic_id"),
+        (Response(200, {"files":[]}), digest, "../invalid"),
+        (Response(200, {"files":[listed,listed]}), digest, "synthetic_id"),
+        (Response(200, {"files":[dict(listed,sha256Checksum="0"*64)]}), digest, "synthetic_id"),
+        (Response(200, {"files":[],"nextPageToken":"page"}), digest, "synthetic_id"),
+        (Response(200, {"files":[],"incompleteSearch":True}), digest, "synthetic_id"),
+        (Response(403, {"error":{"errors":[{"reason":"forbidden"}]}}), digest, "synthetic_id"),
+        (Response(429, {}), digest, "synthetic_id"),
+    ):
+        bad = Session(response)
+        try:
+            find_approved_archive(bad,meta["name"],digest,direct_file_id=file_id,direct_sha=sha)
+        except (ValueError, RuntimeError):
+            assert bad.calls == 1
+        else:
+            raise AssertionError("unsafe fallback accepted")
+    # Direct request is still denied when metadata or bytes fail the same access/integrity checks.
+    for responses in (
+        (Response(403, {}),),
+        (Response(200, dict(meta,sha256Checksum="0"*64)),),
+        (Response(200, dict(meta,name="202612_1797267647_race.zip")), Response(200, body=raw)),
+        (Response(200, meta), Response(200, body=b"x"*len(raw))),
+    ):
+        bad = Session(Response(200, {"files":[]}), *responses)
+        try:
+            find_approved_archive(bad,meta["name"],digest,direct_file_id="synthetic_id",direct_sha=digest)
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("invalid direct-reference archive accepted")
     print("RI3_NAR_DRIVE_SELF_TEST_OK")
 
 
