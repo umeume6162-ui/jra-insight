@@ -166,9 +166,9 @@ def build_verification_queue(predictions, validations, results, *, snapshot_at):
         for no,row in enumerate(rows[1:],2):
             if not row or not any(row):
                 continue
-            if len(row)>len(header) or any(not isinstance(v,str) for v in row):
+            if len(row)>len(header) or any(v is not None and not isinstance(v,str) for v in row):
                 raise ValueError("invalid source row width or cell type")
-            yield no,list(row)+[""]*(len(header)-len(row))
+            yield no,["" if v is None else v for v in row]+[""]*(len(header)-len(row))
     def horse(n,name):
         v=normalize("NFKC",n).strip()
         label=normalize("NFKC",name).strip()
@@ -437,3 +437,4 @@ if __name__=="__main__":
         p.error("frozen, cards and results files are all required")
     else:
         print(json.dumps(evaluate(*(json.loads(x.read_text()) for x in (a.frozen,a.cards,a.results))),ensure_ascii=False,sort_keys=True))
+

@@ -21,6 +21,7 @@ jobs:
       - run: python ri3/full_history_received.py
       - run: python ri3/full_history_metrics.py
       - run: python ri3/full_history_reader.py self-test
+      - run: python ri3/full_history_task.py
   private-read:
     needs: test
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor == github.repository_owner
@@ -46,3 +47,4 @@ jobs:
           path: ${{ runner.temp }}/ri3-read-progress.json
           if-no-files-found: warn
           retention-days: 7
+
