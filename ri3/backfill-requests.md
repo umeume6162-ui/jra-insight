@@ -149,3 +149,11 @@
 - 2026-11-01-TOKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110320261101%2F7A
 - 2026-11-01-TOKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604110420261101%2F0E
 - 2026-11-01-TOKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110520261101%2FE4
+
+2026-12-28 JST: reviewed five missing official November 1 results, Tokyo 6–7 and Kyoto 1–3; existing serialized writer, no prerace reconstruction. Not a storage receipt.
+
+- 2026-11-01-TOKYO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604110620261101%2F78
+- 2026-11-01-TOKYO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604110720261101%2F4E
+- 2026-11-01-KYOTO-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110120261101%2FCD
+- 2026-11-01-KYOTO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604110220261101%2FA3
+- 2026-11-01-KYOTO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110320261101%2F37
