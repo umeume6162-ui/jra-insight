@@ -148,8 +148,9 @@ def build_verification_queue(predictions, validations, results, *, snapshot_at):
     All inputs are complete current-snapshot rows with headers. Results are
     separated by domain (JRA/NAR). A fingerprint distinguishes row versions
     without inventing a stored or independently proven pre-race prediction ID.
-    The current A:S/A:P layouts do not identify the prior prediction version
-    in a validation row. Existing validations therefore require review,
+    A:S column Q may carry an explicit stored prediction ID. It is evidence
+    of a current label only, not independent proof of a frozen forecast.
+    A:P validation rows may lack the prior prediction version. Existing validations require review,
     not automatic replay, overwrite, or a claim of a verified forecast.
     """
     from collections import defaultdict
@@ -214,6 +215,39 @@ def build_verification_queue(predictions, validations, results, *, snapshot_at):
             continue
         groups[(domain,row[0],row[1],row[7])].append((no,row,h))
     races=Counter(k[:3] for k in groups)
+
+    def stored_label(row, domain, key, day):
+        # Q (判断) starts with the version ID for the current formal task.
+        # Recognize the exact race-qualified format, not references embedded
+        # later in prose. Absence is allowed for historical rows.
+        value=row[16].strip()
+        if not value.startswith("RI3-PRED-"):
+            return None, "MISSING"
+        token=re.split(r"[／/\s]",value,maxsplit=1)[0]
+        race_part=("-".join(key.split("|")[2:]) if domain=="NAR"
+                   else key[len(day)+1:])
+        prefix="RI3-PRED-"+day.replace("-","")+"-"+("NAR-" if domain=="NAR" else "")+race_part+"-"
+        if (not token.startswith(prefix) or
+                not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*",token[len(prefix):])):
+            return None, "MISMATCH"
+        return token, "PRESENT"
+
+    labels={}
+    uses=defaultdict(set)
+    for k,items in groups.items():
+        domain,key,day,_=k
+        observed=[stored_label(row,domain,key,day) for _,row,_ in items]
+        distinct={token for token,state in observed if token}
+        if any(state=="MISMATCH" for _,state in observed):
+            labels[k]=(None,"HOLD_LABEL_MISMATCH")
+        elif not distinct:
+            labels[k]=(None,"NO_STORED_LABEL")
+        elif len(distinct)!=1 or any(state!="PRESENT" for _,state in observed):
+            labels[k]=(None,"HOLD_INCOMPLETE_OR_CONFLICTING_LABEL")
+        else:
+            labels[k]=(next(iter(distinct)),"CONSISTENT_STORED_LABEL")
+        for token in distinct:
+            uses[token].add(k)
     entries=[]
     for (domain,key,day,at),items in sorted(groups.items()):
         # Same horse number twice, even identical, is an ambiguous version.
@@ -284,6 +318,12 @@ def build_verification_queue(predictions, validations, results, *, snapshot_at):
             state="REVIEW_TENTATIVE_NOT_FIXED"
         else:
             state="REVIEW_FROZEN_PROVENANCE"
+        label,label_state=labels[(domain,key,day,at)]
+        if label and len(uses[label])!=1:
+            label,label_state=None,"HOLD_REUSED_LABEL"
+        if label_state.startswith("HOLD_"):
+            state="HOLD_PREDICTION_ID_LABEL"
+        counts[label_state]+=1
         counts[state]+=1
         entries.append({"domain":domain,"race_id":key,"race_date":day,"analysis_timestamp":at,
             "candidate_fingerprint":fingerprint,"prediction_source_rows":[no for no,_,_ in items],
@@ -292,7 +332,7 @@ def build_verification_queue(predictions, validations, results, *, snapshot_at):
             "result_source_row":final_row_number,"result_payload_sha256":final_digest,
             "result_roster_size":result_roster_size,"matched_result_runner_rows":matched_result_horses,
             "tentative_label_present":tentative,"state":state,
-            "stored_prediction_id":None,"independent_frozen_proof":False,
+            "stored_prediction_id":label,"stored_prediction_id_state":label_state,"independent_frozen_proof":False,
             "verification_authorized":False})
     counts["prediction_versions"]=len(entries)
     counts["invalid_validation_rows"]=bad_validation
@@ -366,6 +406,22 @@ def self_test():
     assert queue([a],j=[final(jkey,observed=before)])["entries"][0]["state"]=="INVALID_RESULT_REFERENCE"
     assert queue([forecast(jkey,1,"TEST A",when=day)])["counts"]["unassigned_prediction_rows"]==1
     assert queue([a])["entries"][0]["candidate_fingerprint"]==queue([[],a])["entries"][0]["candidate_fingerprint"]
+    # Explicit Q IDs are current stored labels, not frozen-proof or permission.
+    tagged=a.copy()
+    tagged[16]="RI3-PRED-"+day.replace("-","")+"-"+jkey[len(day)+1:]+"-WEEKEND-V1／信頼度中"
+    nar_tag=b.copy()
+    nar_tag[16]="RI3-PRED-"+day.replace("-","")+"-NAR-"+"-".join(nkey.split("|")[2:])+"-WEEKEND-V1／信頼度中"
+    labels=queue([tagged,nar_tag])["entries"]
+    assert all(x["stored_prediction_id_state"]=="CONSISTENT_STORED_LABEL" for x in labels)
+    assert all(x["stored_prediction_id"] and not x["independent_frozen_proof"] and not x["verification_authorized"] for x in labels)
+    wrong=tagged.copy(); wrong[16]=nar_tag[16]
+    assert queue([wrong])["entries"][0]["state"]=="HOLD_PREDICTION_ID_LABEL"
+    missing=forecast(jkey,2,"TEST C")
+    assert queue([tagged,missing])["entries"][0]["stored_prediction_id_state"]=="HOLD_INCOMPLETE_OR_CONFLICTING_LABEL"
+    another=tagged.copy(); another[7]=day+"T09:00:00+09:00"
+    assert all(x["stored_prediction_id_state"]=="HOLD_REUSED_LABEL" for x in queue([tagged,another])["entries"])
+    distinct=another.copy(); distinct[16]=tagged[16].replace("V1","V2")
+    assert all(x["state"]=="HOLD_MULTIPLE_PREDICTION_VERSIONS" for x in queue([tagged,distinct])["entries"])
     assert q["writes"]==0
     print("RI3_JRA_PROSPECTIVE_EVALUATION_SELF_TEST_OK")
 
