@@ -46,11 +46,13 @@ def validated_block(expected, response, *, row_limit, width):
         raise ValueError("response exceeds requested range bounds")
     return values
 
-def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
-    if chunk < 1:
+def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None, physical_rows=None):
+    if chunk is not None and chunk < 1:
         raise ValueError("invalid chunk")
     meta = get("", {"fields":"sheets.properties(title,gridProperties(rowCount,columnCount))"})
     grids = {s["properties"]["title"]:s["properties"]["gridProperties"] for s in meta["sheets"]}
+    if chunk is None:
+        chunk = max(grids[name]["rowCount"] for name in TABLES)
     data = {}
     coverage = {}
     for name,width in TABLES.items():
@@ -72,6 +74,7 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
     for name,width in TABLES.items():
         grid = grids[name]
         rows = []
+        physical = [] if physical_rows is not None and name in physical_rows else None
         bounds = [(start, min(start+chunk-1,grid["rowCount"])) for start in range(1,grid["rowCount"]+1,chunk)]
         areas = [f"'{name}'!A{start}:{column(width)}{end}" for start,end in bounds]
         size = 4 if batch_get else 1
@@ -90,6 +93,8 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
             for (start,end), values in zip(limits,blocks,strict=True):
                 if start == 1 and (not values or not values[0] or not values[0][0]):
                     raise ValueError("missing source header")
+                if physical is not None:
+                    physical.extend(values + [[] for _ in range(end-start+1-len(values))])
                 for offset,row in enumerate(values):
                     if start+offset == 1:
                         if headers is not None:
@@ -102,6 +107,8 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None):
                                       processed_ranges=coverage[name]["processed_ranges"]+1)
                 emit(name)
         data[name] = rows
+        if physical is not None:
+            physical_rows[name] = physical
     return data
 
 def summarize(data, headers=None, *, private_details=False):
@@ -245,7 +252,11 @@ def save_research_records(rows, read_rows, append_row):
             # Stop immediately; independent readback resolves what is known.
             interrupted = True
             break
-    after = read_matches()
+    try:
+        after = read_matches()
+    except Exception:
+        # A write may have arrived; only preflight-confirmed IDs are known.
+        raise ResearchBatchIncomplete(receipts, pending) from None
     for key, row in existing.items():
         if after.get(key) != row:
             raise ValueError("existing research record changed during batch")
@@ -692,3 +703,4 @@ if __name__ == "__main__":
         live()
     else:
         raise SystemExit("Specify self-test or read")
+

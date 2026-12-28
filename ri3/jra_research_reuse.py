@@ -180,9 +180,9 @@ def build_am_research_context(rows, snapshot_at):
     for n, row in enumerate(rows[1:], 2):
         if not row or not any(row):
             continue
-        if len(row) > 13 or any(not isinstance(v, str) for v in row):
+        if len(row) > 13 or any(v is not None and not isinstance(v, str) for v in row):
             raise ValueError("invalid A:M row width or cell type")
-        r = list(row) + [""] * (13 - len(row))
+        r = ["" if v is None else v for v in row] + [""] * (13 - len(row))
         key = r[0]
         if not key or key in indexed:
             raise ValueError("missing or duplicate research record ID")
@@ -342,3 +342,4 @@ if __name__ == "__main__":
             p.error("league, snapshot, decision and target post required")
         print(json.dumps(build_context(json.loads(a.rows.read_text()),a.league,a.snapshot_at,
                  a.decision_at,a.target_post_at,series=a.series,limit=a.limit),ensure_ascii=False))
+
