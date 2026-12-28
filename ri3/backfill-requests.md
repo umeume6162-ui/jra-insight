@@ -195,3 +195,11 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 
 - 2026-10-31-KYOTO-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604101120261031%2F3F
 - 2026-10-31-KYOTO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604101220261031%2F15
+
+2026-12-28 JST: reviewed missing October 31 Tokyo races 1–5. Prior Kyoto meeting verified; existing serialized historical writer, request only.
+
+- 2026-10-31-TOKYO-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604100120261031%2F0F
+- 2026-10-31-TOKYO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604100220261031%2FE5
+- 2026-10-31-TOKYO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604100320261031%2F9A
+- 2026-10-31-TOKYO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604100420261031%2F4F
+- 2026-10-31-TOKYO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604100520261031%2FE3
