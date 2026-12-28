@@ -169,7 +169,9 @@ def main():
     creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         if selected:
-            name,raw = find_approved_archive(session,receipt["filename"],expected)
+            name,raw = find_approved_archive(session,receipt["filename"],expected,
+                                             direct_file_id=os.environ.get("RI3_NAR_DRIVE_FILE_ID"),
+                                             direct_sha=os.environ.get("RI3_NAR_ARCHIVE_SHA256"))
         else:
             name,raw = download_archive(session,os.environ["RI3_NAR_DRIVE_FILE_ID"],expected)
     rows,held = build_rows(name,raw,expected)
