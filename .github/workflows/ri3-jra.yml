@@ -91,6 +91,8 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_START_DATE: '2026-12-16'
+          # Empty by default. Only the owner may explicitly approve this scope.
+          RI3_AUTO_HISTORICAL_SINCE: ${{ vars.RI3_AUTO_HISTORICAL_SINCE }}
         run: |
           set -o pipefail
           python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY"
