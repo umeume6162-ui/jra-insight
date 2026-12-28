@@ -25,8 +25,9 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
     for the entire independent preflight/append/readback; append_raw must
     append only to research A:M, using RAW. No lock is invented here.
     Returns PRIVATE context/queue/candidates; never log or publish them.
-    A local auxiliary validation/timeout failure permits aggregation but
-    blocks all writes and is recorded by stage. Access denials or incomplete
+    A local auxiliary validation/timeout failure is recorded by stage.
+    Missing research history/context blocks saving; prediction/validation
+    context failure only postpones verification. Access denials or incomplete
     core reads stop instead. A verification queue is not authorization to
     validate a forecast.
     """
@@ -93,27 +94,28 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
             league:normalized(physical["RI3_"+league+"_RESULTS"]) for league in ("JRA","NAR")
         },snapshot_at=observed_at)) if predictions is not None and validations is not None else None)
         receipts = {}
-        if auxiliary_failures:
-            # Preserve the completed aggregation as private candidates only.
-            # No preflight/save if existing history or verification context
-            # could not be fully established. A later run must re-read.
+        if context is None:
+            # History/corrections must be established before independent
+            # research can be saved. Verification context is a separate gate.
             report("candidate_prepared_auxiliary_incomplete",
                    auxiliary_failures=dict(auxiliary_failures))
         elif not rows:
             report("no_eligible_factor_observations")
         elif writer_context is None:
-            report("context_and_queue_prepared")
+            report("context_and_queue_prepared" if queue is not None else "verification_context_incomplete")
             report("save_blocked_no_existing_writer")
         else:
-            report("context_and_queue_prepared")
+            report("context_and_queue_prepared" if queue is not None else "verification_context_incomplete")
             report("writer_exclusion")
             with writer_context():
                 report("save_and_independent_reread")
                 receipts = save_research_records(rows,
                     lambda:source("研究・改善履歴",RESEARCH_HEADER,fresh=True),append_raw)
-            report("research_saved_and_reread", receipts=receipts)
+            report("research_saved_and_reread" if queue is not None else
+                   "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
-                "verification_queue":queue,"candidates":rows,"receipts":receipts,
+                "verification_queue":queue,"verification_queue_prepared":queue is not None,
+                "candidates":rows,"receipts":receipts,
                 "auxiliary_failures":dict(auxiliary_failures),
                 "prediction_authorized":False,"verification_authorized":False}
     except ResearchBatchIncomplete as exc:
@@ -179,25 +181,44 @@ def self_test():
             tables[tab][0]=["invalid header"]
             result=run_private_research(**kwargs,writer_context=lock,append_raw=append)
             tables[tab][0]=original
-            assert result["stage"]=="candidate_prepared_auxiliary_incomplete"
             assert result["auxiliary_failures"]=={failure:"ValueError"}
-            assert result["candidates"]==[record] and not result["receipts"]
+            assert result["candidates"]==[record] and not result["verification_authorized"]
+            if tab=="研究・改善履歴":
+                assert result["stage"]=="candidate_prepared_auxiliary_incomplete"
+                assert not result["receipts"]
+            else:
+                assert result["stage"]=="research_saved_and_reread_verification_pending"
+                assert not result["verification_queue_prepared"]
+                assert result["receipts"][record[0]]=="SAVED_VERIFIED"
+                tables["研究・改善履歴"].pop()
             assert len(tables["研究・改善履歴"])==1 and not locked
         for fn, stage in (("build_am_research_context","research_context"),
                           ("build_verification_queue","verification_queue")):
             with patch.object(sys.modules[__name__],fn,side_effect=ValueError("invalid synthetic context")):
                 result=run_private_research(**kwargs,writer_context=lock,append_raw=append)
-                assert result["stage"]=="candidate_prepared_auxiliary_incomplete"
                 assert result["auxiliary_failures"]=={stage:"ValueError"}
-                assert result["candidates"]==[record] and not result["receipts"]
+                assert result["candidates"]==[record] and not result["verification_authorized"]
+                if stage=="research_context":
+                    assert result["stage"]=="candidate_prepared_auxiliary_incomplete"
+                    assert not result["receipts"]
+                else:
+                    assert result["stage"]=="research_saved_and_reread_verification_pending"
+                    assert not result["verification_queue_prepared"]
+                    assert result["receipts"][record[0]]=="SAVED_VERIFIED"
+                    tables["研究・改善履歴"].pop()
         def timed_out(path,params):
             if path and "レース予想" in unquote(path):
                 raise TimeoutError("synthetic auxiliary timeout")
             return get(path,params)
         result=run_private_research(**{**kwargs,"get":timed_out},writer_context=lock,append_raw=append)
-        assert result["stage"]=="candidate_prepared_auxiliary_incomplete"
+        assert result["stage"]=="research_saved_and_reread_verification_pending"
         assert result["auxiliary_failures"]=={"read_predictions":"TimeoutError"}
-        assert len(tables["研究・改善履歴"])==1
+        assert result["receipts"][record[0]]=="SAVED_VERIFIED"
+        assert not result["verification_queue_prepared"] and not result["verification_authorized"]
+        tables["研究・改善履歴"].pop()
+        result=run_private_research(**{**kwargs,"get":timed_out})
+        assert result["stage"]=="save_blocked_no_existing_writer"
+        assert not result["receipts"] and len(tables["研究・改善履歴"])==1
         def core_timeout(path,params):
             if path and "RI3_JRA_RESULTS" in unquote(path):
                 raise TimeoutError("synthetic core timeout")
