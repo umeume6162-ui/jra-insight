@@ -128,7 +128,12 @@ def capture(url, *, ledger=None, present=None, allow_same_day=False):
         raise ValueError("RI3_PRIOR_DAY_REQUIRED")
     raw=retrieve_document(url)
     completed=datetime.now(TZ)
-    card=parse_card(raw,url)
+    # The source header must match the requested race before this gate runs.
+    # Late cards must not be misclassified as malformed runner tables.
+    def before_runners(post):
+        time_gate(url,expected_key=key,started=started,completed=completed,
+                  scheduled_post=post,checked_at=completed)
+    card=parse_card(raw,url,before_runners=before_runners)
     checked=datetime.now(TZ)
     timing=time_gate(url,expected_key=key,started=started,completed=completed,
                      scheduled_post=datetime.fromisoformat(card["scheduled_post"]),checked_at=checked)
@@ -548,6 +553,30 @@ def self_test():
         else:
             raise AssertionError("post-time write accepted")
         assert fake.writes==0
+    # The 12/27 evening run encountered runner-table errors on already closed
+    # race windows. Use a real header parser with an intentionally ambiguous
+    # table: only the closed window may bypass runner parsing; future cards
+    # still fail the unchanged integrity checks.
+    header = """<div class="race_header"><div class="date">2026年12月12日（土曜） 5回中山3日</div>
+    <div class="race_number"><img alt="12レース"></div><div class="time">発走時刻：16時15分</div>
+    <div class="course">コース：1600メートル（芝）</div><div class="race_name">テスト</div></div>"""
+    ambiguous=header+'<table><tr><td class="horse">A</td></tr></table>'*2
+    for observed,document,expected_error in (
+        (post,ambiguous,"RI3_TOO_CLOSE_TO_POST"),
+        (late,ambiguous,"RI3_CARD_RUNNER_TABLE_MULTIPLE"),
+        (post,ambiguous.replace("12レース","11レース"),"RI3_CARD_URL_PAGE_MISMATCH"),
+    ):
+        fake=InMemoryPrerace()
+        with patch(__name__+".datetime", wraps=datetime) as clock, patch("jra_source.retrieve_document",return_value=document):
+            clock.now.return_value=observed
+            try:
+                capture(SAMPLE,ledger=fake,present={},allow_same_day=True)
+            except ValueError as exc:
+                assert str(exc)==expected_error
+            else:
+                raise AssertionError("unverified card accepted")
+            assert fake.writes==0 and fake.read()=={}
+    print("RI3_PRERACE_CUTOFF_BEFORE_RUNNER_PARSE_SELF_TEST_OK")
     scheduled_self_test()
     print("RI3_PRERACE_LEDGER_SELF_TEST_OK")
 
