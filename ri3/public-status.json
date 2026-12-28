@@ -1,24 +1,24 @@
 {
-  "audited_at": "2026-12-28T16:44:06+09:00",
+  "audited_at": "2026-12-28T17:09:40+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
       "coverage": {
-        "both_sources_runners": 593,
+        "both_sources_runners": 600,
         "debut_race_neither_runners": 279,
         "form_known_runners": 1328,
-        "form_only_runners": 735,
+        "form_only_runners": 728,
         "history_only_runners": 1,
         "jockey_known_runners": 1607,
         "jockey_pending_runners": 1,
         "matched_races": 87,
-        "matched_runners": 594,
+        "matched_runners": 601,
         "neither_source_runners": 279,
         "other_neither_runners": 0,
         "pedigree_known_runners": 1608,
         "races": 106,
         "runners": 1608,
-        "unmatched_runners": 1014,
+        "unmatched_runners": 1007,
         "usage": "RETROSPECTIVE_RESEARCH_ONLY",
         "weight_known_runners": 1607
       }
@@ -534,13 +534,13 @@
   "result_quality": {
     "legacy_recorded_races": 245,
     "missing_horse_ids": 2254,
-    "official_capture_races": 283,
+    "official_capture_races": 288,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
   },
   "results": {
-    "verified_races": 564,
-    "verified_runners": 7922
+    "verified_races": 569,
+    "verified_runners": 7979
   },
   "schema": "ri3.jra.audit-status.v1",
   "scope": "RI3_VERIFIED_LEDGER_COUNTS_ONLY"
