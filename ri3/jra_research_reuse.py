@@ -207,12 +207,49 @@ def build_am_research_context(rows, snapshot_at):
             "explicit_id_scope":sorted(scope(key)),
             "usage":"RESEARCH_REVIEW_ONLY","fixed_weight_allowed":False,
             "feature_input_allowed":False})
+    # Current A:M correction notes may identify prior rows (A123/R123)
+    # in both the theme and improvement policy, not in a dedicated ID field.
+    # A row position is not a stable record identity: expose only a review
+    # relationship, never silently establish a definitive supersession.
+    import re
+    row_ref = re.compile(r"(?<![A-Za-z0-9])(?:A|R)([1-9][0-9]*)(?![A-Za-z0-9])")
+    by_row = {ref["source_row"]:ref for ref in references}
+    review = []
+    held_rows = set()
+    for ref in references:
+        if "訂正" not in ref["theme"]:
+            continue
+        theme_rows = set(map(int,row_ref.findall(ref["theme"])))
+        policy_rows = set(map(int,row_ref.findall(ref["improvement"])))
+        for target_row in sorted(theme_rows):
+            target = by_row.get(target_row)
+            corroborated = target_row in policy_rows
+            linked = corroborated and target is not None and target_row < ref["source_row"]
+            review.append({"correction_record_id":ref["record_id"],
+                "correction_source_row":ref["source_row"],
+                "referenced_source_row":target_row,
+                "candidate_target_record_id":target["record_id"] if linked else None,
+                "state":"REVIEW_CORRECTION_TARGET" if linked else "REVIEW_UNRESOLVED_CORRECTION",
+                "independent_identity_confirmed":False})
+            if linked:
+                held_rows.add(target_row)
+    held = []
+    usable = []
+    for ref in references:
+        if ref["source_row"] in held_rows:
+            counts["RESEARCH_REVIEW_ONLY"] -= 1
+            counts["CORRECTION_TARGET_REVIEW_REQUIRED"] += 1
+            held.append({**ref,"usage":"CORRECTION_TARGET_REVIEW_REQUIRED"})
+        else:
+            usable.append(ref)
+    references=usable
     digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False,
                     separators=(",",":")).encode()).hexdigest()
     return {"usage":"PRIVATE_RESEARCH_REVIEW_ONLY","snapshot_at":snapshot_at,
             "snapshot_sha256":digest,"records":len(indexed),
             "counts":dict(sorted(counts.items())),
             "reference_count":len(references),"references":references,
+            "correction_review":review,"held_correction_references":held,
             "prediction_authorized":False,"authorized_model_changes":0,
             "historical_availability_independently_proven":False}
 
@@ -309,6 +346,27 @@ def self_test():
             # Canonical A:M support must not weaken the existing A:V gate.
             legacy_gate=first.copy(); legacy_gate[0]="RI3-NAR-AM"; legacy_gate[12]=legacy_gate[0]
             self.assertEqual(self.run_context(legacy_gate)["candidate_count"],0)
+        def test_am_explicit_correction_review(self):
+            old=self.row("RI3-OLD")[:13]
+            old[5]="evidence"; old[10]="10"
+            correction=old.copy(); correction[0]="RI3-CORRECTION"; correction[12]="RI3-NEW-KNOWLEDGE"
+            correction[3]="A2期間訂正"; correction[7]="A2の結論を保全し期間を訂正"
+            q=build_am_research_context([HEADER[:13],old,correction],
+                                         "2026-12-27T23:00:00+09:00")
+            self.assertEqual([r["record_id"] for r in q["references"]],["RI3-CORRECTION"])
+            self.assertEqual(q["held_correction_references"][0]["record_id"],"RI3-OLD")
+            self.assertEqual(q["correction_review"][0]["candidate_target_record_id"],"RI3-OLD")
+            self.assertFalse(q["correction_review"][0]["independent_identity_confirmed"])
+            self.assertEqual(q["counts"]["CORRECTION_TARGET_REVIEW_REQUIRED"],1)
+            self.assertEqual(sum(q["counts"].values()),q["records"])
+            self.assertFalse(q["prediction_authorized"])
+            # Theme-only, missing, or forward references cannot establish a link.
+            for theme,policy in (("A2訂正","no reference"),("R99訂正","R99を訂正"),("R3訂正","R3を訂正")):
+                correction[3]=theme; correction[7]=policy
+                q=build_am_research_context([HEADER[:13],old,correction],"2026-12-27T23:00:00+09:00")
+                self.assertEqual(q["reference_count"],2)
+                self.assertEqual(q["correction_review"][0]["state"],"REVIEW_UNRESOLVED_CORRECTION")
+                self.assertEqual(q["held_correction_references"],[])
         def test_same_year_short_dates(self):
             self.assertEqual(period_end("2026-11-07〜12-26"),date(2026,12,26))
             self.assertIsNone(period_end("2026-12-31〜01-01"))
