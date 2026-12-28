@@ -397,11 +397,14 @@ def read_only_audit():
                      "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
-def run(acceptance, *, historical_day=None):
+def run(acceptance, *, historical_day=None, historical_since=None):
     from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
     if historical_day is not None and (acceptance or historical_day >= now().date()):
         raise ValueError("historical date intake requires a past JST date")
     start_date = historical_day if historical_day is not None else (None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"]))
+    if historical_since is not None and (
+            acceptance or historical_day is not None or start_date is None or historical_since >= start_date):
+        raise ValueError("historical scheduled intake requires an approved date before cutover")
     if start_date is not None and now().date() < start_date:
         print(canonical({"status":"BEFORE_CUTOVER","writes":0}))
         return
@@ -440,6 +443,29 @@ def run(acceptance, *, historical_day=None):
         index_complete = allowed()
         if not index_complete:
             raise RuntimeError("RI3 index deadline reached")
+        # Current results retain priority; only when their listed keys are all verified
+        # may one approved older date use the same remaining time and write budget.
+        if historical_since is not None and not set(listed)-set(present):
+            oldest_limit = start_date - timedelta(days=1)
+            current = now()
+            rotation = current.date().toordinal() + current.hour // 2
+            historical_listed = {}
+            for results in iter_published_result_days(
+                    oldest_limit, max_dates=1, continue_listing=allowed,
+                    historical_since=historical_since, rotation=rotation):
+                for key, url in results.items():
+                    if not historical_since <= date.fromisoformat(key[:10]) <= oldest_limit:
+                        raise RuntimeError("historical official index outside approved interval")
+                    if key in listed or key in historical_listed:
+                        raise RuntimeError("conflicting historical index key")
+                    historical_listed[key] = url
+            index_complete = allowed()
+            if not index_complete:
+                raise RuntimeError("RI3 historical index deadline reached")
+            listed.update(historical_listed)
+            print(canonical({"status":"RI3_AUTO_HISTORICAL_SCOPE","since":historical_since.isoformat(),
+                             "through":oldest_limit.isoformat(),"listed":len(historical_listed),
+                             "pending":len(set(historical_listed)-set(present))}), flush=True)
         for key in select_candidates(listed, present, limit):
             if not allowed():
                 break
@@ -908,6 +934,37 @@ def self_test():
         parse.assert_not_called()
         stopped_ledger.append_verified.assert_not_called()
         stopped_ledger.replace_ids_verified.assert_not_called()
+    # Automatic historical intake is disabled by default and cannot override current pending results.
+    from jra_source import historical_index_dates
+    meetings = {("20261213","a"):1,("20261212","b"):2,("20261216","c"):3,("20261201","d"):4}
+    assert historical_index_dates(meetings,date(2026,12,15),date(2026,12,12),0)==["20261213","20261212"]
+    assert historical_index_dates(meetings,date(2026,12,15),date(2026,12,12),1)==["20261212","20261213"]
+    auto = Mock()
+    auto.ensure.return_value={newkey:newrow}
+    auto_row = row_for(key,official_url,capture_race,[missing_id],current.isoformat())
+    auto.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow,key:auto_row})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",side_effect=[[{newkey:url}],[{key:official_url}]]) as idx, patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(capture_race,[missing_id])):
+        run(False,historical_since=date(2026,12,12))
+        assert idx.call_count == 2
+        assert idx.call_args.args == (date(2026,12,15),)
+        assert idx.call_args.kwargs["historical_since"] == date(2026,12,12)
+        fetch.assert_called_once_with(official_url)
+        auto.append_verified.assert_called_once_with([auto_row],single=True)
+    auto.reset_mock()
+    auto.ensure.return_value={}
+    auto.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]) as idx, patch("jra_source.retrieve_result",return_value="fixture"), patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
+        run(False,historical_since=date(2026,12,12))
+        assert idx.call_count == 1
+        auto.append_verified.assert_called_once_with([newrow],single=True)
+        for bad in (date(2026,12,16),date(2026,12,17)):
+            try:
+                run(False,historical_since=bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid scheduled historical scope accepted")
+    print("RI3_AUTO_HISTORICAL_INTAKE_SELF_TEST_OK")
     print("RI3_SOURCE_STOP_ORCHESTRATION_SELF_TEST_OK")
     # Complete fresh official identities may fill blanks, but never overwrite results or existing IDs.
     from copy import deepcopy
@@ -996,4 +1053,7 @@ if __name__ == "__main__":
     else:
         if args.mode == "scheduled":
             date.fromisoformat(os.environ["RI3_START_DATE"])
-        run(args.mode == "acceptance")
+        approved_since = os.environ.get("RI3_AUTO_HISTORICAL_SINCE", "").strip()
+        run(args.mode == "acceptance",
+            historical_since=date.fromisoformat(approved_since)
+            if args.mode == "scheduled" and approved_since else None)

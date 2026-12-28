@@ -247,14 +247,28 @@ def source_stop_self_test():
     print("RI3_SOURCE_STOP_SELF_TEST_OK")
 
 
+def historical_index_dates(meetings, day, earliest, rotation):
+    """Rotate only over officially listed dates inside an explicitly approved interval."""
+    if type(rotation) is not int or rotation < 0 or earliest > day:
+        raise ValueError("invalid historical index interval")
+    dates = sorted({race_day for race_day, _ in meetings
+                    if earliest.strftime("%Y%m%d") <= race_day <= day.strftime("%Y%m%d")}, reverse=True)
+    if not dates:
+        return []
+    offset = rotation % len(dates)
+    return dates[offset:] + dates[:offset]
+
+
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
-                               continue_listing=None):
+                               continue_listing=None, historical_since=None, rotation=0):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
     from lxml import html
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
         raise ValueError("JRA result date limit must be 1 or 2")
     if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
         raise ValueError("JRA result lookback must be between 1 and 7 days")
+    if historical_since is not None and (check_previous_day or max_dates != 1 or historical_since > day):
+        raise ValueError("historical discovery requires an explicit bounded interval and one date")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
     robots_cache = {}
     if continue_listing is not None and not continue_listing("before_index_request"):
@@ -275,8 +289,10 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
 
     requested_day = day.strftime("%Y%m%d")
     earliest = (day - timedelta(days=max_lookback_days if check_previous_day else 0)).strftime("%Y%m%d")
-    selected_dates = sorted({race_day for race_day, _ in meetings
-                             if earliest <= race_day <= requested_day}, reverse=True)
+    selected_dates = (historical_index_dates(meetings, day, historical_since, rotation)
+                      if historical_since is not None else
+                      sorted({race_day for race_day, _ in meetings
+                              if earliest <= race_day <= requested_day}, reverse=True))
     for selected_day in selected_dates[:max_dates]:
         day = datetime.strptime(selected_day, "%Y%m%d").date()
         results = {}
