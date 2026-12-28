@@ -174,3 +174,11 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604111020261101%2F6A
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604111120261101%2F40
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604111220261101%2FD4
+
+2026-12-28 JST: reviewed missing official October 31 Kyoto races 1–5; explicit historical backfill, no schedule or scope-variable change. Request only, not a storage receipt.
+
+- 2026-10-31-KYOTO-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604100120261031%2FED
+- 2026-10-31-KYOTO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604100220261031%2FC3
+- 2026-10-31-KYOTO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604100320261031%2F78
+- 2026-10-31-KYOTO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604100420261031%2F2D
+- 2026-10-31-KYOTO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604100520261031%2FE2
