@@ -157,3 +157,11 @@
 - 2026-11-01-KYOTO-01: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110120261101%2FCD
 - 2026-11-01-KYOTO-02: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604110220261101%2FA3
 - 2026-11-01-KYOTO-03: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110320261101%2F37
+
+2026-12-28 JST: reviewed missing November 1 Kyoto races 4–8; existing serialized writer; official result URLs only, not a storage receipt.
+
+- 2026-11-01-KYOTO-04: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110420261101%2FEC
+- 2026-11-01-KYOTO-05: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110520261101%2FA1
+- 2026-11-01-KYOTO-06: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604110620261101%2F77
+- 2026-11-01-KYOTO-07: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110720261101%2F0B
+- 2026-11-01-KYOTO-08: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604110820261101%2FC0
