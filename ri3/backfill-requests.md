@@ -119,3 +119,5 @@
 2026-12-28 JST: historical-date intake request for 2026-11-29. Existing ledger has 18 races; official index discovery only, normal past-result gate, missing keys only; no prerace reconstruction. Not a storage receipt.
 
 2026-12-28 JST: historical-date intake request for 2026-11-28. Existing ledger has 9 races; official index discovery only, normal past-result gate, missing keys only; no prerace reconstruction. Not a storage receipt.
+
+2026-12-28 JST: resume historical-date intake for 2026-11-28 after verified 12-race bounded run (24 listed, 21 present, 3 remaining). Existing writer, missing keys only. Not a storage receipt.
