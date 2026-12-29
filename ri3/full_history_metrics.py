@@ -2,6 +2,8 @@
 from collections import defaultdict
 from full_history_foundation import norm
 import re
+from decimal import Decimal
+from unicodedata import normalize
 
 def weight(value):
     m = re.fullmatch(r"[☆★△▲◇減]?\s*(\d+(?:\.\d+)?)\s*", str(value or ""))
@@ -56,12 +58,50 @@ def analyze(records, *, private_details=False):
             g[label+"_top3"] += int(r["finish"]<=3)
     return {"groups":dict(groups),"factor_profiles":factor_profiles(records, private_details=private_details),"prediction_authorized":False,"adoption":"exploratory_only"}
 
+def numeric_source(values, *, signed=False, integer=False):
+    """Reconcile explicit normalized numbers; do not prefer conflicting sources."""
+    found=set()
+    for value in values:
+        if value is None or value=="": continue
+        s=normalize("NFKC",str(value)).strip().replace("−","-")
+        if not signed: s=re.sub(r"^[☆★△▲◇減]\s*","",s)
+        pattern=r"[+-]?\d+" if signed else (r"\d+" if integer else r"\d+(?:\.\d+)?")
+        if not re.fullmatch(pattern,s): continue
+        n=Decimal(s)
+        if not signed and n<=0: continue
+        found.add(n)
+    if len(found)>1: return None,True
+    return (next(iter(found)),False) if found else (None,False)
+
+def weight_labels(raw, csv, old, received):
+    # Current result and independently matched retrospective sources only.
+    fields={
+        "carried_weight":([raw.get("斤量"),csv.get("負担重量"),old[7],received.get("負担重量")],False,False),
+        "body_weight_band":([raw.get("馬体重"),csv.get("馬体重"),old[19],received.get("馬体重")],False,True),
+        "body_weight_change":([raw.get("増減"),csv.get("馬体重増減"),old[20],received.get("馬体重増減")],True,True),
+    }
+    out={}; conflicts=[]
+    for name,(values,signed,integer) in fields.items():
+        val,conflict=numeric_source(values,signed=signed,integer=integer)
+        if conflict: conflicts.append(name)
+        if val is None: out[name]=""; continue
+        if name=="carried_weight":
+            out[name]=format(val.normalize(),"f")+"kg"
+        elif name=="body_weight_band":
+            low=(int(val)//20)*20
+            out[name]=f"{low}-{low+19}kg"
+        else:
+            out[name]=("10kg以上減" if val<=-10 else "1-9kg減" if val<0 else
+                       "増減なし" if val==0 else "1-9kg増" if val<10 else "10kg以上増")
+    return out,conflicts
+
 def factor_profiles(records, *, private_details=False):
     """Descriptive conditional counts; never infer identities from names."""
     totals = defaultdict(lambda: [0,0,0,0])
     dates = defaultdict(set)
     missing = defaultdict(int)
     pedigree_conflicts = defaultdict(int)
+    numeric_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
     for r in records.values():
         raw = r["raw"]
@@ -111,7 +151,9 @@ def factor_profiles(records, *, private_details=False):
             else:
                 pedigree[factor]=""
         card = (r.get("jra_card_retrospective") or {}).get("raw",{})
-        factors = {**pedigree,
+        weights, conflicts = weight_labels(raw, result_csv, old, received)
+        for conflict in conflicts: numeric_conflicts[conflict]+=1
+        factors = {**pedigree,**weights,
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
@@ -134,7 +176,7 @@ def factor_profiles(records, *, private_details=False):
         c["top3"]+=t
         c["condition_groups"]+=1
     profile = {"coverage":dict(coverage),"missing":dict(missing),
-            "pedigree_conflicts":dict(pedigree_conflicts),
+            "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
             "identity_resolution":False}
     if private_details:
@@ -168,6 +210,13 @@ def factor_profiles(records, *, private_details=False):
     return profile
 
 def self_test():
+    assert numeric_source(["55.0","５５"])==(Decimal("55"),False)
+    assert numeric_source(["55","56"])==(None,True)
+    assert numeric_source(["計不","0"])==(None,False)
+    w, conflicts = weight_labels({"斤量":"55","馬体重":"468","増減":"−１０"},{},[""]*27,{})
+    assert w=={"carried_weight":"55kg","body_weight_band":"460-479kg","body_weight_change":"10kg以上減"} and not conflicts
+    w, conflicts = weight_labels({"斤量":"55"},{"負担重量":"56","馬体重":"1000","馬体重増減":"+0"},[""]*27,{})
+    assert w["carried_weight"]=="" and conflicts==["carried_weight"] and w["body_weight_band"]=="1000-1019kg" and w["body_weight_change"]=="増減なし"
     a={"domain":"JRA","race_id":"r","raw":{"斤量":"55"},"finish":1}
     b={"domain":"JRA","race_id":"r","raw":{},"legacy":[""]*7+["57"],"finish":4}
     g=next(iter(analyze({1:a,2:b})["groups"].values()))
