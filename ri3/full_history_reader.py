@@ -303,7 +303,8 @@ def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
 FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生産者名",
                 "frame":"枠","jockey_label":"騎手名","trainer_label":"調教師名",
                 "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減",
-                "age":"年齢","sex":"性別","age_sex":"年齢×性別"}
+                "age":"年齢","sex":"性別","age_sex":"年齢×性別",
+                "horse_number":"馬番","age_carried_weight":"年齢×斤量"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -374,6 +375,12 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["label_definition"]={"carried_weight":"Exact explicit positive carried kg, normalized decimal",
             "body_weight_band":"Explicit positive integer body kg, disjoint 20kg bands",
             "body_weight_change":"Explicit signed change: <=-10, -9..-1, 0, 1..9, >=10 kg"}[factor]
+    if factor == "horse_number":
+        common["label_definition"]="Validated official result race/runner number; not a horse identity"
+    if factor == "age_carried_weight":
+        common["label_definition"]="Both explicit reconciled race age and exact carried kg; no inferred values"
+        common["age_source_conflicts"]=profile.get("demographic_conflicts",{}).get("age",0)
+        common["weight_source_conflicts"]=profile.get("numeric_conflicts",{}).get("carried_weight",0)
     output=[]
     cursor=0
     for i,part in enumerate(parts,1):
