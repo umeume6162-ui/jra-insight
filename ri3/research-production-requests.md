@@ -14,3 +14,5 @@
 2026-12-30: common final fourth-corner position and closing 3F rank acceptance.
 
 2026-12-30: retry corrected fourth-corner factor identifier; no prior research write.
+
+2026-12-30: common earlier recorded finish, recorded gap and corner-band acceptance.
