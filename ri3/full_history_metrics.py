@@ -295,12 +295,35 @@ COMPOUND_FACTORS = {
     "card_recent_finish_gap": ("card_recent_finish","card_recent_gap"),
     "age_weight_change": ("age","body_weight_change"),
     "sex_carried_weight": ("sex","carried_weight"),
+    "sire_card_finish": ("sire","card_recent_finish"),
 }
 COMPOUND_DEFINITIONS = {
     "card_recent_finish_gap":"Both explicit earlier dated card slot-1 finish and calendar interval; same-race source, no cross-race identity inference.",
     "age_weight_change":"Both explicit reconciled race age and signed body-weight-change band; never impute either.",
     "sex_carried_weight":"Both explicit reconciled sex label and exact carried kg; never impute either.",
+    "sire_card_finish":"Explicit sire source label and earlier dated same-race card slot-1 finish; no cross-race identity inference. Pooled distance-band conditions, descriptive only.",
 }
+POOLED_PEDIGREE_FACTORS = {
+    "sire_distance_band":"sire",
+    "damsire_distance_band":"damsire",
+    "sire_card_finish":"sire_card_finish",
+}
+POOLED_PEDIGREE_DEFINITION = (
+    "Pool known tracks within each domain and surface; distance bands at <=1200, 1201-1600, "
+    "1601-2000, 2001-2400, >=2401 metres; banei retains exact distance. "
+    "Going remains explicit; unknown conditions remain unknown. No cross-domain pooling, track adjustment, or causal inference."
+)
+
+def pedigree_pool_context(context):
+    domain,track,surface,distance,going=context
+    if track!="unknown":
+        track="全場（同競技内）"
+    if distance!="unknown" and surface not in ("ばんえい","unknown"):
+        d=int(distance)
+        distance=("1200m以下" if d<=1200 else "1201-1600m" if d<=1600 else
+                  "1601-2000m" if d<=2000 else "2001-2400m" if d<=2400 else "2401m以上")
+    return domain,track,surface,distance,going
+
 
 def compound_labels(labels):
     return {f: labels[a]+"・"+labels[b] if labels.get(a) and labels.get(b) else ""
@@ -324,6 +347,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
     **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
     **{factor:"explicit-compound-retrospective-v1" for factor in COMPOUND_FACTORS},
+    **{factor:"pooled-pedigree-distance-band-retrospective-v1" for factor in POOLED_PEDIGREE_FACTORS},
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -433,11 +457,13 @@ def factor_profiles(records, *, private_details=False, history_records=None):
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
         factors.update(compound_labels(factors))
+        factors.update({f:factors.get(src,"") for f,src in POOLED_PEDIGREE_FACTORS.items()})
         for factor,value in factors.items():
             if not value or not r.get("finish"):
                 missing[factor]+=1
                 continue
-            k=(*context,factor,str(value))
+            selected_context=pedigree_pool_context(context) if factor in POOLED_PEDIGREE_FACTORS else context
+            k=(*selected_context,factor,str(value))
             totals[k][0]+=1
             totals[k][1]+=int(r["finish"]==1)
             totals[k][2]+=int(r["finish"]<=2)
@@ -466,7 +492,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
         for k,counts in totals.items():
             contexts[k[:-1]].update(dict(enumerate(counts)))
             if k[-2] in COMPOUND_FACTORS:
-                first,second=k[-1].split("・",1)
+                first,second=k[-1].rsplit("・",1)
                 by_component[(*k[:-1],0,first)].update(dict(enumerate(counts)))
                 by_component[(*k[:-1],1,second)].update(dict(enumerate(counts)))
         def metrics(counts):
@@ -490,7 +516,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
                 "first_result_date":min(days) if days else None,
                 "last_result_date":max(days) if days else None})
             if factor in COMPOUND_FACTORS:
-                first,second=label.split("・",1)
+                first,second=label.rsplit("・",1)
                 # Restrict component controls to runners with both fields,
                 # identical explicit race conditions, and a different other field.
                 ca=[by_component[(*k[:-1],0,first)][i]-v for i,v in enumerate(counts)]
@@ -508,6 +534,18 @@ def self_test():
     assert direct_form_labels({**test_card,"date":"2099-01-20"})=={}
     test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
     assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
+    assert pedigree_pool_context(("JRA","東京","芝","1600","良"))==("JRA","全場（同競技内）","芝","1201-1600m","良")
+    assert pedigree_pool_context(("NAR","帯広ば","ばんえい","200","unknown"))==("NAR","全場（同競技内）","ばんえい","200","unknown")
+    assert pedigree_pool_context(("NAR","unknown","ダート","1201","重"))==("NAR","unknown","ダート","1201-1600m","重")
+    pooled_case={"domain":"JRA","race_id":"synthetic","date":"2099-02-03","finish":1,
+        "raw":{"父":"TEST・SIRE","母父":"TEST DAMSIRE"},
+        "race_metadata":{"競馬場":"東京","芝ダート障害":"芝","距離m":"1600","馬場状態":"良"},
+        "jra_card_same_race_retrospective":test_card["jra_card_same_race_retrospective"]}
+    pooled=factor_profiles({1:pooled_case,2:{**pooled_case,"finish":4,"race_metadata":{**pooled_case["race_metadata"],"競馬場":"京都","距離m":"1400"}}},private_details=True)
+    pg=next(g for g in pooled["private_condition_groups"] if g["factor"]=="sire_distance_band")
+    assert pg["observed"]["n"]==2 and pg["observed"]["top3"]==1 and pg["distance"]=="1201-1600m"
+    pcombo=next(g for g in pooled["private_condition_groups"] if g["factor"]=="sire_card_finish")
+    assert pcombo["component_labels"]==["TEST・SIRE","2-3着"] and pcombo["observed"]["n"]==2
     assert compound_labels({"age":"4歳","body_weight_change":"増減なし"})["age_weight_change"]=="4歳・増減なし"
     assert compound_labels({"age":"4歳"})["age_weight_change"]==""
     cbase={"domain":"JRA","race_id":"synthetic","date":"2099-01-01","finish":1,
