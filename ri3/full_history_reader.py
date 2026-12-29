@@ -336,7 +336,8 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "reported_distance_band":"原本掲載当距離複勝率帯",
                 "card_recent_finish_gap":"前走着順×出走間隔","age_weight_change":"年齢×馬体重増減","sex_carried_weight":"性別×斤量",
                 "sire_distance_band":"父×距離帯・馬場","damsire_distance_band":"母父×距離帯・馬場",
-                "sire_card_finish":"父×出走表明記前走着順","damsire_card_finish":"母父×出走表明記前走着順"}
+                "sire_card_finish":"父×出走表明記前走着順","damsire_card_finish":"母父×出走表明記前走着順",
+                "learned_card_model":"AI評価モデル時系列学習"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
