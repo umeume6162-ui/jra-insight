@@ -336,7 +336,7 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "reported_distance_band":"原本掲載当距離複勝率帯",
                 "card_recent_finish_gap":"前走着順×出走間隔","age_weight_change":"年齢×馬体重増減","sex_carried_weight":"性別×斤量",
                 "sire_distance_band":"父×距離帯・馬場","damsire_distance_band":"母父×距離帯・馬場",
-                "sire_card_finish":"父×出走表明記前走着順"}
+                "sire_card_finish":"父×出走表明記前走着順","damsire_card_finish":"母父×出走表明記前走着順"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -396,6 +396,7 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["factor_definition"]=FACTOR_DEFINITIONS[factor]
     if factor in ("sire","dam","damsire"):
         common["pedigree_source_counts"]=profile.get("pedigree_sources",{}).get(factor,{})
+        common["jra_card_pedigree_coverage"]=profile.get("card_pedigree_coverage",{}).get(factor,{})
     if factor in ("age","sex","age_sex"):
         common["demographic_source_conflicts"]=profile.get("demographic_conflicts",{}).get(factor,0)
         common["label_definition"]={
@@ -428,7 +429,10 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["component_comparison"]="Within the same explicit race condition, compare only runners with both fields present, holding one component fixed and varying the other. No causal effect, fixed scoring, or pre-race authorization."
     if factor in POOLED_PEDIGREE_FACTORS:
         common["aggregation_scope"]=POOLED_PEDIGREE_DEFINITION
-        common["pedigree_source_counts"]=profile.get("pedigree_sources",{}).get("damsire" if factor=="damsire_distance_band" else "sire",{})
+        source_factor="damsire" if factor.startswith("damsire_") else "sire"
+        common["pedigree_source_counts"]=profile.get("pedigree_sources",{}).get(source_factor,{})
+        common["jra_card_pedigree_coverage"]=profile.get("card_pedigree_coverage",{}).get(source_factor,{})
+        common["pedigree_label_conflicts"]=profile.get("pedigree_conflicts",{}).get(source_factor,0)
         common["comparison"]="Pooled tracks within domain/surface/distance band/going, other labels within this same pooled condition; not track-adjusted. Good-going reference in the same pool. Unknown conditions have no matched comparison."
     output=[]
     cursor=0
