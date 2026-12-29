@@ -5,7 +5,7 @@ from urllib.parse import quote
 from full_history_foundation import build
 from full_history_links import integrate
 from full_history_received import join_received, join_jra_prerace
-from full_history_metrics import analyze
+from full_history_metrics import analyze, FACTOR_DEFINITIONS
 
 TABLES = {"RI3_JRA_RESULTS":9,"RI3_NAR_RESULTS":9,"RI3_JRA_PRERACE":9,
           "RI3_NAR_PRERACE":9,"全出走馬成績":27,"全レース台帳":26,
@@ -302,7 +302,8 @@ def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
 
 FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生産者名",
                 "frame":"枠","jockey_label":"騎手名","trainer_label":"調教師名",
-                "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減"}
+                "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減",
+                "age":"年齢","sex":"性別","age_sex":"年齢×性別"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -358,6 +359,16 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         "partition_count":len(parts),"prediction_authorized":False,
         "fixed_weight_authorized":False,"identity_resolution":False,
         "comparison":"Other labels in same explicit domain/track/surface/distance/going; good-going reference for same label/track/surface/distance when available. Unknown condition has no matched comparison. Unadjusted, no causal inference. Rates are 0-1; unknown is null."}
+    if factor in FACTOR_DEFINITIONS:
+        common["factor_definition"]=FACTOR_DEFINITIONS[factor]
+    if factor in ("sire","dam","damsire"):
+        common["pedigree_source_counts"]=profile.get("pedigree_sources",{}).get(factor,{})
+    if factor in ("age","sex","age_sex"):
+        common["demographic_source_conflicts"]=profile.get("demographic_conflicts",{}).get(factor,0)
+        common["label_definition"]={
+            "age":"Explicit positive race age; reconciled result/verified legacy/received source",
+            "sex":"Explicit normalized 牡/牝/せん only",
+            "age_sex":"Both age and sex explicit and non-conflicting"}[factor]
     if factor in ("carried_weight","body_weight_band","body_weight_change"):
         common["numeric_source_conflicts"]=profile.get("numeric_conflicts",{}).get(factor,0)
         common["label_definition"]={"carried_weight":"Exact explicit positive carried kg, normalized decimal",

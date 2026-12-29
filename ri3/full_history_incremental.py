@@ -6,7 +6,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import date
-from full_history_metrics import factor_profiles
+from full_history_metrics import factor_profiles, FACTOR_DEFINITIONS
 
 def canonical(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"))
@@ -30,6 +30,8 @@ def baseline_for(context,factor,current_end):
         try: d=json.loads(evidence)
         except (ValueError,TypeError): continue
         if not isinstance(d,dict) or d.get("schema")!="ri3.private.factor-exploration.v1" or d.get("factor")!=factor:
+            continue
+        if d.get("factor_definition")!=FACTOR_DEFINITIONS.get(factor):
             continue
         if d.get("prediction_authorized") is not False or d.get("fixed_weight_authorized") is not False:
             continue
