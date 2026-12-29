@@ -28,3 +28,5 @@
 2026-12-30: literal audited card pedigree in pooled pedigree and near-form research.
 
 2026-12-30: timed-card learned model, chronological replay and private candidate refit.
+
+2026-12-30: common learned model including NAR retrospective published attributes.
