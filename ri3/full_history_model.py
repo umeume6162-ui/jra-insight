@@ -235,7 +235,113 @@ def model_records(data,headers,context,*,observed_at,source_url):
         "candidate_runners":candidate["training_runners"] if candidate else 0,
         "test_metrics":metrics}
 
+
+# These are published race attributes, not the target race's outcome or
+# cumulative result snapshot. The same extractor accepts a future card.
+NAR_FIELDS={"age":"齢","sex":"性","frame":"枠番","carried_weight":"負担重量",
+    "sire":"父馬名","damsire":"母父馬名","jockey":"騎手名","trainer":"調教師"}
+
+def nar_features(card, result=None):
+    from full_history_foundation import norm
+    from decimal import Decimal, InvalidOperation
+    result=result or {}
+    x={}
+    for factor,field in NAR_FIELDS.items():
+        values=set()
+        for src in (card,result):
+            v=norm(src.get(field))
+            if not v or v in ("-","―","不明","未掲載","未登録","0"):continue
+            if factor in ("age","frame","carried_weight"):
+                try:
+                    d=Decimal(v)
+                    if not d.is_finite() or d<=0:continue
+                    v=format(d.normalize(),"f")
+                except InvalidOperation:continue
+            values.add(v)
+        # Conflicts postpone only this attribute, never other fields or runners.
+        if len(values)==1:x[factor+"="+next(iter(values))]=1.0
+    return x
+
+def nar_model_records(records,context,*,observed_at,source_url):
+    from collections import defaultdict
+    races=defaultdict(list)
+    for r in records.values():
+        if r["domain"]=="NAR":races[r["race_id"]].append(r)
+    pairs=[]; reject=Counter(); received=0; source_runners=0
+    for key,rs in sorted(races.items()):
+        try:day=date.fromisoformat(rs[0]["date"])
+        except (ValueError,KeyError,TypeError):reject["INVALID_DATE"]+=1;continue
+        features={}; ranks={}; hashes=set()
+        for r in rs:
+            raw=r["raw"].get("csv",{})
+            receipt=r.get("received_retrospective") or {}
+            card=receipt.get("raw",{})
+            n=r["number"]
+            if card:received+=1;hashes.add(receipt.get("source_hash",""))
+            if raw:source_runners+=1
+            features[n]=nar_features(card,raw)
+            ranks[n]=r.get("finish")
+            hashes.add(r.get("source_hash") or "")
+        if len(features)!=len(rs) or 1 not in ranks.values():
+            reject["NO_COMPLETE_WINNER_OR_FIELD"]+=1;continue
+        pairs.append({"key":key,"day":day,"features":features,"outcomes":ranks,
+            "baseline":{n:Fraction(0) if x else None for n,x in features.items()},"hashes":sorted(hashes)})
+    pairs.sort(key=lambda p:(p["day"],p["key"]))
+    days=sorted({p["day"] for p in pairs})
+    refs={}
+    for f in ("sire_distance_band","damsire_distance_band","sex_carried_weight"):
+        b=baseline_for(context,f,date.max)
+        if b:
+            _,digest,groups,count,period=b
+            refs[f]={"source_window":period,"source_sha256":digest,
+                "record_ids":sorted({rid for rid,_ in groups.values()}),"partitions":count,
+                "use":"FEATURE_DEFINITION_ONLY_NO_FULL_WINDOW_OUTCOME_RATES"}
+    status={"source_races":len(races),"paired_races":len(pairs),"result_csv_runners":source_runners,
+        "same_race_receipt_runners":received,"exclusions":dict(reject),"research_reference_families":len(refs)}
+    if len(days)<2:return [],{**status,"state":"INSUFFICIENT_DATED_RESULTS"}
+    cutoff=days[len(days)//2]
+    train=[p for p in pairs if p["day"]<cutoff]
+    test=[p for p in pairs if p["day"]>=cutoff]
+    trained=fit(train)
+    if not trained:return [],{**status,"state":"NO_ELIGIBLE_TRAINING_LABELS"}
+    metrics=evaluate(trained,test)
+    source_hash=hashlib.sha256(canonical([[p["key"],p["hashes"]] for p in pairs]).encode()).hexdigest()
+    period=days[0].isoformat()+"/"+days[-1].isoformat()
+    common={"schema":"ri3.retrospective-nar-logistic-podium.v1","source_sha256":source_hash,
+        "source_window":period,"references":refs,"training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
+        "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],"coverage":status,
+        "model_type":"Same L2 logistic podium learner as JRA, 100 batch steps",
+        "prediction_authorized":False,"actual_prediction_reuse":False,"fixed_weight_authorized":False,
+        "method":"Date-disjoint retrospective learning using only explicitly allowed published race attributes, matching owner receipt when available, otherwise official results. Observation-before-start not required for retrospective learning; not historical forecast evidence. Current finish is target only; outcome, timing, odds, corners, cumulative performance snapshots never inputs. Baseline is uniform on identical scored pool."}
+    validation=record({**common,"kind":"chronological_validation",
+        "train":{k:v for k,v in trained.items() if k!="weights"},"test":metrics,
+        "feature_count":len(trained["weights"])},"NAR AI評価モデル・時系列事後学習検証",observed_at,source_url,period,
+        f"学習{len(train)}R／検証{len(test)}R")
+    candidate=fit(pairs)
+    rows=[validation]
+    if candidate:
+        coefficients=list(candidate["weights"].items())
+        parts=[];part=[];size=0
+        for item in coefficients:
+            n=len(canonical(item).encode("utf-16-le"))//2+1
+            if part and size+n>18000:parts.append(part);part=[];size=0
+            part.append(item);size+=n
+        if part:parts.append(part)
+        for i,part in enumerate(parts,1):
+            detail={**common,"kind":"refitted_candidate","validation_record":validation[0],
+                "candidate_training_races":candidate["training_races"],"candidate_training_runners":candidate["training_runners"],
+                "candidate_training_podium":candidate["training_podium"],"bias":candidate["bias"],
+                "partition":i,"partition_count":len(parts),"total_coefficients":len(coefficients),"coefficients":part,
+                "usage":"PRIVATE_RETROSPECTIVE_CANDIDATE_REQUIRES_NEW_VALIDATION"}
+            rows.append(record(detail,f"NAR AI評価モデル・学習済み候補 ({i}/{len(parts)})",observed_at,source_url,period,
+                f"{candidate['training_races']}R／{candidate['training_runners']}走"))
+    return rows,{**status,"state":"TRAINED_AND_REPLAYED","training_races":len(train),
+        "training_runners":trained["training_runners"],"test_races":len(test),"test_declared":metrics["declared"],
+        "candidate_races":candidate["training_races"] if candidate else 0,
+        "candidate_runners":candidate["training_runners"] if candidate else 0,"test_metrics":metrics}
+
 def self_test():
+    assert nar_features({"齢":"4","父馬名":"TEST","着順":"1","全成績":"4-0-0-0","人気":"1"},{"齢":"5","性":"牡"})=={"sire=TEST":1.0,"sex=牡":1.0}
     p={"features":{1:{"x":1.0},2:{"x":0.0},3:{"new":1.0},4:{}},
        "outcomes":{1:1,2:4,3:2,4:5},"baseline":{1:Fraction(1),2:Fraction(1,4),3:Fraction(1,2),4:None}}
     trained=fit([p])
