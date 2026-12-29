@@ -111,7 +111,7 @@ def read_all(get, *, chunk=200, progress=None, headers=None, batch_get=None, phy
             physical_rows[name] = physical
     return data
 
-def summarize(data, headers=None, *, private_details=False):
+def summarize(data, headers=None, *, private_details=False, record_view=None):
     legacy_research_rows = []
     legacy_held = 0
     legacy_held_details = {}
@@ -132,6 +132,8 @@ def summarize(data, headers=None, *, private_details=False):
     links = integrate(result["records"],data["馬マスター"],data["出走馬データ"])
     received = join_received(result["records"],data["RI3_NAR_PRERACE"])
     jra_cards = join_jra_prerace(result["records"],data["RI3_JRA_PRERACE"])
+    if record_view is not None:
+        record_view.update(result["records"])
     from collections import Counter
     legacy_held_reason_counts=dict(Counter(legacy_held_details.values()))
     return {"research":analyze(result["records"], private_details=private_details),"received_links":received,"jra_prerace_links":jra_cards,"master_history_links":links,"source_rows":{k:len(v) for k,v in data.items()},
