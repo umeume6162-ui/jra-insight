@@ -95,6 +95,94 @@ def weight_labels(raw, csv, old, received):
                        "増減なし" if val==0 else "1-9kg増" if val<10 else "10kg以上増")
     return out,conflicts
 
+def ordinal_band(first, last, count):
+    """Use only an unambiguous relative third, not an inferred individual rank."""
+    if not (count >= 3 and 1 <= first <= last <= count):
+        return ""
+    a, b = (first-1)*3//count, (last-1)*3//count
+    return ("前方","中団","後方")[a] if a == b else ""
+
+def nar_corner_groups(meta):
+    """Parse only explicit final fourth-corner order; parenthesized order is ambiguous."""
+    names = ("第4コーナー","4コーナー","第4角","4角")
+    indexes = [i for i in range(1,9) if norm(meta.get(f"コーナー名称{i}")) in names]
+    if not indexes:
+        return []
+    value = norm(meta.get(f"コーナー通過順{indexes[-1]}"))
+    # Accept only documented-source-shaped numeric groups and separators.
+    # No inferred positions for unknown notations or horses absent from the sequence.
+    token = r"(?:[1-9][0-9]*|\([*]?[1-9][0-9]*(?:,[*]?[1-9][0-9]*)*\))"
+    if not re.fullmatch(token+r"(?:[,=\-]"+token+r")*", value):
+        return []
+    return [tuple(int(n) for n in re.findall(r"[1-9][0-9]*",part)) for part in re.findall(token,value)]
+
+def explicit_positive(values):
+    found=set()
+    for raw in values:
+        value=normalize("NFKC",str(raw or "")).strip()
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",value):
+            num=Decimal(value)
+            if num>0:
+                found.add(num)
+    return next(iter(found)) if len(found)==1 else None
+
+def race_outcome_labels(records):
+    """Two retrospective outcomes per race; neither is a pre-race running style."""
+    races=defaultdict(list)
+    for key,r in records.items():
+        races[(r["domain"],r["race_id"])].append((key,r))
+    out={}
+    for (domain,_),rows in races.items():
+        numbers=[r.get("number") for _,r in rows]
+        if any(type(n) is not int or n<=0 for n in numbers) or len(set(numbers))!=len(numbers):
+            continue
+        finishers={r["number"] for _,r in rows if r.get("finish")}
+        if len(finishers)<3:
+            continue
+        intervals={}
+        if domain=="NAR":
+            groups=nar_corner_groups(rows[0][1].get("race_metadata") or {})
+            seq=[n for group in groups for n in group]
+            if len(seq)==len(set(seq)) and set(seq)<=set(numbers) and finishers<=set(seq):
+                start=1
+                for group in groups:
+                    for n in group:
+                        intervals[n]=(start,start+len(group)-1)
+                    start+=len(group)
+        elif domain=="JRA":
+            for _,r in rows:
+                old=list(r.get("legacy") or [])+[""]*27
+                rank,conflict=numeric_source([r["raw"].get("4角"),old[16]],integer=True)
+                if conflict:
+                    intervals={}
+                    break
+                if rank is not None:
+                    intervals[r["number"]]=(int(rank),int(rank))
+            # Incomplete, duplicate or noncontiguous official positions are held,
+            # rather than renumbering the known subset.
+            if not finishers<=set(intervals) or {a for a,b in intervals.values()}!=set(range(1,len(intervals)+1)):
+                intervals={}
+        times={}
+        for _,r in rows:
+            if r["number"] not in finishers:
+                continue
+            old=list(r.get("legacy") or [])+[""]*27
+            raw=r["raw"]
+            v=explicit_positive([raw.get("上がり3F"),old[17]] if domain=="JRA" else [raw.get("csv",{}).get("上がり3F")])
+            if v is not None:
+                times[r["number"]]=v
+        # Competition rank preserves ties; do not rank a partial finisher field.
+        ranks={n:1+sum(t<v for t in times.values()) for n,v in times.items()} if set(times)==finishers else {}
+        for key,r in rows:
+            n=r["number"]
+            labels={}
+            if n in intervals:
+                labels["corner4_band"]=ordinal_band(*intervals[n],len(intervals))
+            if n in ranks:
+                labels["closing_rank"]=str(ranks[n])+"位"
+            out[key]=labels
+    return out
+
 # Version only factors whose source definition has changed; earlier research
 # remains historical and must not be compared under the new definition.
 FACTOR_DEFINITIONS = {
@@ -106,6 +194,8 @@ FACTOR_DEFINITIONS = {
     "age_sex":"explicit-race-age-and-sex-v1",
     "horse_number":"validated-result-runner-number-v1",
     "age_carried_weight":"explicit-race-age-and-carried-kg-v1",
+    "corner4_band":"explicit-final-fourth-corner-unambiguous-field-third-v1",
+    "closing_rank":"complete-finisher-field-explicit-3f-competition-rank-v1",
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -131,7 +221,8 @@ def factor_profiles(records, *, private_details=False):
     numeric_conflicts = defaultdict(int)
     demographic_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
-    for r in records.values():
+    outcomes=race_outcome_labels(records)
+    for key,r in records.items():
         raw = r["raw"]
         csv = raw.get("csv",{})
         old = list(r.get("legacy") or [])
@@ -191,6 +282,8 @@ def factor_profiles(records, *, private_details=False):
         factors = {**pedigree,**weights,**demographics,
                    "horse_number":str(n) if type(n) is int and n > 0 else "",
                    "age_carried_weight":age+"・"+carried if age and carried else "",
+                   "corner4_band":outcomes.get(key,{}).get("corner4_band",""),
+                   "closing_rank":outcomes.get(key,{}).get("closing_rank",""),
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
@@ -332,4 +425,30 @@ def self_test():
     assert combined["coverage"]["age_carried_weight"]["observations"]==2
     assert combined["missing"]["age_carried_weight"]==2
     assert {g["label"] for g in combined["private_condition_groups"] if g["factor"]=="age_carried_weight"}=={"4歳・55kg"}
+    # Explicit groups, repeated fourth corners, no invented position in a group
+    # crossing relative thirds; tied closing times have the same rank.
+    meta={"コーナー名称1":"第４コーナー","コーナー通過順1":"4,3,2,1,5,6",
+          "コーナー名称4":"第４コーナー","コーナー通過順4":"1,(2,3),4-5=6"}
+    assert nar_corner_groups(meta)==[(1,),(2,3),(4,),(5,),(6,)]
+    assert not nar_corner_groups({**meta,"コーナー通過順4":"1,(2,X),4"})
+    field={}
+    for i in range(1,7):
+        field["N",i]={"domain":"NAR","race_id":"n2","number":i,"finish":i,
+                      "race_metadata":meta,"raw":{"csv":{"上がり3F":"34.0" if i<=2 else str(34+i)}}}
+        field["J",i]={"domain":"JRA","race_id":"j2","number":i,"finish":i,
+                      "raw":{"4角":str(i),"上がり3F":"34.0" if i<=2 else str(34+i)}}
+    labels=race_outcome_labels(field)
+    assert labels["N",1]["corner4_band"]=="前方"
+    assert labels["N",2]["corner4_band"]==labels["N",3]["corner4_band"]==""
+    assert labels["N",5]["corner4_band"]==labels["J",5]["corner4_band"]=="後方"
+    assert labels["N",1]["closing_rank"]==labels["N",2]["closing_rank"]=="1位"
+    assert labels["N",3]["closing_rank"]=="3位"
+    profile=factor_profiles(field, private_details=True)
+    assert profile["coverage"]["corner4_band"]["observations"]==10
+    assert profile["coverage"]["closing_rank"]["observations"]==12
+    field["J",2]["raw"]["上がり3F"]=""
+    field["J",3]["raw"]["4角"]="2"
+    labels=race_outcome_labels(field)
+    assert not labels["J",1] and labels["N",1]["closing_rank"]=="1位"
+    assert not nar_corner_groups({"コーナー名称1":"第３コーナー","コーナー通過順1":"1,2,3"})
 if __name__=="__main__": self_test()
