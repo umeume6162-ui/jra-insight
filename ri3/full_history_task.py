@@ -6,6 +6,7 @@ from full_history_reader import (
     FACTOR_NAMES, RESEARCH_HEADER,
 )
 from jra_research_reuse import build_am_research_context
+from full_history_incremental import make_holdouts
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -92,7 +93,8 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                         physical_rows=physical, progress=lambda e:report("read_all", coverage=e))
         observed_at = clock()
         report("aggregate")
-        summary = summarize(data, headers=headers, private_details=True)
+        record_view={}
+        summary = summarize(data, headers=headers, private_details=True, record_view=record_view)
         period,digest = snapshot_identity(data,headers)
         rows = []
         factor_counts = {}
@@ -119,6 +121,13 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 research_reference_count=context["reference_count"],
                 research_reference_counts=context["counts"],
                 actual_prediction_reuse=False)
+        if context is not None and record_view:
+            later = auxiliary("later_period_research", lambda:make_holdouts(context,record_view,selected,
+                period=period,source_digest=digest,observed_at=observed_at,source_url=source_url))
+            if later is not None:
+                extra, statuses=later
+                rows.extend(extra)
+                report("later_period_research_prepared", later_period_status=statuses, candidate_count=len(rows))
         receipts = {}
         if context is None:
             # History/corrections must be established before independent
