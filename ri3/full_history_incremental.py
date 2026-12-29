@@ -91,7 +91,9 @@ def make_holdouts(context,records,factors,*,period,source_digest,observed_at,sou
         if not later:
             statuses[factor]="NO_LATER_RESULT_RECORDS"
             continue
-        profile=factor_profiles(later,private_details=True)
+        # Only later outcomes are counted; earlier recorded races can provide
+        # strictly earlier identity-linked history without losing boundary pairs.
+        profile=factor_profiles(later,private_details=True,history_records=records)
         groups=[g for g in profile["private_condition_groups"] if g["factor"]==factor]
         if not groups:
             statuses[factor]="NO_LATER_ELIGIBLE_FACTOR"
@@ -159,6 +161,18 @@ def self_test():
     assert not d["prediction_authorized"]
     assert make_holdouts(refs,current,["frame"],**{**kw,"period":prev})[0]==[]
     assert make_holdouts({"references":[]},current,["frame"],**kw)[0]==[]
+    # A later date must be able to refer to the earlier saved cohort as
+    # historical context, but only the later race enters its denominator.
+    identity={**base,"official_id":"123","name":"馬","number":1}
+    hist={1:identity,2:{**identity,"date":"2026-01-02","race_id":"r2"}}
+    past=factor_profiles(hist,private_details=True)
+    baseline=factor_research_records({"research":{"factor_profiles":past},"source_rows":{},"result_races":2,"prediction_authorized":False},
+        "prior_recorded_finish",observed_at="2026-01-03T00:00:00+09:00",period=kw["period"],source_digest="c"*64,source_url="https://example.invalid")
+    prior_refs={"references":[{"record_id":x[0],"evidence":x[5],"recorded_at":x[1]} for x in baseline]}
+    after={**hist,3:{**identity,"date":"2026-01-03","race_id":"r3","finish":4}}
+    out,states=make_holdouts(prior_refs,after,["prior_recorded_finish"],**{**kw,"period":"2026-01-01/2026-01-03 (source window)","source_digest":"d"*64})
+    assert states["prior_recorded_finish"]["eligible_n"]==states["prior_recorded_finish"]["matched_n"]==1
+    assert json.loads(out[0][5])["groups"][0]["top3_rate_delta"]==-1
     print("later-period synthetic tests passed")
 
 if __name__=="__main__": self_test()

@@ -183,6 +183,74 @@ def race_outcome_labels(records):
             out[key]=labels
     return out
 
+PRIOR_FACTORS = ("prior_recorded_finish","prior_recorded_gap","prior_recorded_corner")
+
+def prior_recorded_labels(records, history, outcomes):
+    """Link only an official-ID-and-name matched earlier *recorded* result.
+    No assumption of continuous collection or actual previous start.
+    Earlier date does not establish availability at forecast time.
+    """
+    from bisect import bisect_left
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+    def day(r):
+        value=str(r.get("date") or "")
+        try:
+            d=date.fromisoformat(value)
+            return d if d.isoformat()==value else None
+        except ValueError:
+            return None
+    def identity(r):
+        # Do not normalize IDs numerically or resolve across ID authorities.
+        value=r.get("official_id")
+        return (r["domain"],str(value).strip()) if value is not None and str(value).strip() else None
+    index=defaultdict(lambda:defaultdict(list))
+    for key,r in history.items():
+        ident,d=identity(r),day(r)
+        if ident and d:
+            index[ident][d].append((key,r))
+    days={k:sorted(v) for k,v in index.items()}
+    result={}
+    for key,r in records.items():
+        ident,d=identity(r),day(r)
+        labels={}
+        reason="missing_official_id_or_date"
+        time_proven=False
+        if ident and d and norm(r.get("name")):
+            if len(index.get(ident,{}).get(d,[]))!=1:
+                reason="ambiguous_current_date"
+            else:
+                ordered=days.get(ident,[])
+                pos=bisect_left(ordered,d)
+                if pos==0:
+                    reason="no_earlier_recorded_result"
+                else:
+                    prior_day=ordered[pos-1]
+                    candidates=index[ident][prior_day]
+                    if len(candidates)!=1:
+                        reason="ambiguous_prior_date"
+                    else:
+                        prior_key,prior=candidates[0]
+                        if norm(prior.get("name"))!=norm(r.get("name")):
+                            reason="official_id_name_conflict"
+                        elif not prior.get("finish"):
+                            reason="prior_recorded_result_unranked"
+                        else:
+                            reason="linked"
+                            labels["prior_recorded_finish"]=("1着" if prior["finish"]==1 else "2-3着" if prior["finish"]<=3 else "4着以下")
+                            gap=(d-prior_day).days
+                            labels["prior_recorded_gap"]=("1-14日" if gap<=14 else "15-28日" if gap<=28 else "29-56日" if gap<=56 else "57-112日" if gap<=112 else "113日以上")
+                            corner=outcomes.get(prior_key,{}).get("fourth_corner_band")
+                            if corner:
+                                labels["prior_recorded_corner"]=corner
+                            try:
+                                stamp=datetime.fromisoformat(str(prior.get("observed_at") or ""))
+                                time_proven=stamp.utcoffset() is not None and prior_day<=stamp.astimezone(ZoneInfo("Asia/Tokyo")).date()<d
+                            except (ValueError,TypeError):
+                                pass
+        result[key]=(labels,reason,time_proven)
+    return result
+
 # Version only factors whose source definition has changed; earlier research
 # remains historical and must not be compared under the new definition.
 FACTOR_DEFINITIONS = {
@@ -196,6 +264,9 @@ FACTOR_DEFINITIONS = {
     "age_carried_weight":"explicit-race-age-and-carried-kg-v1",
     "fourth_corner_band":"explicit-final-fourth-corner-unambiguous-field-third-v1",
     "closing_rank":"complete-finisher-field-explicit-3f-competition-rank-v1",
+    "prior_recorded_finish":"same-authority-id-name-earlier-recorded-finish-v1",
+    "prior_recorded_gap":"same-authority-id-name-earlier-recorded-date-gap-v1",
+    "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -212,7 +283,7 @@ def demographic_labels(raw, result_csv, old, received):
             "age_sex":age_label+"・"+sex if age_label and sex else ""}, {
                 "age":age_conflict,"sex":len(sexes)>1,"age_sex":age_conflict or len(sexes)>1}
 
-def factor_profiles(records, *, private_details=False):
+def factor_profiles(records, *, private_details=False, history_records=None):
     """Descriptive conditional counts; never infer identities from names."""
     totals = defaultdict(lambda: [0,0,0,0])
     dates = defaultdict(set)
@@ -221,7 +292,10 @@ def factor_profiles(records, *, private_details=False):
     numeric_conflicts = defaultdict(int)
     demographic_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
-    outcomes=race_outcome_labels(records)
+    history=records if history_records is None else history_records
+    outcomes=race_outcome_labels(history)
+    previous=prior_recorded_labels(records,history,outcomes)
+    prior_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     for key,r in records.items():
         raw = r["raw"]
         csv = raw.get("csv",{})
@@ -279,7 +353,13 @@ def factor_profiles(records, *, private_details=False):
         # Use the validated race/horse key and both explicit reconciled values.
         n = r.get("number")
         age, carried = demographics["age"], weights["carried_weight"]
+        prior_labels,prior_reason,prior_before_day=previous[key]
+        for factor in PRIOR_FACTORS:
+            reason=("current_unranked" if not r.get("finish") else prior_reason if prior_reason!="linked" else
+                    "prior_factor_missing" if not prior_labels.get(factor) else "eligible_observed_before_race_day" if prior_before_day else "eligible_time_not_proven")
+            prior_coverage[factor][r["domain"]][reason]+=1
         factors = {**pedigree,**weights,**demographics,
+                   **{factor:prior_labels.get(factor,"") for factor in PRIOR_FACTORS},
                    "horse_number":str(n) if type(n) is int and n > 0 else "",
                    "age_carried_weight":age+"・"+carried if age and carried else "",
                    "fourth_corner_band":outcomes.get(key,{}).get("fourth_corner_band",""),
@@ -308,7 +388,8 @@ def factor_profiles(records, *, private_details=False):
     profile = {"coverage":dict(coverage),"missing":dict(missing),
             "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),"demographic_conflicts":dict(demographic_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
-            "identity_resolution":False}
+            "identity_resolution":False,
+            "prior_recorded_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in prior_coverage.items()}}
     if private_details:
         # A comparison is descriptive: identical explicit race conditions,
         # other observed labels only. Missing labels/outcomes are not losses.
@@ -451,4 +532,24 @@ def self_test():
     labels=race_outcome_labels(field)
     assert not labels["J",1] and labels["N",1]["closing_rank"]=="1位"
     assert not nar_corner_groups({"コーナー名称1":"第３コーナー","コーナー通過順1":"1,2,3"})
+    # The previous recorded race is a dated identity link, not the actual
+    # last start. No name-only, cross-league, same-day or future links.
+    base={"domain":"JRA","official_id":"123","name":"馬","number":1,"raw":{},"finish":1}
+    p1={**base,"race_id":"a","date":"2026-01-01","observed_at":"2026-01-02T00:00:00+09:00"}
+    p2={**base,"race_id":"b","date":"2026-01-15","finish":4}
+    p3={**base,"race_id":"c","date":"2026-02-01","finish":2}
+    nar={**p2,"domain":"NAR"}
+    history={1:p1,2:p2,3:p3,4:nar,5:{**p2,"official_id":None}}
+    labels=prior_recorded_labels(history,history,{1:{"fourth_corner_band":"前方"}})
+    assert labels[2]==({"prior_recorded_finish":"1着","prior_recorded_gap":"1-14日","prior_recorded_corner":"前方"},"linked",True)
+    assert labels[3][0]=={"prior_recorded_finish":"4着以下","prior_recorded_gap":"15-28日"} and not labels[3][2]
+    assert labels[1][1]==labels[4][1]=="no_earlier_recorded_result"
+    assert labels[5][1]=="missing_official_id_or_date"
+    subset=factor_profiles({2:p2},history_records=history,private_details=True)
+    assert subset["coverage"]["prior_recorded_finish"]["observations"]==1
+    assert subset["prior_recorded_coverage"]["prior_recorded_finish"]["JRA"]=={"eligible_observed_before_race_day":1}
+    conflicted={**history,6:{**p1,"race_id":"dup"}}
+    assert prior_recorded_labels({2:p2},conflicted,{})[2][1]=="ambiguous_prior_date"
+    assert prior_recorded_labels({2:p2},{1:{**p1,"name":"別馬"},2:p2},{})[2][1]=="official_id_name_conflict"
+    assert prior_recorded_labels({3:p3},{1:p1,2:{**p2,"finish":None},3:p3},{})[3][1]=="prior_recorded_result_unranked"
 if __name__=="__main__": self_test()
