@@ -95,6 +95,31 @@ def weight_labels(raw, csv, old, received):
                        "増減なし" if val==0 else "1-9kg増" if val<10 else "10kg以上増")
     return out,conflicts
 
+# Version only factors whose source definition has changed; earlier research
+# remains historical and must not be compared under the new definition.
+FACTOR_DEFINITIONS = {
+    "sire":"explicit-pedigree-with-jra-result-v2",
+    "dam":"explicit-pedigree-with-jra-result-v2",
+    "damsire":"explicit-pedigree-with-jra-result-v2",
+    "age":"explicit-race-age-v1",
+    "sex":"explicit-sex-label-v1",
+    "age_sex":"explicit-race-age-and-sex-v1",
+}
+
+def demographic_labels(raw, result_csv, old, received):
+    age, age_conflict = numeric_source(
+        [raw.get("年齢"),result_csv.get("齢"),old[5],received.get("齢")], integer=True)
+    # Normalize explicit sex labels only; never infer sex from a horse name.
+    mapping={"牡":"牡","牝":"牝","せん":"せん","セン":"せん","騸":"せん"}
+    sexes={mapping[norm(v)] for v in
+           (raw.get("性別"),result_csv.get("性"),old[6],received.get("性"))
+           if norm(v) in mapping}
+    sex=next(iter(sexes)) if len(sexes)==1 else ""
+    age_label=str(int(age))+"歳" if age is not None else ""
+    return {"age":age_label,"sex":sex,
+            "age_sex":age_label+"・"+sex if age_label and sex else ""}, {
+                "age":age_conflict,"sex":len(sexes)>1,"age_sex":age_conflict or len(sexes)>1}
+
 def factor_profiles(records, *, private_details=False):
     """Descriptive conditional counts; never infer identities from names."""
     totals = defaultdict(lambda: [0,0,0,0])
@@ -102,6 +127,7 @@ def factor_profiles(records, *, private_details=False):
     missing = defaultdict(int)
     pedigree_conflicts = defaultdict(int)
     numeric_conflicts = defaultdict(int)
+    demographic_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
     for r in records.values():
         raw = r["raw"]
@@ -135,6 +161,7 @@ def factor_profiles(records, *, private_details=False):
             ("sire",21,"父馬名",4),("dam",22,"母馬名",5),("damsire",23,"母父馬名",6),
             ("breeder_label",None,"生産牧場名",None)):
             supplied={source:norm(value) for source,value in (
+                ("result_jra",raw.get({"sire":"父","dam":"母","damsire":"母父"}.get(factor,""))) if r["domain"]=="JRA" else ("result_jra",None),
                 ("result_csv",result_csv.get(received_col)),
                 ("legacy",old[legacy_col] if legacy_col is not None else ""),
                 ("received",received.get(received_col)),
@@ -153,7 +180,10 @@ def factor_profiles(records, *, private_details=False):
         card = (r.get("jra_card_retrospective") or {}).get("raw",{})
         weights, conflicts = weight_labels(raw, result_csv, old, received)
         for conflict in conflicts: numeric_conflicts[conflict]+=1
-        factors = {**pedigree,**weights,
+        demographics, demo_conflicts = demographic_labels(raw if r['domain']=='JRA' else {}, result_csv, old, received)
+        for factor, conflict in demo_conflicts.items():
+            if conflict: demographic_conflicts[factor]+=1
+        factors = {**pedigree,**weights,**demographics,
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
@@ -176,7 +206,7 @@ def factor_profiles(records, *, private_details=False):
         c["top3"]+=t
         c["condition_groups"]+=1
     profile = {"coverage":dict(coverage),"missing":dict(missing),
-            "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),
+            "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),"demographic_conflicts":dict(demographic_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
             "identity_resolution":False}
     if private_details:
@@ -268,6 +298,19 @@ def self_test():
     assert "NAR|帯広ば|ばんえい" in analyze({1:nar,2:banei})["groups"]
     card_only={**base,"jra_card_retrospective":{"raw":{"frame":2},"prediction_authorized":False}}
     assert factor_profiles({1:card_only})["coverage"]["frame"]["observations"] == 1
+    # New common result-only and matched retrospective demographic sources.
+    jra={**base,"raw":{"父":"父J","母":"母J","母父":"母父J","年齢":"４","性別":"せん"}}
+    local={**nar,"raw":{"csv":{"齢":"4","性":"セン"}}}
+    clash=[""]*27; clash[5:7]=["5","牝"]; clash[21]="別の父"
+    result=factor_profiles({1:jra,2:local,3:{**jra,"legacy":clash},4:{**local,"finish":None}},private_details=True)
+    assert result["coverage"]["age"]["observations"]==2
+    assert result["coverage"]["sex"]["observations"]==2
+    assert result["coverage"]["age_sex"]["observations"]==2
+    assert result["demographic_conflicts"]=={"age":1,"sex":1,"age_sex":1}
+    assert result["pedigree_conflicts"]=={"sire":1}
+    assert result["pedigree_sources"]["sire"]=={"result_jra":1}
+    assert {d["label"] for d in result["private_condition_groups"] if d["factor"]=="age_sex"}=={"4歳・せん"}
+    assert demographic_labels({"年齢":"不明","性別":"?"},{},[""]*27,{})[0]=={"age":"","sex":"","age_sex":""}
     mismatch=list(master)
     mismatch[10]="https://www.keiba.go.jp/a"
     assert "sire" not in factor_profiles({1:{**base,"horse_master_retrospective":mismatch}})["coverage"]
