@@ -84,17 +84,22 @@ def join_jra_prerace(records, rows):
             if target["domain"] != "JRA" or norm(runner["horse_name"]) != target["name"]:
                 counts["identity_conflict"] += 1
                 continue
-            if not target.get("official_id"):
-                counts["result_id_missing"] += 1
-                continue
-            if str(target["official_id"]) != runner["horse_id"]:
+            if target.get("official_id") and str(target["official_id"]) != runner["horse_id"]:
                 counts["identity_conflict"] += 1
                 continue
-            target["jra_card_retrospective"] = {
+            link = {
                 "raw": runner, "source": row[5], "observed_at": row[6],
                 "source_hash": row[8], "timing": obj["timing"],
                 "usage": obj["usage"], "prediction_authorized": False}
-            counts["joined"] += 1
+            # Same race, number and explicit name identify the runner on this
+            # card; no cross-race identity inference or ID backfill.
+            target["jra_card_same_race_retrospective"] = link
+            if not target.get("official_id"):
+                counts["result_id_missing"] += 1
+                counts["joined_without_result_id"] += 1
+            else:
+                target["jra_card_retrospective"] = link
+                counts["joined"] += 1
     return dict(counts)
 
 def self_test():
@@ -188,6 +193,7 @@ def self_test():
         matches = {(key,1):{**target,**changed}}
         assert join_jra_prerace(matches,[row])[reason] == 1
         assert "jra_card_retrospective" not in matches[(key,1)]
+        assert ("jra_card_same_race_retrospective" in matches[(key,1)]) == (reason=="result_id_missing")
     matches = {(key,1):dict(target)}
     assert join_jra_prerace(matches,[row,row])["duplicate_or_empty_cards"] == 2
     bad = list(row); bad[8] = "0"*64
