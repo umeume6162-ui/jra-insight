@@ -61,6 +61,8 @@ class Adapter:
         self.domain = domain
         self.active = False
         self.last_request = 0.0
+        self.latest = {}
+        self.resume_info = {}
 
     def request(self, method, path="", **kwargs):
         # Pace the shared account; never retry an uncertain POST.
@@ -125,8 +127,9 @@ class Adapter:
             json={"majorDimension":"ROWS","values":rows})
 
     def record_progress(self, state):
+        self.latest = dict(state)
         # Private canonical state, including coverage and interrupted receipts.
-        detail = json.dumps({"domain":self.domain,**state},ensure_ascii=False,sort_keys=True,separators=(",",":"))
+        detail = json.dumps({"domain":self.domain,**self.resume_info,**state},ensure_ascii=False,sort_keys=True,separators=(",",":"))
         parts = [detail[i:i+12000] for i in range(0,len(detail),12000)]
         stamp = now()
         self.append(TAB,"A:E",[[self.run_id,stamp,state["stage"],f"{i+1}/{len(parts)}",part] for i,part in enumerate(parts)])
@@ -137,16 +140,68 @@ class Adapter:
             raise ValueError("invalid or unlocked research append")
         self.append(RESEARCH,"A:M",[row])
 
+def last_domain_state(rows, domain):
+    """Use the latest complete journal event for this domain, not a partial chunk."""
+    if not rows or rows[0] != HEADER:
+        raise ValueError("management header mismatch")
+    end = len(rows)
+    while end > 1:
+        row = rows[end-1]
+        if len(row) != 5:
+            raise ValueError("invalid management journal row")
+        match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)",row[3])
+        if not match:
+            raise ValueError("invalid journal partition")
+        index, total = map(int,match.groups())
+        if index != total or total >= end:
+            raise ValueError("incomplete journal event")
+        parts = rows[end-total:end]
+        if any(len(p)!=5 or p[:3]!=row[:3] or p[3]!=f"{i+1}/{total}" for i,p in enumerate(parts)):
+            raise ValueError("journal partition mismatch")
+        state = json.loads("".join(p[4] for p in parts))
+        if state.get("domain")==domain:
+            return row[0],state
+        end -= total
+    return None
+
+def resume_factors(adapter, default):
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+        return default
+    rows = adapter.get(encoded(TAB,"A:E"), {"valueRenderOption":"UNFORMATTED_VALUE"}).get("values",[])
+    previous = last_domain_state(rows,adapter.domain)
+    if not previous:
+        return default
+    key, state = previous
+    stage = state.get("stage","")
+    if stage.startswith("research_saved_and_reread") or stage=="no_eligible_factor_observations":
+        return default
+    selected = state.get("selected_factors")
+    if not selected or not isinstance(selected,list) or len(set(selected))!=len(selected) or any(f not in FACTOR_NAMES for f in selected):
+        # A resume record itself may have been interrupted before a new source read.
+        selected = state.get("resume_selected_factors")
+    if not selected or not isinstance(selected,list) or len(set(selected))!=len(selected) or any(f not in FACTOR_NAMES for f in selected):
+        return default
+    pending = state.get("pending_ids", state.get("resume_pending_ids", []))
+    adapter.resume_info = {"resume_from_run":key,"resume_from_stage":stage,
+        "resume_selected_factors":selected,"resume_pending_ids":pending,
+        "resume_method":"fresh full source and deterministic ID preflight; changed snapshot IDs remain unconfirmed"}
+    return selected
+
 def execute():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
         domain, factors = intent(os.environ, json.load(f))
     adapter = Adapter(Ledger(), os.environ["GITHUB_RUN_ID"] + "/" + os.environ["GITHUB_RUN_ATTEMPT"], domain)
     adapter.ensure_management()
+    factors = resume_factors(adapter, factors)
     result = run_private_research(get=adapter.get, batch_get=adapter.batch_get,
         record_progress=adapter.record_progress, clock=now,
         source_url="https://docs.google.com/spreadsheets/d/"+os.environ["JRA_SHEET_ID"]+"/edit",
         factors=factors, writer_context=adapter.writer_context, append_raw=adapter.append_raw, chunk=None)
     receipts = result["receipts"]
+    if adapter.resume_info:
+        pending = adapter.resume_info["resume_pending_ids"]
+        adapter.record_progress({**adapter.latest,"prior_pending_verified_ids":[k for k in pending if k in receipts],
+            "prior_pending_unconfirmed_ids":[k for k in pending if k not in receipts]})
     # No IDs, source rows, research content or coverage details in public logs.
     saved = sum(v.startswith("SAVED_VERIFIED") for v in receipts.values())
     already = sum(v == "ALREADY_PRESENT_VERIFIED" for v in receipts.values())
@@ -170,6 +225,12 @@ def self_test():
     except ValueError: pass
     else: raise AssertionError("unapproved schedule accepted")
     a = Adapter(None,"test","JRA")
+    old = ["old","stamp","save_incomplete","1/1",json.dumps({"domain":"JRA","stage":"save_incomplete","selected_factors":["frame"],"pending_ids":["id"]})]
+    other = ["other","stamp","done","1/1",json.dumps({"domain":"NAR","stage":"research_saved_and_reread"})]
+    assert last_domain_state([HEADER,old,other],"JRA")[0] == "old"
+    with patch.dict(os.environ,{"GITHUB_EVENT_NAME":"schedule"}), patch.object(a,"get",return_value={"values":[HEADER,old,other]}):
+        assert resume_factors(a,["sire"]) == ["frame"] and a.resume_info["resume_pending_ids"] == ["id"]
+    a.resume_info = {}
     row = ["RI3-RESEARCH-"+"a"*64]+[""]*11+["RI3-RESEARCH-"+"a"*64]
     with patch.object(a,"request") as req:
         try: a.append_raw(row)
