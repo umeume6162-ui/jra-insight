@@ -17,7 +17,7 @@ def normalized(rows):
 
 def run_private_research(*, get, batch_get=None, record_progress, clock,
                          source_url, factor=None, factors=None, writer_context=None, append_raw=None,
-                         chunk=None):
+                         append_raw_rows=None, chunk=None):
     """Execute explicit factor(s) over one full source snapshot, inside the formal task.
 
     Pass factor for backward compatibility or factors for a batch, never both.
@@ -27,7 +27,8 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
     MUST persist to the existing private management record. clock returns an
     aware ISO timestamp. writer_context MUST acquire the existing exclusion
     for the entire independent preflight/append/readback; append_raw must
-    append only to research A:M, using RAW. No lock is invented here.
+    append only to research A:M, using RAW. Optional append_raw_rows uses
+    the same destination and lock, with byte-bounded request groups. No lock is invented here.
     Returns PRIVATE context/queue/candidates; never log or publish them.
     A local auxiliary validation/timeout failure is recorded by stage.
     Missing research history/context blocks saving; prediction/validation
@@ -43,7 +44,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
     if (not selected or any(not isinstance(f, str) or f not in FACTOR_NAMES for f in selected)
             or len(set(selected)) != len(selected) or not callable(record_progress)):
         raise ValueError("explicit distinct factors and private progress callback required")
-    if (writer_context is None) != (append_raw is None):
+    if (writer_context is None) != (append_raw is None) or (append_raw_rows is not None and (writer_context is None or not callable(append_raw_rows))):
         raise ValueError("writer requires both exclusion and RAW append")
     state = {}
     def report(stage, **values):
@@ -145,7 +146,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
             with writer_context():
                 report("save_and_independent_reread")
                 receipts = save_research_records(rows,
-                    lambda:source("研究・改善履歴",RESEARCH_HEADER,fresh=True),append_raw)
+                    lambda:source("研究・改善履歴",RESEARCH_HEADER,fresh=True),append_raw,append_rows=append_raw_rows)
             report("research_saved_and_reread" if queue is not None else
                    "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
