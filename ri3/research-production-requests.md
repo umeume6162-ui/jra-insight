@@ -18,3 +18,5 @@
 2026-12-30: common earlier recorded finish, recorded gap and corner-band acceptance.
 
 2026-12-30: direct source form research, common full-history invocation.
+
+2026-12-30: reuse saved earlier-period pedigree and weight profiles against later result dates.
