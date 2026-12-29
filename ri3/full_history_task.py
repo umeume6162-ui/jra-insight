@@ -7,6 +7,7 @@ from full_history_reader import (
 )
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
+from full_history_model import NAME as MODEL_FACTOR, model_records
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -102,6 +103,9 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
         for selected_factor in selected:
             report("prepare_factor", current_factor=selected_factor,
                    factor_candidate_counts=dict(factor_counts))
+            if selected_factor == MODEL_FACTOR:
+                factor_counts[selected_factor]=0
+                continue
             generated = factor_research_records(summary,selected_factor,observed_at=observed_at,
                         period=period,source_digest=digest,source_url=source_url)
             rows.extend(generated)
@@ -122,8 +126,17 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 research_reference_count=context["reference_count"],
                 research_reference_counts=context["counts"],
                 actual_prediction_reuse=False)
-        if context is not None and record_view:
-            later = auxiliary("later_period_research", lambda:make_holdouts(context,record_view,selected,
+        if context is not None and MODEL_FACTOR in selected:
+            model_result=auxiliary("model_research",lambda:model_records(data,headers,context,observed_at=observed_at,source_url=source_url))
+            if model_result is not None:
+                model_rows, model_status = model_result
+                rows.extend(model_rows)
+                factor_counts[MODEL_FACTOR]=len(model_rows)
+                report("model_replay_prepared",model_status=model_status,
+                       candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
+        ordinary=[f for f in selected if f!=MODEL_FACTOR]
+        if context is not None and record_view and ordinary:
+            later = auxiliary("later_period_research", lambda:make_holdouts(context,record_view,ordinary,
                 period=period,source_digest=digest,observed_at=observed_at,source_url=source_url))
             if later is not None:
                 extra, statuses=later
@@ -162,6 +175,8 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
         raise
 
 def self_test():
+    from full_history_model import self_test as model_self_test
+    model_self_test()
     from contextlib import contextmanager
     from unittest.mock import patch
     from urllib.parse import unquote
