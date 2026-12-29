@@ -291,22 +291,43 @@ def direct_form_labels(r):
                 labels[factor]="未出走表記" if not n else "0-25%未満" if 4*t<n else "25-50%未満" if 2*t<n else "50-75%未満" if 4*t<3*n else "75-100%"
     return labels
 
+def card_pedigree_labels(r):
+    """Literal labels from the audited same-race card, not cross-race identities."""
+    if r["domain"]!="JRA":
+        return {}
+    link=r.get("jra_card_same_race_retrospective") or r.get("jra_card_retrospective") or {}
+    value=normalize("NFKC",str(link.get("raw",{}).get("horse_cell_text","")))
+    # Require the explicit provider label sequence at the end of this horse cell.
+    # Sire and maternal sire are different labels; no positional guessing.
+    match=re.search(r"(?:^|\s)父\s*:\s*([^:]+?)\s+母\s*:\s*([^:]+?)\s*\(\s*母の父\s*:\s*([^:]+?)\s*\)\s*$",value)
+    if not match or len(re.findall(r"(?:^|\s)父\s*:",value))!=1 or len(re.findall(r"\s母\s*:",value))!=1 or len(re.findall(r"母の父\s*:",value))!=1:
+        return {}
+    labels={}
+    for factor,source in zip(("sire","dam","damsire"),match.groups()):
+        label=norm(source)
+        if label and label not in ("-","―","—","不明","未登録","未掲載","なし","None"):
+            labels[factor]=label
+    return labels
+
 COMPOUND_FACTORS = {
     "card_recent_finish_gap": ("card_recent_finish","card_recent_gap"),
     "age_weight_change": ("age","body_weight_change"),
     "sex_carried_weight": ("sex","carried_weight"),
     "sire_card_finish": ("sire","card_recent_finish"),
+    "damsire_card_finish": ("damsire","card_recent_finish"),
 }
 COMPOUND_DEFINITIONS = {
     "card_recent_finish_gap":"Both explicit earlier dated card slot-1 finish and calendar interval; same-race source, no cross-race identity inference.",
     "age_weight_change":"Both explicit reconciled race age and signed body-weight-change band; never impute either.",
     "sex_carried_weight":"Both explicit reconciled sex label and exact carried kg; never impute either.",
     "sire_card_finish":"Explicit sire source label and earlier dated same-race card slot-1 finish; no cross-race identity inference. Pooled distance-band conditions, descriptive only.",
+    "damsire_card_finish":"Explicit maternal sire source label and earlier dated same-race card slot-1 finish; no cross-race identity inference. Pooled distance-band conditions, descriptive only.",
 }
 POOLED_PEDIGREE_FACTORS = {
     "sire_distance_band":"sire",
     "damsire_distance_band":"damsire",
     "sire_card_finish":"sire_card_finish",
+    "damsire_card_finish":"damsire_card_finish",
 }
 POOLED_PEDIGREE_DEFINITION = (
     "Pool known tracks within each domain and surface; distance bands at <=1200, 1201-1600, "
@@ -332,9 +353,9 @@ def compound_labels(labels):
 # Version only factors whose source definition has changed; earlier research
 # remains historical and must not be compared under the new definition.
 FACTOR_DEFINITIONS = {
-    "sire":"explicit-pedigree-with-jra-result-v2",
-    "dam":"explicit-pedigree-with-jra-result-v2",
-    "damsire":"explicit-pedigree-with-jra-result-v2",
+    "sire":"explicit-pedigree-with-jra-result-and-card-v3",
+    "dam":"explicit-pedigree-with-jra-result-and-card-v3",
+    "damsire":"explicit-pedigree-with-jra-result-and-card-v3",
     "age":"explicit-race-age-v1",
     "sex":"explicit-sex-label-v1",
     "age_sex":"explicit-race-age-and-sex-v1",
@@ -347,7 +368,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
     **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
     **{factor:"explicit-compound-retrospective-v1" for factor in COMPOUND_FACTORS},
-    **{factor:"pooled-pedigree-distance-band-retrospective-v1" for factor in POOLED_PEDIGREE_FACTORS},
+    **{factor:"pooled-pedigree-distance-band-with-card-retrospective-v2" for factor in POOLED_PEDIGREE_FACTORS},
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -373,6 +394,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     numeric_conflicts = defaultdict(int)
     demographic_conflicts = defaultdict(int)
     pedigree_sources = defaultdict(lambda: defaultdict(int))
+    card_pedigree_coverage = defaultdict(lambda: defaultdict(int))
     history=records if history_records is None else history_records
     outcomes=race_outcome_labels(history)
     previous=prior_recorded_labels(records,history,outcomes)
@@ -406,16 +428,24 @@ def factor_profiles(records, *, private_details=False, history_records=None):
         # A disagreement is held instead of preferring whichever source
         # happens to appear first. Consistent multiple sources count once.
         pedigree={}
+        card_pedigree=card_pedigree_labels(r)
         for factor,legacy_col,received_col,master_col in (
             ("sire",21,"父馬名",4),("dam",22,"母馬名",5),("damsire",23,"母父馬名",6),
             ("breeder_label",None,"生産牧場名",None)):
             supplied={source:norm(value) for source,value in (
                 ("result_jra",raw.get({"sire":"父","dam":"母","damsire":"母父"}.get(factor,""))) if r["domain"]=="JRA" else ("result_jra",None),
                 ("result_csv",result_csv.get(received_col)),
+                ("jra_card",card_pedigree.get(factor)),
                 ("legacy",old[legacy_col] if legacy_col is not None else ""),
                 ("received",received.get(received_col)),
                 ("master",master[master_col] if master_col is not None else "")) if norm(value)}
             labels=set(supplied.values())
+            if r["domain"]=="JRA" and factor in ("sire","dam","damsire") and r.get("finish"):
+                card_pedigree_coverage[factor]["ranked_records"]+=1
+                if "jra_card" in supplied:
+                    card_pedigree_coverage[factor]["explicit_card_label"]+=1
+                    state="conflict" if len(labels)>1 else "card_only" if len(supplied)==1 else "card_agrees"
+                    card_pedigree_coverage[factor][state]+=1
             if len(labels)>1:
                 pedigree_conflicts[factor]+=1
                 pedigree[factor]=""
@@ -480,6 +510,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     profile = {"coverage":dict(coverage),"missing":dict(missing),
             "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),"demographic_conflicts":dict(demographic_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
+            "card_pedigree_coverage":{factor:dict(counts) for factor,counts in card_pedigree_coverage.items()},
             "identity_resolution":False,
             "direct_form_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in direct_coverage.items()},
             "prior_recorded_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in prior_coverage.items()}}
@@ -534,6 +565,16 @@ def self_test():
     assert direct_form_labels({**test_card,"date":"2099-01-20"})=={}
     test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
     assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
+    card_text="TEST (1.0.0.0) TEST 父:TEST SIRE 母:TEST DAM(母の父:TEST DAMSIRE)"
+    card_source={"domain":"JRA","finish":1,"race_id":"synthetic","date":"2099-02-03","raw":{},
+        "jra_card_same_race_retrospective":{"raw":{"horse_cell_text":card_text,"past_runs_text":{"1":"2099年1月20日 TEST 2着 12頭"}}}}
+    assert card_pedigree_labels(card_source)=={"sire":"TESTSIRE","dam":"TESTDAM","damsire":"TESTDAMSIRE"}
+    assert card_pedigree_labels({**card_source,"domain":"NAR"})=={}
+    assert card_pedigree_labels({"domain":"JRA","jra_card_same_race_retrospective":{"raw":{"horse_cell_text":"TEST 父:UNKNOWN"}}})=={}
+    cp=factor_profiles({1:card_source,2:{**card_source,"raw":{"父":"OTHER"}}},private_details=True)
+    assert cp["coverage"]["sire_card_finish"]["observations"]==1
+    assert cp["coverage"]["damsire_card_finish"]["observations"]==2
+    assert cp["card_pedigree_coverage"]["sire"]=={"ranked_records":2,"explicit_card_label":2,"card_only":1,"conflict":1}
     assert pedigree_pool_context(("JRA","東京","芝","1600","良"))==("JRA","全場（同競技内）","芝","1201-1600m","良")
     assert pedigree_pool_context(("NAR","帯広ば","ばんえい","200","unknown"))==("NAR","全場（同競技内）","ばんえい","200","unknown")
     assert pedigree_pool_context(("NAR","unknown","ダート","1201","重"))==("NAR","unknown","ダート","1201-1600m","重")
