@@ -1,0 +1,248 @@
+"""Private, time-disjoint learned podium-model replay. No live forecast approval."""
+from collections import Counter
+from datetime import date
+from math import exp, log
+from fractions import Fraction
+import hashlib
+import json
+from full_history_incremental import baseline_for
+from full_history_metrics import card_pedigree_labels, direct_form_labels
+from jra_research_replay import (stamp, JST, date_filtered_card, outcome,
+    career_podium_rate, recent_podium_rate)
+from jra_research_baseline import observed_form_rows
+from research_metrics import evaluate_observed_top_k
+
+NAME="learned_card_model"
+FEATURE_RESEARCH=("card_recent_finish_gap","sire_card_finish","damsire_card_finish")
+VERSION="ri3.timed-card-logistic-podium.v1"
+
+def canonical(x):
+    return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+
+def sigmoid(x):
+    return 1/(1+exp(-max(-40,min(40,x))))
+
+def feature_rows(card, observed, target_day):
+    """Only card features. Missing is absent, not an imputed measured value."""
+    clean,_,_=date_filtered_card(card,observed,target_day)
+    baseline={x["horse_number"]:x["form_score"] for x in observed_form_rows(clean)}
+    out={}
+    for h in clean["runners"]:
+        n=int(h["horse_number"])
+        if n in out: raise ValueError("duplicate field")
+        x={}
+        for label,v in (("career_rate",career_podium_rate(h)),
+                         ("recent_rate",recent_podium_rate(h,observed)),
+                         ("recent_reciprocal",baseline[n])):
+            if v is not None: x[label]=float(v)
+        record={"domain":"JRA","date":target_day.isoformat(),
+            "jra_card_same_race_retrospective":{"raw":h}}
+        direct=direct_form_labels(record)
+        for label,v in direct.items():
+            x[label+"="+v]=1.0
+        pedigree=card_pedigree_labels(record)
+        for label in ("sire","damsire"):
+            if pedigree.get(label): x[label+"="+pedigree[label]]=1.0
+        frame=h.get("frame")
+        if type(frame) is int and 1<=frame<=8:
+            x["frame="+str(frame)]=1.0
+        out[n]=x
+    return out,baseline
+
+def paired_cards(data,headers):
+    """Use existing official validators; isolate duplicate/invalid rows."""
+    from jra_prerace_ledger import audit as audit_card
+    from jra_intake import audit as audit_result
+    card_rows=data["RI3_JRA_PRERACE"]
+    result_rows=data["RI3_JRA_RESULTS"]
+    cf=Counter(r[0] for r in card_rows if r)
+    rf=Counter(r[0] for r in result_rows if r)
+    results={r[0]:r for r in result_rows if r and rf[r[0]]==1}
+    pairs=[]; reject=Counter()
+    for before in card_rows:
+        try:
+            key=before[0]
+            if cf[key]!=1 or rf[key]>1: raise ValueError("DUPLICATE")
+            if key not in results: raise ValueError("NO_RESULT")
+            after=results[key]
+            audit_card([headers["RI3_JRA_PRERACE"],before])
+            audit_result([headers["RI3_JRA_RESULTS"],after])
+            p=json.loads(before[7]); f=json.loads(after[7])
+            card=p["card"]; t=p["timing"]
+            observed=stamp(before[6]); checked=stamp(t["checked_at"])
+            post=stamp(t["scheduled_post_at"]); result_at=stamp(after[6])
+            day=date.fromisoformat(before[1])
+            if not (p["usage"] in ("PRERACE_PRIOR_DAY_ONLY","PRERACE_SAME_DAY_SCHEDULED_POST")
+                    and t["time_gate"]=="PASS_SCHEDULED_POST_ONLY"
+                    and stamp(t["observed_started_at"])<=observed==stamp(t["observed_completed_at"])<=checked<post<result_at
+                    and post.astimezone(JST).date()==day):
+                raise ValueError("TIME_OR_USAGE")
+            features,base=feature_rows(card,observed,day)
+            ranks=outcome(card,f)
+            if ranks is None or set(features)!=set(ranks): raise ValueError("FIELD_MISMATCH")
+            if 1 not in ranks.values(): raise ValueError("NO_WINNER")
+            pairs.append({"key":key,"day":day,"checked":checked,"result_at":result_at,
+                "features":features,"baseline":base,"outcomes":ranks,
+                "card_hash":before[8],"result_hash":after[8]})
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
+            code=str(exc)
+            reject[code if code in ("DUPLICATE","NO_RESULT","TIME_OR_USAGE","FIELD_MISMATCH","NO_WINNER") else "INVALID_SOURCE"]+=1
+    return sorted(pairs,key=lambda p:(p["day"],p["key"])),dict(reject)
+
+def fit(pairs):
+    """Batch logistic gradient learning; all ranked runners with observed features."""
+    rows=[(x,int(p["outcomes"][n]<=3)) for p in pairs for n,x in p["features"].items()
+          if x and p["outcomes"][n] is not None]
+    if not rows or len({y for _,y in rows})!=2:return None
+    keys=sorted({k for x,_ in rows for k in x})
+    weights=dict.fromkeys(keys,0.0)
+    positive=sum(y for _,y in rows); n=len(rows)
+    bias=log(positive/(n-positive))
+    # Fixed optimizer settings, not fixed factor weights. No test-label tuning.
+    for _ in range(100):
+        g=dict.fromkeys(keys,0.0); gb=0.0
+        for x,y in rows:
+            error=sigmoid(bias+sum(weights[k]*v for k,v in x.items()))-y
+            gb+=error
+            for k,v in x.items():g[k]+=error*v
+        bias-=0.8*gb/n
+        for k in keys:weights[k]-=0.8*(g[k]/n+0.003*weights[k])
+    return {"bias":round(bias,10),"weights":{k:round(v,10) for k,v in weights.items()},
+            "training_races":len(pairs),"training_runners":n,"training_podium":positive}
+
+def scores(model,features):
+    """Return a score only if at least one learned, observed feature is present."""
+    w=model["weights"]
+    return {n:round(sigmoid(model["bias"]+sum(w[k]*v for k,v in x.items() if k in w)),10)
+            if any(k in w for k in x) else None for n,x in features.items()}
+
+def evaluate(model,pairs):
+    stat={"races":len(pairs),"declared":0,"model_scored":0,"baseline_scored":0,
+          "common_scored":0,"model_full_field_races":0,"model_brier_n":0,"model_brier":None}
+    brier=0.0
+    comparison={str(k):{"races":0,"learned_winner":Fraction(0),"baseline_winner":Fraction(0),
+        "learned_podium":Fraction(0),"baseline_podium":Fraction(0),"better":0,"tied":0,"worse":0}
+        for k in (1,3)}
+    all_model={str(k):{"races":0,"winner":Fraction(0),"podium":Fraction(0)} for k in (1,3)}
+    for p in pairs:
+        pred=scores(model,p["features"]); base=p["baseline"]
+        common={n for n in pred if pred[n] is not None and base[n] is not None}
+        stat["declared"]+=len(pred)
+        stat["model_scored"]+=sum(v is not None for v in pred.values())
+        stat["baseline_scored"]+=sum(v is not None for v in base.values())
+        stat["common_scored"]+=len(common)
+        stat["model_full_field_races"]+=int(all(v is not None for v in pred.values()))
+        for n,v in pred.items():
+            if v is not None and p["outcomes"][n] is not None:
+                brier+=(v-int(p["outcomes"][n]<=3))**2
+                stat["model_brier_n"]+=1
+        for k in (1,3):
+            full=evaluate_observed_top_k(pred,p["outcomes"],k=k)
+            if full["winner_probability"] is not None and full["expected_podium_members"] is not None:
+                v=all_model[str(k)];v["races"]+=1
+                v["winner"]+=full["winner_probability"];v["podium"]+=full["expected_podium_members"]
+            a=evaluate_observed_top_k({n:pred[n] if n in common else None for n in pred},p["outcomes"],k=k)
+            b=evaluate_observed_top_k({n:base[n] if n in common else None for n in pred},p["outcomes"],k=k)
+            if a["winner_probability"] is None or b["winner_probability"] is None or a["expected_podium_members"] is None or b["expected_podium_members"] is None:continue
+            v=comparison[str(k)];v["races"]+=1
+            for tag,val in (("learned",a),("baseline",b)):
+                v[tag+"_winner"]+=val["winner_probability"]
+                v[tag+"_podium"]+=val["expected_podium_members"]
+            delta=a["expected_podium_members"]-b["expected_podium_members"]
+            v["better" if delta>0 else "worse" if delta<0 else "tied"]+=1
+    if stat["model_brier_n"]:stat["model_brier"]=round(brier/stat["model_brier_n"],6)
+    def clean(d):return {k:{n:round(float(v),7) if isinstance(v,Fraction) else v for n,v in x.items()} for k,x in d.items()}
+    return {**stat,"paired_common_pool":clean(comparison),"all_model_pool":clean(all_model)}
+
+def reference_sets(context):
+    """Use complete content-addressed research as feature-definition references only.
+    Full-window observed rates cannot serve as historical training parameters.
+    """
+    output={}
+    for f in FEATURE_RESEARCH:
+        b=baseline_for(context,f,date.max)
+        if b:
+            _,digest,groups,count,period=b
+            output[f]={"source_window":period,"source_sha256":digest,
+                "record_ids":sorted({rid for rid,_ in groups.values()}),"partitions":count,
+                "use":"FEATURE_DEFINITION_ONLY_NO_FULL_WINDOW_OUTCOME_RATES"}
+    return output
+
+def record(detail,title,observed_at,source_url,period,sample):
+    evidence=canonical(detail)
+    rid="RI3-RESEARCH-"+hashlib.sha256(("RI3-learned-card-v1|"+evidence).encode()).hexdigest()
+    row=[rid,observed_at,"",title,"保存済み研究を特徴定義に使い、以前の確定結果から重みを学習",
+         evidence,"時系列事後学習・検証候補、実予想承認なし","独立期間の再検証と発走前の適用確認",
+         source_url,period,sample,"実予想・固定評価への採用は別途受入",rid]
+    if any(len(str(x).encode("utf-16-le"))//2>45000 for x in row):raise ValueError("model record too large")
+    return row
+
+def model_records(data,headers,context,*,observed_at,source_url):
+    pairs,reject=paired_cards(data,headers)
+    refs=reference_sets(context)
+    days=sorted({p["day"] for p in pairs})
+    status={"paired_races":len(pairs),"exclusions":reject,"research_reference_families":len(refs),
+        "nar_qualified_model_races":0,"nar_reason":"No certified timed card adapter; owner receipt is retrospective only."}
+    if len(days)<2 or not refs:return [],{**status,"state":"INSUFFICIENT_TIMED_DATA_OR_RESEARCH"}
+    # Chronological date split fixed before fitting, with observed-time exclusion.
+    cutoff=days[len(days)//2]
+    test=[p for p in pairs if p["day"]>=cutoff]
+    earliest=min(p["checked"] for p in test)
+    earlier=[p for p in pairs if p["day"]<cutoff]
+    train=[p for p in earlier if p["result_at"]<earliest]
+    trained=fit(train)
+    if not trained:return [],{**status,"state":"NO_ELIGIBLE_TRAINING_LABELS"}
+    metrics=evaluate(trained,test)
+    source_hash=hashlib.sha256(canonical([[p["key"],p["card_hash"],p["result_hash"]] for p in pairs]).encode()).hexdigest()
+    period=days[0].isoformat()+"/"+days[-1].isoformat()
+    common={"schema":VERSION,"source_sha256":source_hash,"source_window":period,"references":refs,
+        "training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
+        "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],
+        "training_label_cutoff":earliest.isoformat(),"prior_races_not_observed_at_cutoff":len(earlier)-len(train),
+        "coverage":status,"model_type":"L2 logistic podium probability, 100 batch steps; no test tuning",
+        "prediction_authorized":False,"fixed_weight_authorized":False,"actual_prediction_reuse":False,
+        "method":"Saved research defines experimental features only; full-window rates never enter fitted model. Temporal split is retrospective feature-hypothesis evaluation, not an actual historical forecast. Unknown features absent; fair baseline uses same observed pool. NAR limited receipts excluded."}
+    training_summary={k:v for k,v in trained.items() if k!="weights"}
+    validation=record({**common,"kind":"chronological_validation","train":training_summary,
+        "test":metrics,"feature_count":len(trained["weights"])},"AI評価モデル・時系列学習検証",observed_at,source_url,period,
+        f"学習{len(train)}R／検証{len(test)}R")
+    # Refit a separate candidate on all timed eligible outcomes available now.
+    # Its future validation must not reuse the just-fitted dates.
+    available=[p for p in pairs if p["result_at"]<stamp(observed_at)]
+    candidate=fit(available)
+    rows=[validation]
+    if candidate:
+        coefficients=list(candidate["weights"].items())
+        parts=[]; part=[]; size=0
+        for item in coefficients:
+            n=len(canonical(item).encode("utf-16-le"))//2+1
+            if part and size+n>18000:parts.append(part);part=[];size=0
+            part.append(item);size+=n
+        if part:parts.append(part)
+        for i,part in enumerate(parts,1):
+            detail={**common,"kind":"refitted_candidate","validation_record":validation[0],
+                "candidate_training_races":candidate["training_races"],"candidate_training_runners":candidate["training_runners"],
+                "candidate_training_podium":candidate["training_podium"],"last_training_result_observed_at":max(p["result_at"] for p in available).isoformat(),
+                "bias":candidate["bias"],"partition":i,"partition_count":len(parts),
+                "total_coefficients":len(coefficients),"coefficients":part,
+                "usage":"PRIVATE_CANDIDATE_REQUIRES_NEW_INDEPENDENT_VALIDATION"}
+            rows.append(record(detail,f"AI評価モデル・学習済み候補 ({i}/{len(parts)})",observed_at,source_url,period,
+                f"{candidate['training_races']}R／{candidate['training_runners']}走"))
+    return rows,{**status,"state":"TRAINED_AND_REPLAYED","training_races":len(train),
+        "training_runners":trained["training_runners"],"test_races":len(test),
+        "test_declared":metrics["declared"],"reference_count":sum(len(v["record_ids"]) for v in refs.values()),
+        "candidate_races":candidate["training_races"] if candidate else 0,
+        "candidate_runners":candidate["training_runners"] if candidate else 0,
+        "test_metrics":metrics}
+
+def self_test():
+    p={"features":{1:{"x":1.0},2:{"x":0.0},3:{"new":1.0},4:{}},
+       "outcomes":{1:1,2:4,3:2,4:5},"baseline":{1:Fraction(1),2:Fraction(1,4),3:Fraction(1,2),4:None}}
+    trained=fit([p])
+    assert trained and trained["training_runners"]==3 and scores(trained,p["features"])[4] is None
+    assert scores(trained,p["features"])[1]>scores(trained,p["features"])[2]
+    assert evaluate(trained,[p])["paired_common_pool"]["3"]["races"]==1
+    changed={**p,"outcomes":{1:4,2:1,3:2,4:5}}
+    assert scores(trained,p["features"])==scores(trained,changed["features"])
+
+if __name__=="__main__":self_test()
