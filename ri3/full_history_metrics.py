@@ -104,6 +104,8 @@ FACTOR_DEFINITIONS = {
     "age":"explicit-race-age-v1",
     "sex":"explicit-sex-label-v1",
     "age_sex":"explicit-race-age-and-sex-v1",
+    "horse_number":"validated-result-runner-number-v1",
+    "age_carried_weight":"explicit-race-age-and-carried-kg-v1",
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -183,7 +185,12 @@ def factor_profiles(records, *, private_details=False):
         demographics, demo_conflicts = demographic_labels(raw if r['domain']=='JRA' else {}, result_csv, old, received)
         for factor, conflict in demo_conflicts.items():
             if conflict: demographic_conflicts[factor]+=1
+        # Use the validated race/horse key and both explicit reconciled values.
+        n = r.get("number")
+        age, carried = demographics["age"], weights["carried_weight"]
         factors = {**pedigree,**weights,**demographics,
+                   "horse_number":str(n) if type(n) is int and n > 0 else "",
+                   "age_carried_weight":age+"・"+carried if age and carried else "",
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
@@ -315,4 +322,14 @@ def self_test():
     mismatch[10]="https://www.keiba.go.jp/a"
     assert "sire" not in factor_profiles({1:{**base,"horse_master_retrospective":mismatch}})["coverage"]
     assert "sire" not in factor_profiles({1:{**base,"official_id":"other","horse_master_retrospective":master}})["coverage"]
+    # Common factors: valid horse keys, both explicit values, and conflicts.
+    combined=factor_profiles({
+        1:{**jra,"number":1,"raw":{**jra["raw"],"斤量":"55"}},
+        2:{**local,"number":1,"raw":{"csv":{"齢":"4","性":"セン","負担重量":"55.0"}}},
+        3:{**jra,"number":2,"raw":{**jra["raw"],"斤量":"55"},"legacy":clash},
+        4:{**jra,"number":3,"finish":None}},private_details=True)
+    assert combined["coverage"]["horse_number"]["observations"]==3
+    assert combined["coverage"]["age_carried_weight"]["observations"]==2
+    assert combined["missing"]["age_carried_weight"]==2
+    assert {g["label"] for g in combined["private_condition_groups"] if g["factor"]=="age_carried_weight"}=={"4歳・55kg"}
 if __name__=="__main__": self_test()
