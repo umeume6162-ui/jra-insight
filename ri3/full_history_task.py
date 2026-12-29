@@ -110,6 +110,15 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
         queue = (auxiliary("verification_queue", lambda:build_verification_queue(predictions,validations,{
             league:normalized(physical["RI3_"+league+"_RESULTS"]) for league in ("JRA","NAR")
         },snapshot_at=observed_at)) if predictions is not None and validations is not None else None)
+        # Persist only workflow eligibility counts, not prediction content.
+        # The queue remains a review handoff and does not authorize verification.
+        if queue is not None and context is not None:
+            report("verification_eligibility_review",
+                verification_counts=queue["counts"],
+                verification_authorized=False,
+                research_reference_count=context["reference_count"],
+                research_reference_counts=context["counts"],
+                actual_prediction_reuse=False)
         receipts = {}
         if context is None:
             # History/corrections must be established before independent

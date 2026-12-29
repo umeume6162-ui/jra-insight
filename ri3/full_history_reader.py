@@ -301,7 +301,8 @@ def prepare_snapshot_record(data, headers, summary, *, observed_at, source_url):
         source_digest=digest, source_url=source_url)
 
 FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生産者名",
-                "frame":"枠","jockey_label":"騎手名","trainer_label":"調教師名"}
+                "frame":"枠","jockey_label":"騎手名","trainer_label":"調教師名",
+                "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -357,6 +358,11 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         "partition_count":len(parts),"prediction_authorized":False,
         "fixed_weight_authorized":False,"identity_resolution":False,
         "comparison":"Other labels in same explicit domain/track/surface/distance/going; good-going reference for same label/track/surface/distance when available. Unknown condition has no matched comparison. Unadjusted, no causal inference. Rates are 0-1; unknown is null."}
+    if factor in ("carried_weight","body_weight_band","body_weight_change"):
+        common["numeric_source_conflicts"]=profile.get("numeric_conflicts",{}).get(factor,0)
+        common["label_definition"]={"carried_weight":"Exact explicit positive carried kg, normalized decimal",
+            "body_weight_band":"Explicit positive integer body kg, disjoint 20kg bands",
+            "body_weight_change":"Explicit signed change: <=-10, -9..-1, 0, 1..9, >=10 kg"}[factor]
     output=[]
     cursor=0
     for i,part in enumerate(parts,1):
