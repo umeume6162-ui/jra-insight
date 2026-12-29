@@ -254,6 +254,127 @@ def build_am_research_context(rows, snapshot_at):
             "historical_availability_independently_proven":False}
 
 
+# Canonical factor A:M records are not the legacy A:V prediction context.
+# Provide only qualitative condition-matched references; never a score.
+CONDITION_FACTORS = frozenset(("sire","dam","damsire","breeder_label","frame",
+    "jockey_label","trainer_label","carried_weight","body_weight_band","body_weight_change",
+    "age","sex","age_sex","horse_number","age_carried_weight"))
+
+def build_am_condition_context(rows, snapshot_at, decision_at, target_post_at, *, condition, labels):
+    """Select complete, time-safe canonical A:M factor snapshots.
+
+    condition and labels must be explicitly observed before the decision by
+    the caller. Exact labels are descriptive, not identity resolution.
+    No result-only variables, imputed features, additive scores or fixed weights.
+    This is a qualitative review handoff, not proof of actual forecast use.
+    """
+    snapshot, decision, post = map(stamp,(snapshot_at,decision_at,target_post_at))
+    if not snapshot <= decision < post:
+        raise ValueError("invalid decision timing")
+    keys=("domain","track","surface","distance","going")
+    if (not isinstance(condition,dict) or set(condition)!=set(keys)
+            or condition["domain"] not in ("JRA","NAR")
+            or any(not isinstance(v,str) or not v.strip() or v=="unknown"
+                   for v in condition.values())
+            or not isinstance(labels,dict) or not labels
+            or any(k not in CONDITION_FACTORS or not isinstance(v,str) or not v.strip()
+                   for k,v in labels.items())):
+        raise ValueError("explicit known condition and pre-race labels required")
+    context=build_am_research_context(rows,snapshot_at)
+    counts=Counter()
+    batches={}
+    for ref in context["references"]:
+        try:
+            d=json.loads(ref["evidence"])
+        except (ValueError,TypeError):
+            continue
+        if not isinstance(d,dict) or d.get("schema")!="ri3.private.factor-exploration.v1":
+            continue
+        factor=d.get("factor")
+        if factor not in labels:
+            continue
+        try:
+            when=stamp(ref["recorded_at"])
+            match=re.fullmatch(r"(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2}) \(source window\)",ref["data_period"])
+            if not match:
+                raise ValueError("source window")
+            start,end=map(date.fromisoformat,match.groups())
+            if not (start<=end<post.astimezone(JST).date()
+                    and end<=when.astimezone(JST).date() and when<=snapshot):
+                raise ValueError("source time")
+            if (d["source_window"]!=ref["data_period"]
+                    or not re.fullmatch(r"[0-9a-f]{64}",d["source_snapshot_sha256"])
+                    or d["prediction_authorized"] is not False or d["fixed_weight_authorized"] is not False
+                    or d["identity_resolution"] is not False):
+                raise ValueError("source evidence")
+            digest=hashlib.sha256(("RI3-factor-v1|"+ref["evidence"]).encode()).hexdigest()
+            if ref["record_id"]!="RI3-RESEARCH-"+digest or ref["knowledge_id"]!=ref["record_id"]:
+                raise ValueError("record identity")
+            ints=("partition","partition_count","group_start","group_end",
+                  "partition_observations","all_condition_groups","all_factor_observations")
+            if any(type(d[k]) is not int or d[k]<1 for k in ints):
+                raise ValueError("partition counts")
+            gs=d["conditions"]
+            if (not isinstance(gs,list) or len(gs)!=d["group_end"]-d["group_start"]+1
+                    or sum(g["observed"]["n"] for g in gs)!=d["partition_observations"]
+                    or any(g["factor"]!=factor for g in gs)):
+                raise ValueError("partition content")
+            batch_key=(factor,d["source_snapshot_sha256"],ref["data_period"])
+            batches.setdefault(batch_key,[]).append((d,ref,when))
+        except (ValueError,KeyError,TypeError,AttributeError):
+            counts["HELD_INVALID_OR_TIME"]+=1
+    options={}
+    for (factor,source,period),items in batches.items():
+        try:
+            items.sort(key=lambda x:x[0]["partition"])
+            first=items[0][0]
+            if len(items)!=first["partition_count"]:
+                raise ValueError("incomplete partitions")
+            cursor=1
+            observations=0
+            group_keys=set()
+            matches=[]
+            ids=[]
+            for n,(d,ref,when) in enumerate(items,1):
+                if (d["partition"]!=n or d["group_start"]!=cursor
+                        or any(d[k]!=first[k] for k in ("partition_count","all_condition_groups",
+                                                        "all_factor_observations"))):
+                    raise ValueError("noncontiguous batch")
+                cursor=d["group_end"]+1
+                observations+=d["partition_observations"]
+                ids.append(ref["record_id"])
+                for g in d["conditions"]:
+                    group_key=tuple(g[k] for k in keys)+(g["label"],)
+                    if group_key in group_keys:
+                        raise ValueError("duplicate condition")
+                    group_keys.add(group_key)
+                    if all(g[k]==condition[k] for k in keys) and g["label"]==labels[factor]:
+                        matches.append({"record_id":ref["record_id"],"condition_group":g})
+            if cursor-1!=first["all_condition_groups"] or observations!=first["all_factor_observations"]:
+                raise ValueError("coverage mismatch")
+            options.setdefault(factor,[]).append((max(x[2] for x in items),source,
+                    {"factor":factor,"source_window":period,"source_snapshot_sha256":source,
+                     "complete_partition_ids":ids,"matches":matches}))
+        except (ValueError,KeyError,TypeError,AttributeError):
+            counts["HELD_INCOMPLETE_OR_CONFLICTING_BATCH"]+=1
+    references=[]
+    for factor,choices in sorted(options.items()):
+        choices.sort(key=lambda x:x[0],reverse=True)
+        if len(choices)>1 and choices[0][0]==choices[1][0]:
+            counts["HELD_AMBIGUOUS_LATEST_BATCH"]+=1
+            continue
+        latest=choices[0][2]
+        if not latest["matches"]:
+            counts["NO_EXACT_CONDITION_LABEL"]+=1
+            continue
+        references.append({**latest,"usage":"QUALITATIVE_REVIEW_ONLY",
+                           "fixed_weight_allowed":False,"feature_input_allowed":False})
+    return {"usage":"PRIVATE_AM_CONDITION_REFERENCE_ONLY","snapshot_at":snapshot_at,
+            "decision_at":decision_at,"target_post_at":target_post_at,"counts":dict(counts),
+            "references":references,"prediction_authorized":False,"authorized_model_changes":0,
+            "actual_prediction_reuse":False,"historical_availability_independently_proven":False}
+
+
 def self_test():
     import unittest
     class Tests(unittest.TestCase):
@@ -367,6 +488,38 @@ def self_test():
                 self.assertEqual(q["reference_count"],2)
                 self.assertEqual(q["correction_review"][0]["state"],"REVIEW_UNRESOLVED_CORRECTION")
                 self.assertEqual(q["held_correction_references"],[])
+
+        def test_am_condition_context(self):
+            condition={"domain":"JRA","track":"TEST","surface":"TURF","distance":"1600","going":"良"}
+            period="2026-12-01/2026-12-25 (source window)"
+            group={**condition,"factor":"frame","label":"1","observed":{"n":3,"wins":1,"top3":2}}
+            d={"schema":"ri3.private.factor-exploration.v1","factor":"frame",
+                "source_snapshot_sha256":"a"*64,"source_window":period,
+                "prediction_authorized":False,"fixed_weight_authorized":False,"identity_resolution":False,
+                "partition":1,"partition_count":1,"group_start":1,"group_end":1,
+                "partition_observations":3,"all_condition_groups":1,"all_factor_observations":3,
+                "conditions":[group]}
+            def row(detail):
+                evidence=json.dumps(detail,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+                key="RI3-RESEARCH-"+hashlib.sha256(("RI3-factor-v1|"+evidence).encode()).hexdigest()
+                r=self.row(key,period=period,when="2026-12-26T09:00:00+09:00")[:13]
+                r[5]=evidence;r[10]="3"
+                return r
+            def run(r,**kw):
+                return build_am_condition_context([HEADER[:13],r],
+                    "2026-12-26T10:00:00+09:00","2026-12-26T10:01:00+09:00",
+                    "2026-12-27T12:00:00+09:00",condition=condition,labels=kw.get("labels",{"frame":"1"}))
+            r=row(d)
+            q=run(r)
+            self.assertEqual(len(q["references"]),1)
+            self.assertFalse(q["actual_prediction_reuse"])
+            self.assertFalse(q["references"][0]["feature_input_allowed"])
+            self.assertEqual(run(r,labels={"frame":"2"})["references"],[])
+            self.assertEqual(run(row({**d,"partition_count":2}))["references"],[])
+            bad=r.copy();bad[5]+=" "
+            self.assertEqual(run(bad)["references"],[])
+            with self.assertRaises(ValueError):
+                run(r,labels={"closing_rank":"1"})
         def test_same_year_short_dates(self):
             self.assertEqual(period_end("2026-11-07〜12-26"),date(2026,12,26))
             self.assertIsNone(period_end("2026-12-31〜01-01"))
@@ -381,6 +534,8 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rows",type=Path)
     p.add_argument("--am-research",action="store_true",help="Private A:M research-only handoff")
+    p.add_argument("--am-condition",help="Private exact condition JSON; never an automatic score")
+    p.add_argument("--am-labels",help="Explicit pre-race factor labels JSON")
     p.add_argument("--league",choices=("JRA","NAR"))
     p.add_argument("--snapshot-at")
     p.add_argument("--decision-at")
@@ -390,6 +545,11 @@ if __name__ == "__main__":
     a=p.parse_args()
     if a.rows is None:
         self_test()
+    elif a.am_condition is not None:
+        if not all((a.am_labels,a.snapshot_at,a.decision_at,a.target_post_at)):
+            p.error("labels and decision timing required")
+        print(json.dumps(build_am_condition_context(json.loads(a.rows.read_text()),a.snapshot_at,
+            a.decision_at,a.target_post_at,condition=json.loads(a.am_condition),labels=json.loads(a.am_labels)),ensure_ascii=False))
     elif a.am_research:
         if not a.snapshot_at:
             p.error("snapshot time required")
