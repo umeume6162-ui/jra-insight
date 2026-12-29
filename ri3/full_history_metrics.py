@@ -177,7 +177,7 @@ def race_outcome_labels(records):
             n=r["number"]
             labels={}
             if n in intervals:
-                labels["corner4_band"]=ordinal_band(*intervals[n],len(intervals))
+                labels["fourth_corner_band"]=ordinal_band(*intervals[n],len(intervals))
             if n in ranks:
                 labels["closing_rank"]=str(ranks[n])+"位"
             out[key]=labels
@@ -194,7 +194,7 @@ FACTOR_DEFINITIONS = {
     "age_sex":"explicit-race-age-and-sex-v1",
     "horse_number":"validated-result-runner-number-v1",
     "age_carried_weight":"explicit-race-age-and-carried-kg-v1",
-    "corner4_band":"explicit-final-fourth-corner-unambiguous-field-third-v1",
+    "fourth_corner_band":"explicit-final-fourth-corner-unambiguous-field-third-v1",
     "closing_rank":"complete-finisher-field-explicit-3f-competition-rank-v1",
 }
 
@@ -282,7 +282,7 @@ def factor_profiles(records, *, private_details=False):
         factors = {**pedigree,**weights,**demographics,
                    "horse_number":str(n) if type(n) is int and n > 0 else "",
                    "age_carried_weight":age+"・"+carried if age and carried else "",
-                   "corner4_band":outcomes.get(key,{}).get("corner4_band",""),
+                   "fourth_corner_band":outcomes.get(key,{}).get("fourth_corner_band",""),
                    "closing_rank":outcomes.get(key,{}).get("closing_rank",""),
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
@@ -438,13 +438,13 @@ def self_test():
         field["J",i]={"domain":"JRA","race_id":"j2","number":i,"finish":i,
                       "raw":{"4角":str(i),"上がり3F":"34.0" if i<=2 else str(34+i)}}
     labels=race_outcome_labels(field)
-    assert labels["N",1]["corner4_band"]=="前方"
-    assert labels["N",2]["corner4_band"]==labels["N",3]["corner4_band"]==""
-    assert labels["N",5]["corner4_band"]==labels["J",5]["corner4_band"]=="後方"
+    assert labels["N",1]["fourth_corner_band"]=="前方"
+    assert labels["N",2]["fourth_corner_band"]==labels["N",3]["fourth_corner_band"]==""
+    assert labels["N",5]["fourth_corner_band"]==labels["J",5]["fourth_corner_band"]=="後方"
     assert labels["N",1]["closing_rank"]==labels["N",2]["closing_rank"]=="1位"
     assert labels["N",3]["closing_rank"]=="3位"
     profile=factor_profiles(field, private_details=True)
-    assert profile["coverage"]["corner4_band"]["observations"]==10
+    assert profile["coverage"]["fourth_corner_band"]["observations"]==10
     assert profile["coverage"]["closing_rank"]["observations"]==12
     field["J",2]["raw"]["上がり3F"]=""
     field["J",3]["raw"]["4角"]="2"
