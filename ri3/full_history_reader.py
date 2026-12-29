@@ -5,7 +5,7 @@ from urllib.parse import quote
 from full_history_foundation import build
 from full_history_links import integrate
 from full_history_received import join_received, join_jra_prerace
-from full_history_metrics import analyze, FACTOR_DEFINITIONS, DIRECT_FORM_DEFINITIONS
+from full_history_metrics import analyze, FACTOR_DEFINITIONS, DIRECT_FORM_DEFINITIONS, COMPOUND_DEFINITIONS
 
 TABLES = {"RI3_JRA_RESULTS":9,"RI3_NAR_RESULTS":9,"RI3_JRA_PRERACE":9,
           "RI3_NAR_PRERACE":9,"全出走馬成績":27,"全レース台帳":26,
@@ -333,7 +333,8 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "prior_recorded_finish":"収録直近着順","prior_recorded_gap":"収録間隔","prior_recorded_corner":"収録直近4角位置帯",
                 "card_recent_finish":"出走表明記前走着順","card_recent_gap":"出走表明記前走間隔",
                 "reported_career_band":"原本掲載通算複勝率帯","reported_course_band":"原本掲載競馬場複勝率帯",
-                "reported_distance_band":"原本掲載当距離複勝率帯"}
+                "reported_distance_band":"原本掲載当距離複勝率帯",
+                "card_recent_finish_gap":"前走着順×出走間隔","age_weight_change":"年齢×馬体重増減","sex_carried_weight":"性別×斤量"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -420,6 +421,9 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
     if factor in DIRECT_FORM_DEFINITIONS:
         common["label_definition"]=DIRECT_FORM_DEFINITIONS[factor]
         common["direct_form_coverage"]=profile["direct_form_coverage"].get(factor,{})
+    if factor in COMPOUND_DEFINITIONS:
+        common["label_definition"]=COMPOUND_DEFINITIONS[factor]
+        common["component_comparison"]="Within the same explicit race condition, compare only runners with both fields present, holding one component fixed and varying the other. No causal effect, fixed scoring, or pre-race authorization."
     output=[]
     cursor=0
     for i,part in enumerate(parts,1):
