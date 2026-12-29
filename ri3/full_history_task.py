@@ -7,7 +7,7 @@ from full_history_reader import (
 )
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
-from full_history_model import NAME as MODEL_FACTOR, model_records
+from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -133,6 +133,13 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 rows.extend(model_rows)
                 factor_counts[MODEL_FACTOR]=len(model_rows)
                 report("model_replay_prepared",model_status=model_status,
+                       candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
+            nar_result=auxiliary("nar_model_research",lambda:nar_model_records(record_view,context,observed_at=observed_at,source_url=source_url))
+            if nar_result is not None:
+                nar_rows,nar_status=nar_result
+                rows.extend(nar_rows)
+                factor_counts[MODEL_FACTOR]+=len(nar_rows)
+                report("nar_model_replay_prepared",nar_model_status=nar_status,
                        candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
         ordinary=[f for f in selected if f!=MODEL_FACTOR]
         if context is not None and record_view and ordinary:
