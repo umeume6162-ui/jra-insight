@@ -16,3 +16,5 @@
 2026-12-30: retry corrected fourth-corner factor identifier; no prior research write.
 
 2026-12-30: common earlier recorded finish, recorded gap and corner-band acceptance.
+
+2026-12-30: direct source form research, common full-history invocation.
