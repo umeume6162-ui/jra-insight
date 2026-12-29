@@ -329,7 +329,8 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減",
                 "age":"年齢","sex":"性別","age_sex":"年齢×性別",
                 "horse_number":"馬番","age_carried_weight":"年齢×斤量",
-                "fourth_corner_band":"4角位置帯","closing_rank":"上がり3F順位"}
+                "fourth_corner_band":"4角位置帯","closing_rank":"上がり3F順位",
+                "prior_recorded_finish":"収録直近着順","prior_recorded_gap":"収録間隔","prior_recorded_corner":"収録直近4角位置帯"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -410,6 +411,9 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["label_definition"]="Actual final fourth-corner relative field thirds; source group crossing a boundary is unknown. Not intrinsic running style or pre-race input."
     if factor == "closing_rank":
         common["label_definition"]="Explicit positive closing 3F within complete ranked finisher field; equal times share competition rank. Result-only, never pre-race input."
+    if factor in ("prior_recorded_finish","prior_recorded_gap","prior_recorded_corner"):
+        common["label_definition"]="Last uniquely linked earlier recorded ranked result, same domain official ID and name; not actual previous start. Date gaps are recorded gaps, not proven rest. Earlier source observation before target race day is separately counted; no prospective authorization."
+        common["prior_recorded_coverage"]=profile["prior_recorded_coverage"].get(factor,{})
     output=[]
     cursor=0
     for i,part in enumerate(parts,1):
