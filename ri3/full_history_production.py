@@ -22,10 +22,23 @@ def now():
 
 def intent(env, event):
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main"
-            or env.get("GITHUB_EVENT_NAME") != "push"
+            or env.get("GITHUB_EVENT_NAME") not in ("push", "schedule")
             or not env.get("GITHUB_REPOSITORY_OWNER")
-            or env.get("GITHUB_ACTOR") != env.get("GITHUB_REPOSITORY_OWNER")
-            or event.get("ref") != "refs/heads/main"
+            or env.get("GITHUB_ACTOR") != env.get("GITHUB_REPOSITORY_OWNER")):
+        raise ValueError("production authorization not established")
+    if env["GITHUB_EVENT_NAME"] == "schedule":
+        cron = event.get("schedule")
+        if cron not in ("30 14 * * *", "30 15 * * *"):
+            raise ValueError("unapproved production schedule")
+        domain = "JRA" if cron == "30 14 * * *" else "NAR"
+        # Rotate the supported factors, not the population. Each invocation reads
+        # every source; JRA/NAR share the same methods and conditions. The initial
+        # order is not a model weight. Keep a bounded workload in the existing job.
+        day = datetime.datetime.now(ZoneInfo("Asia/Tokyo")).date().toordinal()
+        offset = 0 if domain == "JRA" else 3
+        factors = tuple(FACTOR_NAMES)
+        return domain, [factors[(day + offset) % len(factors)]]
+    if (event.get("ref") != "refs/heads/main"
             or event.get("after") != env.get("GITHUB_SHA")
             or event.get("head_commit", {}).get("id") != env.get("GITHUB_SHA")):
         raise ValueError("production authorization not established")
@@ -150,6 +163,12 @@ def self_test():
         try: intent({**env,key:val},evt)
         except ValueError: pass
         else: raise AssertionError("invalid event accepted")
+    for cron, domain in (("30 14 * * *","JRA"),("30 15 * * *","NAR")):
+        selected = intent({**env,"GITHUB_EVENT_NAME":"schedule"},{"schedule":cron})
+        assert selected[0] == domain and selected[1][0] in FACTOR_NAMES
+    try: intent({**env,"GITHUB_EVENT_NAME":"schedule"},{"schedule":"* * * * *"})
+    except ValueError: pass
+    else: raise AssertionError("unapproved schedule accepted")
     a = Adapter(None,"test","JRA")
     row = ["RI3-RESEARCH-"+"a"*64]+[""]*11+["RI3-RESEARCH-"+"a"*64]
     with patch.object(a,"request") as req:

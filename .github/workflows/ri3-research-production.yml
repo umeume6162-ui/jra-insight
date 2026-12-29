@@ -1,5 +1,9 @@
 name: RI3 owner production research
 on:
+  schedule:
+    # Existing official JST times, delegated production execution.
+    - cron: '30 14 * * *'
+    - cron: '30 15 * * *'
   push:
     branches: [main]
     paths:
@@ -8,7 +12,7 @@ permissions:
   contents: read
 jobs:
   production:
-    if: github.actor == github.repository_owner && contains(github.event.head_commit.message, 'RI3-RESEARCH-PRODUCTION:')
+    if: github.actor == github.repository_owner && (github.event_name == 'schedule' || contains(github.event.head_commit.message, 'RI3-RESEARCH-PRODUCTION:'))
     concurrency:
       group: ri3-jra-single-writer
       cancel-in-progress: false
