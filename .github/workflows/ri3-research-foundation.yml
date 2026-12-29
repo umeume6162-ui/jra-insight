@@ -4,6 +4,7 @@ on:
     paths:
       - 'ri3/full_history_*.py'
       - '.github/workflows/ri3-research-foundation.yml'
+      - '.github/workflows/ri3-research-production.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,9 +23,11 @@ jobs:
       - run: python ri3/full_history_metrics.py
       - run: python ri3/full_history_reader.py self-test
       - run: python ri3/full_history_task.py
+      - run: python -m pip install google-auth requests
+      - run: python ri3/full_history_production.py self-test
   private-read:
     needs: test
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
