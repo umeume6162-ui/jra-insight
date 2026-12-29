@@ -197,7 +197,7 @@ class ResearchBatchIncomplete(RuntimeError):
         self.pending_ids = pending_ids
 
 
-def save_research_records(rows, read_rows, append_row):
+def save_research_records(rows, read_rows, append_row, *, append_rows=None):
     """Save candidates with the existing exclusive RAW research writer.
 
     One full independent preflight read and one post-write read, not two
@@ -241,16 +241,40 @@ def save_research_records(rows, read_rows, append_row):
     if not pending:
         return receipts
 
+    # Byte-bounded multi-row RAW append, not a population limit. The
+    # ASCII-escaped JSON is a conservative estimate of request body size.
+    # Plan all chunks before the first write; no uncertain POST is retried.
+    batches = []
+    if append_rows is None:
+        batches = [[key] for key in pending]
+    else:
+        part = []
+        used = 128  # JSON request envelope and safety margin
+        for key in pending:
+            size = len(json.dumps(expected[key], ensure_ascii=True).encode("utf-8")) + 2
+            if size + 128 > 1_000_000:
+                raise ValueError("single research row exceeds append capacity")
+            if part and used + size > 1_000_000:
+                batches.append(part)
+                part = []
+                used = 128
+            part.append(key)
+            used += size
+        if part:
+            batches.append(part)
     attempted = []
-    interrupted = False
-    for key in pending:
-        attempted.append(key)
+    uncertain = set()
+    for batch in batches:
+        attempted.extend(batch)
         try:
-            append_row(expected[key].copy())
+            if append_rows is None:
+                append_row(expected[batch[0]].copy())
+            else:
+                append_rows([expected[key].copy() for key in batch])
         except Exception:
-            # The remote append may have happened despite the response.
-            # Stop immediately; independent readback resolves what is known.
-            interrupted = True
+            # A remote request may have committed despite an unknown response.
+            # No subsequent append; independently reread every attempted ID.
+            uncertain = set(batch)
             break
     try:
         after = read_matches()
@@ -266,7 +290,7 @@ def save_research_records(rows, read_rows, append_row):
         if after[key] != expected[key]:
             raise ValueError("research batch exact A:M readback conflict")
         receipts[key] = ("SAVED_VERIFIED_AFTER_UNKNOWN_RESPONSE"
-                         if interrupted and key == attempted[-1] else "SAVED_VERIFIED")
+                         if key in uncertain else "SAVED_VERIFIED")
     remaining = [key for key in expected if key not in receipts]
     if remaining:
         raise ResearchBatchIncomplete(receipts, remaining)
@@ -591,6 +615,28 @@ def self_test():
     assert len(bulk_reads) == 2 and len(bulk) == len(rows)+1
     assert set(save_research_records(again, bulk_read, bulk.append).values()) == {"ALREADY_PRESENT_VERIFIED"}
     assert len(bulk_reads) == 3 and len(bulk) == len(rows)+1
+    multi = [RESEARCH_HEADER.copy()]
+    calls = []
+    def append_many(batch):
+        calls.append(len(batch))
+        multi.extend(batch)
+    assert set(save_research_records(rows, lambda:multi, None, append_rows=append_many).values()) == {"SAVED_VERIFIED"}
+    assert calls == [len(rows)] and len(multi)==len(rows)+1
+    uncertain_rows = [RESEARCH_HEADER.copy()]
+    calls.clear()
+    def unknown_many(batch):
+        calls.append(len(batch))
+        uncertain_rows.extend(batch[:1])
+        raise TimeoutError("unknown response")
+    try:
+        save_research_records(rows, lambda:uncertain_rows, None, append_rows=unknown_many)
+    except ResearchBatchIncomplete as exc:
+        assert exc.receipts == {rows[0][0]:"SAVED_VERIFIED_AFTER_UNKNOWN_RESPONSE"}
+        assert exc.pending_ids == [row[0] for row in rows[1:]]
+    else:
+        raise AssertionError("uncertain multi-row append reported complete")
+    assert calls == [len(rows)] and len(uncertain_rows)==2
+    assert set(save_research_records(again,lambda:uncertain_rows,None,append_rows=uncertain_rows.extend).values()) == {"ALREADY_PRESENT_VERIFIED","SAVED_VERIFIED"}
     conflicted = [RESEARCH_HEADER.copy(), rows[-1].copy()]
     conflicted[-1][5] = "changed"
     try:

@@ -135,10 +135,14 @@ class Adapter:
         self.append(TAB,"A:E",[[self.run_id,stamp,state["stage"],f"{i+1}/{len(parts)}",part] for i,part in enumerate(parts)])
 
     def append_raw(self, row):
-        if (not self.active or len(row) != 13 or row[0] != row[12]
-                or not re.fullmatch(r"RI3-RESEARCH-[0-9a-f]{64}",row[0])):
+        self.append_raw_rows([row])
+
+    def append_raw_rows(self, rows):
+        if (not self.active or not rows or any(len(row)!=13 or row[0]!=row[12]
+                or not isinstance(row[0],str) or not re.fullmatch(r"RI3-RESEARCH-[0-9a-f]{64}",row[0]) for row in rows)
+                or len({row[0] for row in rows})!=len(rows)):
             raise ValueError("invalid or unlocked research append")
-        self.append(RESEARCH,"A:M",[row])
+        self.append(RESEARCH,"A:M",rows)
 
 def last_domain_state(rows, domain):
     """Use the latest complete journal event for this domain, not a partial chunk."""
@@ -196,7 +200,8 @@ def execute():
     result = run_private_research(get=adapter.get, batch_get=adapter.batch_get,
         record_progress=adapter.record_progress, clock=now,
         source_url="https://docs.google.com/spreadsheets/d/"+os.environ["JRA_SHEET_ID"]+"/edit",
-        factors=factors, writer_context=adapter.writer_context, append_raw=adapter.append_raw, chunk=None)
+        factors=factors, writer_context=adapter.writer_context, append_raw=adapter.append_raw,
+        append_raw_rows=adapter.append_raw_rows, chunk=None)
     receipts = result["receipts"]
     if adapter.resume_info:
         pending = adapter.resume_info["resume_pending_ids"]
@@ -238,6 +243,13 @@ def self_test():
         else: raise AssertionError("unlocked write")
         with a.writer_context(): a.append_raw(row)
         assert req.call_args.args[0] == "POST" and req.call_args.kwargs["params"]["valueInputOption"] == "RAW"
+        second = ["RI3-RESEARCH-"+"b"*64]+[""]*11+["RI3-RESEARCH-"+"b"*64]
+        with a.writer_context():
+            a.append_raw_rows([row,second])
+            assert req.call_args.kwargs["json"]["values"]==[row,second]
+            try: a.append_raw_rows([row,row])
+            except ValueError: pass
+            else: raise AssertionError("duplicate in multi-row append")
         a.record_progress({"stage":"test","pending_ids":["x"],"detail":"x"*24001})
         rows = req.call_args.kwargs["json"]["values"]
         assert len(rows)==3 and all(len(r)==5 for r in rows)
