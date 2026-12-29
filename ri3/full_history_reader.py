@@ -329,7 +329,7 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "carried_weight":"斤量","body_weight_band":"馬体重20kg帯","body_weight_change":"馬体重増減",
                 "age":"年齢","sex":"性別","age_sex":"年齢×性別",
                 "horse_number":"馬番","age_carried_weight":"年齢×斤量",
-                "corner4_band":"4角位置帯","closing_rank":"上がり3F順位"}
+                "fourth_corner_band":"4角位置帯","closing_rank":"上がり3F順位"}
 
 def factor_research_records(summary, factor, *, observed_at, period, source_digest,
                             source_url, detail_units=30000):
@@ -406,7 +406,7 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["label_definition"]="Both explicit reconciled race age and exact carried kg; no inferred values"
         common["age_source_conflicts"]=profile.get("demographic_conflicts",{}).get("age",0)
         common["weight_source_conflicts"]=profile.get("numeric_conflicts",{}).get("carried_weight",0)
-    if factor == "corner4_band":
+    if factor == "fourth_corner_band":
         common["label_definition"]="Actual final fourth-corner relative field thirds; source group crossing a boundary is unknown. Not intrinsic running style or pre-race input."
     if factor == "closing_rank":
         common["label_definition"]="Explicit positive closing 3F within complete ranked finisher field; equal times share competition rank. Result-only, never pre-race input."
