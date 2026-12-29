@@ -6,3 +6,5 @@
 2026-12-29: common carried weight and body weight acceptance.
 
 2026-12-29: common demographics and explicit result pedigree acceptance.
+
+2026-12-30: common horse-number and age × carried-weight acceptance.
