@@ -251,6 +251,46 @@ def prior_recorded_labels(records, history, outcomes):
         result[key]=(labels,reason,time_proven)
     return result
 
+DIRECT_FORM_DEFINITIONS = {
+    "card_recent_finish": "JRA audited same-race card slot 1, explicit earlier date and numeric finish; no horse ID required. Retrospective research, no forecast authorization.",
+    "card_recent_gap": "JRA audited same-race card slot 1, explicit earlier date; calendar days to target race. Retrospective research, no forecast authorization.",
+    "reported_career_band": "NAR result CSV published career four-count form; first three counts / total, snapshot timing not proven, may include target result. Descriptive only; never predictive.",
+    "reported_course_band": "NAR result CSV published course four-count form; first three counts / total, snapshot timing not proven, may include target result. Descriptive only; never predictive.",
+    "reported_distance_band": "NAR result CSV published course-distance four-count form; first three counts / total, snapshot timing not proven, may include target result. Descriptive only; never predictive.",
+}
+
+def direct_form_labels(r):
+    from datetime import date
+    labels = {}
+    if r["domain"]=="JRA":
+        link = r.get("jra_card_same_race_retrospective") or r.get("jra_card_retrospective") or {}
+        runs = link.get("raw",{}).get("past_runs_text") or {}
+        past = runs.get("1","") if isinstance(runs,dict) else ""
+        value = normalize("NFKC",str(past))
+        match = re.match(r"\s*(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日",value)
+        if match:
+            try:
+                previous = date(*map(int,match.groups()))
+                gap = (date.fromisoformat(str(r.get("date","")))-previous).days
+            except ValueError:
+                gap = 0
+            if gap > 0:
+                labels["card_recent_gap"]=("1-14日" if gap<=14 else "15-28日" if gap<=28 else "29-56日" if gap<=56 else "57-112日" if gap<=112 else "113日以上")
+                finish = re.search(r"(?<!\d)([1-9]\d*)着(?!差)",value[match.end():])
+                if finish:
+                    n=int(finish.group(1))
+                    labels["card_recent_finish"]="1着" if n==1 else "2-3着" if n<=3 else "4着以下"
+    elif r["domain"]=="NAR":
+        csv=r["raw"].get("csv",{})
+        for factor,field in (("reported_career_band","全成績"),("reported_course_band","当競馬場成績"),("reported_distance_band","うち当距離成績")):
+            match=re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)\s*",normalize("NFKC",str(csv.get(field,""))))
+            if match:
+                counts=list(map(int,match.groups()))
+                n=sum(counts)
+                t=sum(counts[:3])
+                labels[factor]="未出走表記" if not n else "0-25%未満" if 4*t<n else "25-50%未満" if 2*t<n else "50-75%未満" if 4*t<3*n else "75-100%"
+    return labels
+
 # Version only factors whose source definition has changed; earlier research
 # remains historical and must not be compared under the new definition.
 FACTOR_DEFINITIONS = {
@@ -267,6 +307,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_finish":"same-authority-id-name-earlier-recorded-finish-v1",
     "prior_recorded_gap":"same-authority-id-name-earlier-recorded-date-gap-v1",
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
+    **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -296,6 +337,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     outcomes=race_outcome_labels(history)
     previous=prior_recorded_labels(records,history,outcomes)
     prior_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
+    direct_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     for key,r in records.items():
         raw = r["raw"]
         csv = raw.get("csv",{})
@@ -358,7 +400,14 @@ def factor_profiles(records, *, private_details=False, history_records=None):
             reason=("current_unranked" if not r.get("finish") else prior_reason if prior_reason!="linked" else
                     "prior_factor_missing" if not prior_labels.get(factor) else "eligible_observed_before_race_day" if prior_before_day else "eligible_time_not_proven")
             prior_coverage[factor][r["domain"]][reason]+=1
+        direct=direct_form_labels(r)
+        for factor in DIRECT_FORM_DEFINITIONS:
+            if (factor.startswith("card_")) != (r["domain"]=="JRA"):
+                continue
+            reason="unranked" if not r.get("finish") else "eligible" if direct.get(factor) else "source_value_missing"
+            direct_coverage[factor][r["domain"]][reason]+=1
         factors = {**pedigree,**weights,**demographics,
+                   **{f:direct.get(f,"") for f in DIRECT_FORM_DEFINITIONS if f.startswith("card_")== (r["domain"]=="JRA")},
                    **{factor:prior_labels.get(factor,"") for factor in PRIOR_FACTORS},
                    "horse_number":str(n) if type(n) is int and n > 0 else "",
                    "age_carried_weight":age+"・"+carried if age and carried else "",
@@ -389,6 +438,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
             "pedigree_conflicts":dict(pedigree_conflicts),"numeric_conflicts":dict(numeric_conflicts),"demographic_conflicts":dict(demographic_conflicts),
             "pedigree_sources":{factor:dict(counts) for factor,counts in pedigree_sources.items()},
             "identity_resolution":False,
+            "direct_form_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in direct_coverage.items()},
             "prior_recorded_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in prior_coverage.items()}}
     if private_details:
         # A comparison is descriptive: identical explicit race conditions,
@@ -421,6 +471,11 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     return profile
 
 def self_test():
+    test_card={"domain":"JRA","date":"2099-02-03","raw":{},"jra_card_same_race_retrospective":{"raw":{"past_runs_text":{"1":"2099年1月20日 TEST 2着 12頭"}}}}
+    assert direct_form_labels(test_card)=={"card_recent_finish":"2-3着","card_recent_gap":"1-14日"}
+    assert direct_form_labels({**test_card,"date":"2099-01-20"})=={}
+    test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
+    assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
     assert numeric_source(["55.0","５５"])==(Decimal("55"),False)
     assert numeric_source(["55","56"])==(None,True)
     assert numeric_source(["計不","0"])==(None,False)
