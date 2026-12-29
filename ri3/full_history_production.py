@@ -219,6 +219,10 @@ def self_test():
            "GITHUB_REPOSITORY_OWNER":"owner","GITHUB_ACTOR":"owner","GITHUB_SHA":"abc"}
     evt = {"ref":"refs/heads/main","after":"abc","head_commit":{"id":"abc","message":"RI3-RESEARCH-PRODUCTION: JRA frame"}}
     assert intent(env,evt) == ("JRA",["frame"])
+    # Every registered theme must be accepted by the existing explicit owner intent grammar.
+    for factor in FACTOR_NAMES:
+        one={**evt,"head_commit":{"id":"abc","message":"RI3-RESEARCH-PRODUCTION: NAR "+factor}}
+        assert intent(env,one)==("NAR",[factor])
     for key,val in (("GITHUB_ACTOR","other"),("GITHUB_REF","refs/heads/test"),("GITHUB_EVENT_NAME","pull_request")):
         try: intent({**env,key:val},evt)
         except ValueError: pass
