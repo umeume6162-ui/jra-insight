@@ -24,3 +24,5 @@
 2026-12-30: condition-matched compound research across complete source history.
 
 2026-12-30: pooled pedigree distance-band and documented card form research.
+
+2026-12-30: literal audited card pedigree in pooled pedigree and near-form research.
