@@ -4,3 +4,5 @@
 2026-12-29: NAR-role acceptance, common full-history research.
 
 2026-12-29: common carried weight and body weight acceptance.
+
+2026-12-29: common demographics and explicit result pedigree acceptance.
