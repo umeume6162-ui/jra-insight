@@ -22,3 +22,5 @@
 2026-12-30: reuse saved earlier-period pedigree and weight profiles against later result dates.
 
 2026-12-30: condition-matched compound research across complete source history.
+
+2026-12-30: pooled pedigree distance-band and documented card form research.
