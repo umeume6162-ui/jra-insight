@@ -291,6 +291,21 @@ def direct_form_labels(r):
                 labels[factor]="未出走表記" if not n else "0-25%未満" if 4*t<n else "25-50%未満" if 2*t<n else "50-75%未満" if 4*t<3*n else "75-100%"
     return labels
 
+COMPOUND_FACTORS = {
+    "card_recent_finish_gap": ("card_recent_finish","card_recent_gap"),
+    "age_weight_change": ("age","body_weight_change"),
+    "sex_carried_weight": ("sex","carried_weight"),
+}
+COMPOUND_DEFINITIONS = {
+    "card_recent_finish_gap":"Both explicit earlier dated card slot-1 finish and calendar interval; same-race source, no cross-race identity inference.",
+    "age_weight_change":"Both explicit reconciled race age and signed body-weight-change band; never impute either.",
+    "sex_carried_weight":"Both explicit reconciled sex label and exact carried kg; never impute either.",
+}
+
+def compound_labels(labels):
+    return {f: labels[a]+"・"+labels[b] if labels.get(a) and labels.get(b) else ""
+            for f,(a,b) in COMPOUND_FACTORS.items()}
+
 # Version only factors whose source definition has changed; earlier research
 # remains historical and must not be compared under the new definition.
 FACTOR_DEFINITIONS = {
@@ -308,6 +323,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_gap":"same-authority-id-name-earlier-recorded-date-gap-v1",
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
     **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
+    **{factor:"explicit-compound-retrospective-v1" for factor in COMPOUND_FACTORS},
 }
 
 def demographic_labels(raw, result_csv, old, received):
@@ -416,6 +432,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
                    "frame":raw.get("枠番") or csv.get("枠番") or old[3] or received.get("枠番") or card.get("frame"),
                    "jockey_label":raw.get("騎手") or csv.get("騎手名") or old[8] or received.get("騎手名"),
                    "trainer_label":raw.get("調教師") or csv.get("調教師") or old[9] or received.get("調教師")}
+        factors.update(compound_labels(factors))
         for factor,value in factors.items():
             if not value or not r.get("finish"):
                 missing[factor]+=1
@@ -445,8 +462,13 @@ def factor_profiles(records, *, private_details=False, history_records=None):
         # other observed labels only. Missing labels/outcomes are not losses.
         from collections import Counter
         contexts = defaultdict(Counter)
+        by_component = defaultdict(Counter)
         for k,counts in totals.items():
             contexts[k[:-1]].update(dict(enumerate(counts)))
+            if k[-2] in COMPOUND_FACTORS:
+                first,second=k[-1].split("・",1)
+                by_component[(*k[:-1],0,first)].update(dict(enumerate(counts)))
+                by_component[(*k[:-1],1,second)].update(dict(enumerate(counts)))
         def metrics(counts):
             n,w,p,t = counts
             return {"n":n,"wins":w,"top2":p,"top3":t,"outside_top3":n-t,
@@ -467,6 +489,16 @@ def factor_profiles(records, *, private_details=False, history_records=None):
                 "same_label_good_going":metrics(good) if good else None,
                 "first_result_date":min(days) if days else None,
                 "last_result_date":max(days) if days else None})
+            if factor in COMPOUND_FACTORS:
+                first,second=label.split("・",1)
+                # Restrict component controls to runners with both fields,
+                # identical explicit race conditions, and a different other field.
+                ca=[by_component[(*k[:-1],0,first)][i]-v for i,v in enumerate(counts)]
+                cb=[by_component[(*k[:-1],1,second)][i]-v for i,v in enumerate(counts)]
+                details[-1].update({"component_factors":list(COMPOUND_FACTORS[factor]),
+                    "component_labels":[first,second],
+                    "same_first_other_second":metrics(ca) if comparable else None,
+                    "same_second_other_first":metrics(cb) if comparable else None})
         profile["private_condition_groups"]=details
     return profile
 
@@ -476,6 +508,18 @@ def self_test():
     assert direct_form_labels({**test_card,"date":"2099-01-20"})=={}
     test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
     assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
+    assert compound_labels({"age":"4歳","body_weight_change":"増減なし"})["age_weight_change"]=="4歳・増減なし"
+    assert compound_labels({"age":"4歳"})["age_weight_change"]==""
+    cbase={"domain":"JRA","race_id":"synthetic","date":"2099-01-01","finish":1,
+        "race_metadata":{"競馬場":"東京","芝ダート障害":"芝","距離m":"1600","馬場状態":"良"}}
+    compound=factor_profiles({1:{**cbase,"raw":{"年齢":"4","増減":"0"}},
+        2:{**cbase,"finish":4,"raw":{"年齢":"4","増減":"+5"}},
+        3:{**cbase,"finish":2,"raw":{"年齢":"5","増減":"0"}},
+        4:{**cbase,"raw":{"年齢":"4"}}},private_details=True)
+    group=next(g for g in compound["private_condition_groups"] if g["factor"]=="age_weight_change" and g["label"]=="4歳・増減なし")
+    assert compound["coverage"]["age_weight_change"]["observations"]==3
+    assert group["same_first_other_second"]["n"]==1 and group["same_first_other_second"]["top3"]==0
+    assert group["same_second_other_first"]["n"]==1 and group["same_second_other_first"]["top3"]==1
     assert numeric_source(["55.0","５５"])==(Decimal("55"),False)
     assert numeric_source(["55","56"])==(None,True)
     assert numeric_source(["計不","0"])==(None,False)
