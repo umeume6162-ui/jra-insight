@@ -247,12 +247,32 @@ def source_stop_self_test():
     print("RI3_SOURCE_STOP_SELF_TEST_OK")
 
 
-def historical_index_dates(meetings, day, earliest, rotation):
+def historical_index_dates(meetings, day, earliest, rotation, *, known_result_keys=None):
     """Rotate only over officially listed dates inside an explicitly approved interval."""
     if type(rotation) is not int or rotation < 0 or earliest > day:
         raise ValueError("invalid historical index interval")
     dates = sorted({race_day for race_day, _ in meetings
                     if earliest.strftime("%Y%m%d") <= race_day <= day.strftime("%Y%m%d")}, reverse=True)
+    if known_result_keys is not None:
+        known = set(known_result_keys)
+        # A published meeting has at most race numbers 01..12. Skip a date
+        # only if every listed meeting has all 12 verified keys. A shortened
+        # or unknown meeting remains eligible for official index inspection.
+        def entirely_present(race_day):
+            day_iso = datetime.strptime(race_day, "%Y%m%d").date().isoformat()
+            for d, meeting in meetings:
+                if d != race_day:
+                    continue
+                if not re.fullmatch(r"[0-9]{10}", meeting):
+                    return False
+                track = int(meeting[:2])
+                if not 1 <= track <= len(TRACKS):
+                    return False
+                prefix = f"{day_iso}-{tuple(TRACKS.values())[track-1]}-"
+                if any(f"{prefix}{n:02d}" not in known for n in range(1,13)):
+                    return False
+            return True
+        dates = [d for d in dates if not entirely_present(d)]
     if not dates:
         return []
     offset = rotation % len(dates)
@@ -260,13 +280,15 @@ def historical_index_dates(meetings, day, earliest, rotation):
 
 
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
-                               continue_listing=None, historical_since=None, rotation=0):
+                               continue_listing=None, historical_since=None, rotation=0, known_result_keys=None):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
     from lxml import html
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
         raise ValueError("JRA result date limit must be 1 or 2")
     if type(max_lookback_days) is not int or not 1 <= max_lookback_days <= 7:
         raise ValueError("JRA result lookback must be between 1 and 7 days")
+    if known_result_keys is not None and historical_since is None:
+        raise ValueError("known result keys are only for approved historical discovery")
     if historical_since is not None and (check_previous_day or max_dates != 1 or historical_since > day):
         raise ValueError("historical discovery requires an explicit bounded interval and one date")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
@@ -289,7 +311,7 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
 
     requested_day = day.strftime("%Y%m%d")
     earliest = (day - timedelta(days=max_lookback_days if check_previous_day else 0)).strftime("%Y%m%d")
-    selected_dates = (historical_index_dates(meetings, day, historical_since, rotation)
+    selected_dates = (historical_index_dates(meetings, day, historical_since, rotation, known_result_keys=known_result_keys)
                       if historical_since is not None else
                       sorted({race_day for race_day, _ in meetings
                               if earliest <= race_day <= requested_day}, reverse=True))

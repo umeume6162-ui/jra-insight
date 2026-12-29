@@ -452,7 +452,7 @@ def run(acceptance, *, historical_day=None, historical_since=None):
             historical_listed = {}
             for results in iter_published_result_days(
                     oldest_limit, max_dates=1, continue_listing=allowed,
-                    historical_since=historical_since, rotation=rotation):
+                    historical_since=historical_since, rotation=rotation, known_result_keys=present):
                 for key, url in results.items():
                     if not historical_since <= date.fromisoformat(key[:10]) <= oldest_limit:
                         raise RuntimeError("historical official index outside approved interval")
@@ -939,6 +939,17 @@ def self_test():
     meetings = {("20261213","a"):1,("20261212","b"):2,("20261216","c"):3,("20261201","d"):4}
     assert historical_index_dates(meetings,date(2026,12,15),date(2026,12,12),0)==["20261213","20261212"]
     assert historical_index_dates(meetings,date(2026,12,15),date(2026,12,12),1)==["20261212","20261213"]
+    # Complete 12-race meetings no longer consume the historical date slot.
+    from jra_source import TRACKS
+    track_names=tuple(TRACKS.values())
+    official_meetings={("20261213","0100000001"):1,("20261213","0200000001"):2,
+                       ("20261212","0100000002"):3,("20261201","0100000003"):4}
+    known={f"2026-12-13-{track}-{n:02d}" for track in track_names[:2] for n in range(1,13)}
+    assert historical_index_dates(official_meetings,date(2026,12,15),date(2026,12,12),0,
+                                  known_result_keys=known)==["20261212"]
+    known.remove(f"2026-12-13-{track_names[1]}-12")
+    assert historical_index_dates(official_meetings,date(2026,12,15),date(2026,12,12),0,
+                                  known_result_keys=known)==["20261213","20261212"]
     auto = Mock()
     auto.ensure.return_value={newkey:newrow}
     auto_row = row_for(key,official_url,capture_race,[missing_id],current.isoformat())
@@ -948,6 +959,7 @@ def self_test():
         assert idx.call_count == 2
         assert idx.call_args.args == (date(2026,12,15),)
         assert idx.call_args.kwargs["historical_since"] == date(2026,12,12)
+        assert set(idx.call_args.kwargs["known_result_keys"])=={newkey}
         fetch.assert_called_once_with(official_url)
         auto.append_verified.assert_called_once_with([auto_row],single=True)
     auto.reset_mock()
