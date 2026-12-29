@@ -1,8 +1,6 @@
-"""Private read-only Sheets adapter; output aggregate counts only."""
+"""Full-history read, research preparation and verified persistence helpers."""
 import json
 import os
-import time
-import random
 from urllib.parse import quote
 from full_history_foundation import build
 from full_history_links import integrate
@@ -424,7 +422,7 @@ def prepare_read_only(get, *, batch_get, progress, observed_at, source_url):
     
     Only the authorized official research task may use the candidate with its
     existing private research writer. This function never writes to Sheets,
-    emits raw data or authorizes prediction. Public CI must use only receipt.
+    emits raw data or authorizes prediction. Public CI uses synthetic data only.
     """
     headers = {}
     data = read_all(get, progress=progress, headers=headers, batch_get=batch_get)
@@ -434,7 +432,7 @@ def prepare_read_only(get, *, batch_get, progress, observed_at, source_url):
     return record, acceptance_receipt(summary, record)
 
 def acceptance_receipt(summary, record):
-    """Explicit public-CI allowlist: no research values, labels or source URL."""
+    """Diagnostic receipt allowlist: no research values, labels or source URL."""
     if summary.get("prediction_authorized") is not False:
         raise ValueError("retrospective summary required")
     return {"status":"RI3_READ_ONLY_CANDIDATE_PREPARED",
@@ -449,61 +447,6 @@ def acceptance_receipt(summary, record):
             "conflicts":summary["conflicts"],
             "prediction_authorized":False,"writes":0,
             "official_research_saved":False}
-
-def live():
-    from google.oauth2 import service_account
-    from google.auth.transport.requests import AuthorizedSession
-    credentials = service_account.Credentials.from_service_account_info(
-        json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
-        scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
-    session = AuthorizedSession(credentials)
-    base = "https://sheets.googleapis.com/v4/spreadsheets/"+os.environ["JRA_SHEET_ID"]
-    def get(path,params):
-        # Pace requests across the shared service-account quota.
-        for attempt in range(7):
-            time.sleep(1.25)
-            response = session.get(base+path,params=params,timeout=60)
-            if response.status_code == 200:
-                return response.json()
-            if response.status_code not in (429,500,502,503,504) or attempt == 6:
-                raise RuntimeError("Sheets read failed: "+str(response.status_code))
-            retry = response.headers.get("Retry-After","")
-            delay = max(2**attempt, int(retry) if retry.isdecimal() else 0)
-            time.sleep(delay + random.random())
-        raise RuntimeError("unreachable")
-    progress_path = os.environ.get('RI3_READ_PROGRESS_PATH')
-    latest = {}
-    def progress(event):
-        import sys
-        latest.update(event)
-        if progress_path:
-            persist_progress(progress_path, {'state': 'reading', **event})
-        # Coverage is retained in the artifact; avoid repeating it in the log.
-        print(json.dumps({'read_progress': {k:v for k,v in event.items() if k!="table_coverage"}}, ensure_ascii=False), file=sys.stderr, flush=True)
-    def batch_get(areas):
-        result = get('/values:batchGet', {'ranges': areas, 'valueRenderOption': 'FORMATTED_VALUE'})
-        return result['valueRanges']
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    try:
-        # The public repository's Actions job discards the private candidate.
-        # It must not publish the research row or detailed summary as an artifact.
-        _, receipt = prepare_read_only(get, batch_get=batch_get, progress=progress,
-            observed_at=datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(),
-            source_url='https://docs.google.com/spreadsheets/d/' + os.environ['JRA_SHEET_ID'] + '/edit')
-    except Exception as exc:
-        if progress_path:
-            persist_progress(progress_path, {'state':'read_or_summary_incomplete', **latest,
-                                             'error_type':type(exc).__name__})
-        # Unexpected parser errors can contain cell values. Do not log them
-        # verbatim in the public repository.
-        reason=str(exc)
-        import re
-        safe_reason=reason if re.fullmatch(r"Sheets read failed: [1-5][0-9]{2}",reason) else type(exc).__name__
-        raise RuntimeError("RI3 read-only candidate incomplete: "+safe_reason) from None
-    print(json.dumps(receipt,ensure_ascii=False))
-    if progress_path:
-        persist_progress(progress_path, {'state':'read_and_summary_complete', **latest, **receipt})
 
 def self_test():
     from urllib.parse import unquote
@@ -707,8 +650,6 @@ if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["self-test"]:
         self_test()
-    elif sys.argv[1:] == ["read"]:
-        live()
     else:
-        raise SystemExit("Specify self-test or read")
+        raise SystemExit("Specify self-test")
 
