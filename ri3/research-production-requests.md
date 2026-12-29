@@ -12,3 +12,5 @@
 2026-12-30: incremental NAR frame and age research; bounded RAW append acceptance.
 
 2026-12-30: common final fourth-corner position and closing 3F rank acceptance.
+
+2026-12-30: retry corrected fourth-corner factor identifier; no prior research write.
