@@ -37,7 +37,10 @@ def intent(env, event):
         day = datetime.datetime.now(ZoneInfo("Asia/Tokyo")).date().toordinal()
         offset = 0 if domain == "JRA" else 3
         factors = tuple(FACTOR_NAMES)
-        return domain, [factors[(day + offset) % len(factors)]]
+        selected=factors[(day + offset) % len(factors)]
+        # Continue ordinary rotating research, and learn on the same existing
+        # daily execution when eligible timed card/outcome pairs exist.
+        return domain, list(dict.fromkeys([selected,"learned_card_model"]))
     if (event.get("ref") != "refs/heads/main"
             or event.get("after") != env.get("GITHUB_SHA")
             or event.get("head_commit", {}).get("id") != env.get("GITHUB_SHA")):
