@@ -86,7 +86,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install google-auth requests lxml
-      - name: Independent scheduled intake (bounded, post-cutover only)
+      - name: Independent scheduled intake (current first, reviewed backlog when idle)
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
@@ -95,8 +95,14 @@ jobs:
           RI3_AUTO_HISTORICAL_SINCE: ${{ vars.RI3_AUTO_HISTORICAL_SINCE }}
         run: |
           set -o pipefail
-          python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
-          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          intake_status=0
+          python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || intake_status=$?
+          # Independently verified incremental saves remain usable even if a later key is held.
+          # Keep the original failure visible; never retry or bypass a source stop.
+          handoff_status=0
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || handoff_status=$?
+          if [ "$intake_status" -ne 0 ]; then exit "$intake_status"; fi
+          exit "$handoff_status"
   backfill:
     needs: test
     if: >-
@@ -123,8 +129,14 @@ jobs:
           RI3_BACKFILL_INTENT: ${{ github.event.head_commit.message }}
         run: |
           set -o pipefail
-          python ri3/jra_intake.py backfill | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
-          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          intake_status=0
+          python ri3/jra_intake.py backfill | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || intake_status=$?
+          # Independently verified incremental saves remain usable even if a later key is held.
+          # Keep the original failure visible; never retry or bypass a source stop.
+          handoff_status=0
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || handoff_status=$?
+          if [ "$intake_status" -ne 0 ]; then exit "$intake_status"; fi
+          exit "$handoff_status"
   audit:
     needs: test
     if: >-
