@@ -64,3 +64,5 @@
 2026-12-30: owner-directed actual operational application of saved model and verified outcome feedback to future forecast revisions after PR 318; prior versions preserved.
 
 2026-12-30: execute full-history incumbent versus contextual learned model comparison after PR 319; save chronological comparison and selected candidate; use existing production writer.
+
+2026-12-30: apply the accepted contextual NAR learned model to eligible future cards, preserve original forecasts and record new versions under the existing writer.
