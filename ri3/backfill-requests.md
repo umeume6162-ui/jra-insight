@@ -242,3 +242,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 2026-12-30 JST: owner-directed continued official result intake through the existing scheduled runner; current results first, then reviewed monthly backlog. No schedule or source change.
 
 2026-12-30 JST: continue the verified historical intake from the next missing result after October 12. Existing runner only; no change to schedule or sources.
+
+2026-12-30 JST: continue official missing results and use the verified operational learning writer after PR 321. Existing scheduled route only.
