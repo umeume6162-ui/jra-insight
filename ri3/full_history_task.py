@@ -7,7 +7,7 @@ from full_history_reader import (
 )
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
-from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, score_saved_cards, stamp, date
+from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, score_saved_cards, prediction_handoff, stamp, date
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -163,6 +163,10 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 model_card_count=len(card_scores),
                 model_scored_card_count=sum(x["state"]=="SCORED" for x in card_scores.values()),
                 model_scored_runner_count=sum(x.get("scored_runners",0) for x in card_scores.values()))
+        prediction_evidence={key:prediction_handoff(value) for key,value in card_scores.items()}
+        report("prediction_evidence_prepared",
+            model_evidence_ready=sum(x["state"]=="MODEL_EVIDENCE_READY" for x in prediction_evidence.values()),
+            model_evidence_full_field=sum(x.get("full_field",False) for x in prediction_evidence.values()))
         ordinary=[f for f in selected if f!=MODEL_FACTOR]
         if context is not None and record_view and ordinary:
             later = auxiliary("later_period_research", lambda:make_holdouts(context,record_view,ordinary,
@@ -193,7 +197,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                    "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
                 "verification_queue":queue,"verification_queue_prepared":queue is not None,
-                "saved_model_card_scores":card_scores,"candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
+                "prediction_evidence":prediction_evidence,"saved_model_card_scores":card_scores,"candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
                 "auxiliary_failures":dict(auxiliary_failures),
                 "prediction_authorized":False,"verification_authorized":False}
     except ResearchBatchIncomplete as exc:
