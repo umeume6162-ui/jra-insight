@@ -240,3 +240,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090220261025%2F37
 
 2026-12-30 JST: owner-directed continued official result intake through the existing scheduled runner; current results first, then reviewed monthly backlog. No schedule or source change.
+
+2026-12-30 JST: continue the verified historical intake from the next missing result after October 12. Existing runner only; no change to schedule or sources.
