@@ -16,6 +16,7 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -397,7 +398,7 @@ def read_only_audit():
                      "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
-def run(acceptance, *, historical_day=None, historical_since=None):
+def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queue=None):
     from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
     if historical_day is not None and (acceptance or historical_day >= now().date()):
         raise ValueError("historical date intake requires a past JST date")
@@ -443,8 +444,14 @@ def run(acceptance, *, historical_day=None, historical_since=None):
         index_complete = allowed()
         if not index_complete:
             raise RuntimeError("RI3 index deadline reached")
-        # Current results retain priority; only when their listed keys are all verified
-        # may one approved older date use the same remaining time and write budget.
+        # Current official index results retain priority. Previously reviewed
+        # official result URLs can use idle capacity, without a new writer or trigger.
+        if not acceptance and historical_day is None and not set(listed)-set(present):
+            queue_pending = {key: url for key, url in (reviewed_queue or {}).items() if key not in present}
+            if queue_pending:
+                listed.update(queue_pending)
+                print(canonical({"status":"RI3_REVIEWED_QUEUE_SCOPE","pending":len(queue_pending)}), flush=True)
+        # Existing owner-approved rolling historical discovery remains the fallback.
         if historical_since is not None and not set(listed)-set(present):
             oldest_limit = start_date - timedelta(days=1)
             current = now()
@@ -532,6 +539,20 @@ def backfill_targets(intent, *, today=None):
         if key in targets:
             raise ValueError("duplicate backfill key")
         targets[key] = url
+    return targets
+
+
+def reviewed_backfill_queue(contents, *, today=None):
+    """Existing explicit URL validation; one public official URL per line."""
+    targets = {}
+    for line in contents.splitlines():
+        url = line.strip()
+        if not url or url.startswith("#"):
+            continue
+        selected = backfill_targets("RI3-JRA-Backfill: " + url, today=today)
+        if len(selected) != 1 or set(selected) & targets.keys():
+            raise ValueError("duplicate or malformed reviewed queue entry")
+        targets.update(selected)
     return targets
 
 
@@ -976,6 +997,30 @@ def self_test():
                 pass
             else:
                 raise AssertionError("invalid scheduled historical scope accepted")
+    # Reviewed queue uses same collector; already-saved keys are not fetched.
+    queue = reviewed_backfill_queue("# reviewed\n" + official_url + "\n", today=current.date())
+    assert queue == {key:official_url}
+    auto.reset_mock()
+    auto.ensure.return_value={newkey:newrow}
+    auto.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow,key:auto_row})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]) as idx, patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(capture_race,[missing_id])):
+        run(False,reviewed_queue=queue)
+        assert idx.call_count == 1
+        fetch.assert_called_once_with(official_url)
+        auto.append_verified.assert_called_once_with([auto_row],single=True)
+    auto.reset_mock()
+    auto.ensure.return_value={newkey:newrow,key:auto_row}
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]), patch("jra_source.retrieve_result") as fetch:
+        run(False,reviewed_queue=queue)
+        fetch.assert_not_called()
+        auto.append_verified.assert_not_called()
+    auto.reset_mock()
+    auto.ensure.return_value={}
+    auto.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]), patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
+        run(False,reviewed_queue=queue)
+        fetch.assert_called_once_with(url)
+    print("RI3_REVIEWED_QUEUE_SELF_TEST_OK")
     print("RI3_AUTO_HISTORICAL_INTAKE_SELF_TEST_OK")
     print("RI3_SOURCE_STOP_ORCHESTRATION_SELF_TEST_OK")
     # Complete fresh official identities may fill blanks, but never overwrite results or existing IDs.
@@ -1066,6 +1111,8 @@ if __name__ == "__main__":
         if args.mode == "scheduled":
             date.fromisoformat(os.environ["RI3_START_DATE"])
         approved_since = os.environ.get("RI3_AUTO_HISTORICAL_SINCE", "").strip()
+        queue = reviewed_backfill_queue(Path(__file__).with_name("jra_reviewed_backfill_queue.txt").read_text(encoding="utf-8")) if args.mode == "scheduled" else None
         run(args.mode == "acceptance",
             historical_since=date.fromisoformat(approved_since)
-            if args.mode == "scheduled" and approved_since else None)
+            if args.mode == "scheduled" and approved_since else None,
+            reviewed_queue=queue)
