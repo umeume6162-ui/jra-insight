@@ -270,8 +270,47 @@ def execute():
     ok = result["stage"].startswith("research_saved_and_reread") and bool(receipts)
     return ok, saved, already
 
+
+INTAKE_JOBS={
+    "RI3 independent JRA intake":("JRA",{"scheduled","backfill"}),
+    "RI3 JRA prerace boundary":("JRA",{"scheduled","capture"}),
+    "RI3 NAR CSV local acceptance tests":("NAR",{"owner-archive-save","owner-prerace-save","bulletin"}),
+}
+INTAKE_SUMMARIES={
+    "RI3_RUN_SUMMARY":"saved","RI3_BACKFILL_SUMMARY":"saved","RI3_PRERACE_RUN_SUMMARY":"saved",
+    "NAR_OWNER_ARCHIVE_SAVED":"saved","NAR_PRERACE_LIMITED_ACCEPTED":"saved","NAR_BULLETIN_COMPLETE":"writes",
+}
+def intake_has_new_saves(lines):
+    for line in lines:
+        try:d=json.loads(line)
+        except (ValueError,TypeError):continue
+        if not isinstance(d,dict):continue
+        key=INTAKE_SUMMARIES.get(d.get("status"))
+        if key and type(d.get(key)) is int and d[key]>0:return True
+        if d.get("receipt") in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE"):return True
+    return False
+
+def after_intake(domain,path):
+    env=os.environ
+    config=INTAKE_JOBS.get(env.get("GITHUB_WORKFLOW"))
+    if (env.get("GITHUB_ACTIONS")!="true" or env.get("GITHUB_REF")!="refs/heads/main"
+            or env.get("GITHUB_EVENT_NAME") not in ("push","schedule","workflow_dispatch")
+            or not env.get("GITHUB_REPOSITORY_OWNER") or env.get("GITHUB_ACTOR")!=env.get("GITHUB_REPOSITORY_OWNER")
+            or not config or config[0]!=domain or env.get("GITHUB_JOB") not in config[1]):
+        raise ValueError("intake handoff not authorized")
+    # Called inside the existing intake job, which already owns the common
+    # concurrency lock. No second workflow, credentials or new schedule.
+    with open(path,encoding="utf-8") as receipt:
+        if not intake_has_new_saves(receipt):return None
+    adapter=Adapter(Ledger(),env["GITHUB_RUN_ID"]+"/"+env["GITHUB_RUN_ATTEMPT"],domain)
+    adapter.ensure_management()
+    return run_operations(adapter,now())
+
 def self_test():
     operations_self_test()
+    assert intake_has_new_saves(['{"status":"RI3_BACKFILL_SUMMARY","saved":2}'])
+    assert not intake_has_new_saves(['{"status":"RI3_RUN_SUMMARY","saved":0}','{"receipt":"ALREADY_PRESENT_VERIFIED"}'])
+    assert intake_has_new_saves(['{"receipt":"VERIFIED_AFTER_UNKNOWN_RESPONSE"}'])
     from unittest.mock import patch
     env = {"GITHUB_ACTIONS":"true","GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"push",
            "GITHUB_REPOSITORY_OWNER":"owner","GITHUB_ACTOR":"owner","GITHUB_SHA":"abc"}
@@ -343,6 +382,14 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["self-test"]:
         self_test()
+    elif len(sys.argv)==4 and sys.argv[1]=="after-intake":
+        try:
+            with open(os.devnull,"w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                result=after_intake(sys.argv[2],sys.argv[3])
+            print("RI3 intake handoff: completed" if result is not None else "RI3 intake handoff: no new verified save")
+        except Exception as exc:
+            print("RI3 intake handoff incomplete: "+type(exc).__name__)
+            sys.exit(1)
     elif sys.argv[1:] == ["run"]:
         try:
             with open(os.devnull,"w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
