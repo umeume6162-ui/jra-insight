@@ -358,6 +358,44 @@ class Ledger:
             raise RuntimeError("ID_ENRICHMENT_POST_WRITE_VERIFICATION_FAILED")
         return "VERIFIED_IDS_SAVED"
 
+class CaptureBatch:
+    """Buffer only fully parsed official rows; use the existing atomic writer."""
+    def __init__(self, ledger, present):
+        self.ledger, self.present = ledger, present
+        self.pending, self.bytes = [], 0
+        self.saved, self.already, self.writes = 0, 0, 0
+
+    def add(self, row):
+        size = len(json.dumps(cells(row), ensure_ascii=True))
+        # Keep spare overhead below the existing 1.8 MB atomic request limit.
+        if self.pending and (len(self.pending) >= 12 or self.bytes + size > 1700000):
+            self.flush()
+        self.pending.append(row)
+        self.bytes += size
+
+    def flush(self):
+        if not self.pending:
+            return
+        # Clear before submitting: an ambiguous failure must never resend.
+        rows, self.pending = self.pending, []
+        self.bytes = 0
+        receipt, present = self.ledger.append_verified(rows, single=len(rows)==1)
+        if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
+            raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
+        if receipt == "ALREADY_PRESENT" and len(rows)!=1:
+            raise RuntimeError("RI3_UNRECOGNIZED_BATCH_RECEIPT")
+        if any(row[0] not in present or (receipt.startswith("VERIFIED") and present[row[0]] != row) for row in rows):
+            raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
+        self.present = present
+        if receipt.startswith("VERIFIED"):
+            self.saved += len(rows)
+            self.writes += 1
+        else:
+            self.already += 1
+        for row in rows:
+            print(canonical({"race_id":row[0],"runner_count":int(row[4]),"receipt":receipt}),flush=True)
+
+
 def coverage(listed, present, held, *, cutoff, index_complete):
     """Compare explicitly listed keys only; never claim all races were published."""
     days = {}
@@ -472,6 +510,7 @@ def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queu
         return
     ledger = Ledger()
     present = ledger.ensure()
+    batch = CaptureBatch(ledger,present)
     if acceptance and ACCEPTANCE_KEY in present:
         print(canonical({"race_id":ACCEPTANCE_KEY,"receipt":"ALREADY_PRESENT_VERIFIED","writes":0}))
         return
@@ -586,21 +625,21 @@ def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queu
                 continue
             if not allowed():
                 break
-            receipt, present = ledger.append_verified([row], single=True)
-            print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
-            if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
-                raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
-            if key not in present or (receipt.startswith("VERIFIED") and present[key] != row):
-                raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
-            if receipt.startswith("VERIFIED"):
-                saved += 1
+            batch.add(row)
     except SourceRetrievalError as exc:
         print(canonical(exc.diagnostic()), flush=True)
         raise SystemExit(1) from None
     finally:
-        print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
-                         "held":len(held),"saved":saved,"mode":"historical-date" if historical_day is not None else "acceptance" if acceptance else "scheduled"}), flush=True)
-        print(canonical(coverage(listed,present,held,cutoff=cutoff_reached,index_complete=index_complete)), flush=True)
+        # No new source request after a source stop or deadline. Previously valid
+        # buffered rows still go through the same atomic writer and exact readback.
+        try:
+            batch.flush()
+        finally:
+            present, saved = batch.present, batch.saved
+            print(canonical({"status":"RI3_RUN_SUMMARY","listed":len(listed),"examined":examined,
+                             "held":len(held),"saved":saved,"verified_write_batches":batch.writes,
+                             "mode":"historical-date" if historical_day is not None else "acceptance" if acceptance else "scheduled"}), flush=True)
+            print(canonical(coverage(listed,present,held,cutoff=cutoff_reached,index_complete=index_complete)), flush=True)
     if acceptance and saved != 1:
         raise SystemExit("Acceptance requires one newly verified race")
     if cutoff_reached or held:
@@ -679,6 +718,7 @@ def run_backfill(intent):
     targets = backfill_targets(intent)
     ledger = Ledger()
     present = ledger.ensure()
+    batch = CaptureBatch(ledger,present)
     started = time.monotonic()
     saved, held, already = 0, [], 0
     try:
@@ -701,18 +741,16 @@ def run_backfill(intent):
                 continue
             if time.monotonic() - started >= 240:
                 raise RuntimeError("RI3 backfill deadline reached")
-            receipt, present = ledger.append_verified([row], single=True)
-            if receipt not in ("VERIFIED_SAVED","VERIFIED_AFTER_UNKNOWN_RESPONSE","ALREADY_PRESENT"):
-                raise RuntimeError("RI3_UNRECOGNIZED_WRITE_RECEIPT")
-            if key not in present or (receipt.startswith("VERIFIED") and present[key] != row):
-                raise RuntimeError("RI3_RESULT_READBACK_UNVERIFIED")
-            saved += int(receipt.startswith("VERIFIED"))
-            already += int(receipt == "ALREADY_PRESENT")
-            print(canonical({"race_id":key,"runner_count":len(runners),"receipt":receipt}), flush=True)
+            batch.add(row)
     finally:
-        print(canonical({"status":"RI3_BACKFILL_SUMMARY","requested":len(targets),
-                         "saved":saved,"already":already,"held":held,
-                         "pending":sorted(set(targets)-set(present))}), flush=True)
+        try:
+            batch.flush()
+        finally:
+            present, saved = batch.present, batch.saved
+            already += batch.already
+            print(canonical({"status":"RI3_BACKFILL_SUMMARY","requested":len(targets),
+                             "saved":saved,"already":already,"held":held,"verified_write_batches":batch.writes,
+                             "pending":sorted(set(targets)-set(present))}), flush=True)
     if held or set(targets)-set(present):
         raise SystemExit("Backfill incomplete: inspect summary")
 
@@ -883,6 +921,39 @@ def self_test():
             assert str(exc)=="RI3_RESULT_READBACK_UNVERIFIED"
         else:
             raise AssertionError("missing readback treated as saved")
+    # Production orchestration merges independent race captures into one verified batch.
+    newkey2="2026-12-16-CHUKYO-02"
+    race2={**newrace,"レースID":newkey2,"R":"2"}
+    runner2={**newrunner,"レースID":newkey2}
+    newrow2=row_for(newkey2,url,race2,[runner2],current.isoformat())
+    led=Mock()
+    led.ensure.return_value={}
+    led.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow,newkey2:newrow2})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch("jra_source.iter_published_result_days",return_value=[{newkey:url,newkey2:url}]), patch("jra_source.retrieve_result",return_value="synthetic"), patch("jra_source.parse_result",side_effect=[(newrace,[newrunner]),(race2,[runner2])]):
+        run(False)
+        led.append_verified.assert_called_once_with([newrow,newrow2], single=False)
+    # A terminal source stop saves only previously parsed rows, never retrieves another source.
+    from jra_source import SourceRetrievalError
+    led.reset_mock()
+    led.ensure.return_value={}
+    led.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=led), patch("jra_source.iter_published_result_days",return_value=[{newkey:url,newkey2:url}]), patch("jra_source.retrieve_result",side_effect=["synthetic",SourceRetrievalError("private",phase="RESULT",reason="HTTP",http_status=403)]) as fetch, patch("jra_source.parse_result",return_value=(newrace,[newrunner])) as parse:
+        try:run(False)
+        except SystemExit as exc:assert exc.code==1
+        else:raise AssertionError("source failure lost")
+        assert fetch.call_count==2 and parse.call_count==1
+        led.append_verified.assert_called_once_with([newrow],single=True)
+    # Ambiguous batch write is never blindly retried by the buffer.
+    failed=Mock()
+    failed.append_verified.side_effect=RuntimeError("ambiguous")
+    batch=CaptureBatch(failed,{})
+    batch.add(newrow);batch.add(newrow2)
+    try:batch.flush()
+    except RuntimeError:pass
+    else:raise AssertionError("ambiguous batch treated as success")
+    batch.flush()
+    failed.append_verified.assert_called_once_with([newrow,newrow2],single=False)
+    print("RI3_CAPTURE_BATCH_SELF_TEST_OK")
     official_url = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1007202604040120261213/1B"
     capture_race = {**race,"出典URL":official_url,"RI3_quality_schema":"result_capture_v1",
                     "RI3_origin":"official_result","RI3_missing_horse_ids":1}
