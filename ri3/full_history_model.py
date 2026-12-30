@@ -450,7 +450,32 @@ def score_saved_cards(rows, cards, observed):
             results[key]={"state":"CARD_OR_MODEL_INVALID","error_type":type(exc).__name__}
     return results
 
+def prediction_handoff(scored):
+    """Private ranked model evidence, not a comprehensive forecast."""
+    if scored.get("state")!="SCORED":
+        return {"state":"NO_MODEL_EVIDENCE"}
+    values=scored["scores"]
+    ranked=sorted(((n,v) for n,v in values.items() if v is not None),
+                  key=lambda x:(-x[1],x[0]))
+    return {"state":"MODEL_EVIDENCE_READY","ranked":ranked,
+            "research_ids":scored["research_ids"],
+            "matched_features":scored["matched_features"],
+            "full_field":len(ranked)==scored["declared_runners"],
+            "prediction_authorized":False}
+
+def standard_ticket_candidates(marks):
+    """Generate standard combinations from externally determined marks, not model ranks."""
+    from itertools import permutations
+    if len(marks)<5 or len(set(marks))!=len(marks):
+        raise ValueError("five or more distinct marked runners required")
+    a,b,*others=marks
+    return {"trio":[tuple(sorted((a,b,n))) for n in others],
+            "trifecta":[p for n in others[:3] for p in permutations((a,b,n))]}
+
 def self_test():
+    tickets=standard_ticket_candidates([1,2,3,4,5,6])
+    assert len(set(tickets['trio']))==4 and len(set(tickets['trifecta']))==18
+    assert all(1 in t and 2 in t for t in tickets['trifecta'])
     from datetime import datetime
     common_nar={"schema":"ri3.retrospective-nar-logistic-podium.v1","source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
     vn=record({**common_nar,"kind":"chronological_validation"},"test","2026-01-03T00:00:00+09:00","","","")
