@@ -63,3 +63,13 @@ The checkpoint is not a formal research finding or an approved live estimator.
 No official data, forecast or research history ledger is modified. No schedule,
 permission or website change. Owner/main execution alone can write; PR CI
 uses synthetic data only; logs show status codes without model contents.
+
+## Fourth increment: matched cards and labels
+Join current official cards and results by domain/race key and exact horse
+number/name roster. Train only on structured card fields; result fields are
+labels exclusively. Owner-approved NAR card provenance does not require an
+extra timestamp proof, but explicit outcome fields are excluded. The shared
+estimator uses a chronological holdout; if data are insufficient, persists
+coverage instead of inventing a model. The private card checkpoint is separate
+from the earlier result-based model and records coverage and validation, not
+a live prediction or approved production model. No schedule or ledger changes.
