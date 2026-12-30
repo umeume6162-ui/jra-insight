@@ -212,6 +212,11 @@ def last_domain_state(rows, domain):
         parts = rows[end-total:end]
         if any(len(p)!=5 or p[:3]!=row[:3] or p[3]!=f"{i+1}/{total}" for i,p in enumerate(parts)):
             raise ValueError("journal partition mismatch")
+        # Independent rebuild checkpoints use one JSON envelope per part.
+        if row[0].startswith("RI3-REBUILD-") and row[2] in (
+                "rebuild_retrospective_model_v1","rebuild_card_model_v1","rebuild_replay_v1"):
+            end -= total
+            continue
         state = json.loads("".join(p[4] for p in parts))
         if state.get("domain")==domain:
             return row[0],state
@@ -334,6 +339,8 @@ def self_test():
     old = ["old","stamp","save_incomplete","1/1",json.dumps({"domain":"JRA","stage":"save_incomplete","selected_factors":["frame"],"pending_ids":["id"]})]
     other = ["other","stamp","done","1/1",json.dumps({"domain":"NAR","stage":"research_saved_and_reread"})]
     assert last_domain_state([HEADER,old,other],"JRA")[0] == "old"
+    independent=[["RI3-REBUILD-MODEL-synthetic","stamp","rebuild_retrospective_model_v1",f"{i}/2","{}"] for i in (1,2)]
+    assert last_domain_state([HEADER,old,other]+independent,"JRA")[0] == "old"
     with patch.dict(os.environ,{"GITHUB_EVENT_NAME":"schedule"}), patch.object(a,"get",return_value={"values":[HEADER,old,other]}):
         assert resume_factors(a,["sire"]) == ["frame"] and a.resume_info["resume_pending_ids"] == ["id"]
     a.resume_info = {}
