@@ -7,7 +7,7 @@ from full_history_reader import (
 )
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
-from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records
+from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, score_saved_cards, stamp, date
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -141,6 +141,28 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 factor_counts[MODEL_FACTOR]+=len(nar_rows)
                 report("nar_model_replay_prepared",nar_model_status=nar_status,
                        candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
+        # Reuse previously saved models on future cards; never use current outcomes.
+        card_scores={}
+        if history is not None:
+            def score_future():
+                cards=[]
+                now=stamp(observed_at)
+                for domain in ("JRA","NAR"):
+                    for row in data.get("RI3_"+domain+"_PRERACE",[]):
+                        try:
+                            day=date.fromisoformat(row[1])
+                            if day<=now.date() or stamp(row[6])>now: continue
+                            payload=__import__("json").loads(row[7])
+                            card=payload["card"] if domain=="JRA" else payload["capture"]["payload"]
+                            cards.append((domain,row[0],day,card))
+                        except (ValueError,KeyError,TypeError,IndexError):
+                            continue
+                return score_saved_cards(history,cards,now)
+            card_scores=auxiliary("saved_model_card_scoring",score_future) or {}
+            report("saved_model_card_scoring",
+                model_card_count=len(card_scores),
+                model_scored_card_count=sum(x["state"]=="SCORED" for x in card_scores.values()),
+                model_scored_runner_count=sum(x.get("scored_runners",0) for x in card_scores.values()))
         ordinary=[f for f in selected if f!=MODEL_FACTOR]
         if context is not None and record_view and ordinary:
             later = auxiliary("later_period_research", lambda:make_holdouts(context,record_view,ordinary,
@@ -171,7 +193,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                    "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
                 "verification_queue":queue,"verification_queue_prepared":queue is not None,
-                "candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
+                "saved_model_card_scores":card_scores,"candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
                 "auxiliary_failures":dict(auxiliary_failures),
                 "prediction_authorized":False,"verification_authorized":False}
     except ResearchBatchIncomplete as exc:
