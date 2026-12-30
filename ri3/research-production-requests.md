@@ -48,3 +48,5 @@
 2026-12-30: execute full-history trainer and jockey condition research using all eligible result records and saved reference profiles.
 
 2026-12-30: execute full-history two-run form transition research after PR 304; distinguish official-ID recorded history and explicit dated card slots.
+
+2026-12-30: independently study card career, venue, venue-distance and compound observed form after PR 305.
