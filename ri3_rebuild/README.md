@@ -73,3 +73,14 @@ estimator uses a chronological holdout; if data are insufficient, persists
 coverage instead of inventing a model. The private card checkpoint is separate
 from the earlier result-based model and records coverage and validation, not
 a live prediction or approved production model. No schedule or ledger changes.
+
+## Fifth increment: prior-model historical replay and formal study
+Before fitting/saving the next model, the previous verified card-only model is
+loaded and used to score all card runners on later dates. Outcome matching
+occurs after scoring; unknown finish statuses are not treated as known losses.
+The complete historical evidence is saved privately as a separate replay
+checkpoint. A deterministic retrospective study is appended to the existing
+research history A:M, independently reread, with no actual prediction or
+betting claim. Existing official forecast and verification ledgers are not
+modified. Legacy journal consumers skip exactly the independent checkpoint
+envelopes while preserving the old event sequence and existing schedule.

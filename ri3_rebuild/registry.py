@@ -103,3 +103,9 @@ class CardRegistry(Registry):
     prefix="RI3-REBUILD-CARD-"
     schema="ri3.rebuild.card.v1"
     usage="CARD_ONLY_HISTORICAL_BACKTEST_NOT_LIVE_APPROVAL"
+
+class ReplayRegistry(Registry):
+    stage="rebuild_replay_v1"
+    prefix="RI3-REBUILD-REPLAY-"
+    schema="ri3.rebuild.replay.v1"
+    usage="HISTORICAL_REPLAY_NOT_OFFICIAL_FORECAST"

@@ -29,7 +29,12 @@ def confirmed_candidates(rows, snapshot_at):
         n=int(m[1]); parts=rows[i:i+n]
         if len(parts)!=n or any(len(p)!=5 or p[:3]!=first[:3] or p[3]!=f"{j+1}/{n}" for j,p in enumerate(parts)):
             raise ValueError("incomplete journal event")
-        events.append((first[:3],json.loads("".join(p[4] for p in parts))))
+        if first[0].startswith("RI3-REBUILD-") and first[2] in (
+                "rebuild_retrospective_model_v1","rebuild_card_model_v1","rebuild_replay_v1"):
+            # Preserve adjacency without interpreting private rebuild envelopes.
+            events.append((first[:3],{}))
+        else:
+            events.append((first[:3],json.loads("".join(p[4] for p in parts))))
         i+=n
     out={}
     for (a,body),(b,confirmation) in zip(events,events[1:]):
@@ -157,6 +162,8 @@ def outcome_records(journal,data,*,observed_at,source_url):
         "race_states":states,"formal_verification_authorized":False}
 
 def self_test():
+    independent=[["RI3-REBUILD-MODEL-synthetic","stamp","rebuild_retrospective_model_v1",f"{i}/2","{}"] for i in (1,2)]
+    assert confirmed_candidates([HEADER]+independent,"2026-12-31T00:00:00+09:00")=={}
     day="2026-12-31"; key="NAR|"+day+"|01|01"
     at="2026-12-30T09:00:00+09:00"; saved="2026-12-30T09:01:00+09:00"; verified="2026-12-30T09:02:00+09:00"
     later=day+"T20:00:00+09:00"
