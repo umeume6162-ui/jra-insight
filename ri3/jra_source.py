@@ -289,9 +289,23 @@ def reviewed_month_bounds(code):
     return date(year, month, 1), date(year, month, monthrange(year, month)[1])
 
 
+def reviewed_previous_month_code(index, month_start):
+    """Follow only a server-published previous month link. No synthetic token."""
+    previous_day = month_start - timedelta(days=1)
+    previous_month = previous_day.strftime("%Y%m")
+    links = set()
+    for action in index.xpath("//a[contains(@onclick, 'pw01skl10')]/@onclick"):
+        match = re.fullmatch(r"return doAction\('/JRADB/accessS\.html',\s*'(pw01skl10[0-9]{6}/[A-Fa-f0-9]{2})'\);",action.strip())
+        if match and match[1][9:15] == previous_month:
+            links.add(match[1])
+    if len(links) > 1:
+        raise ValueError("conflicting previous-month links")
+    return next(iter(links), None)
+
+
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
                                continue_listing=None, historical_since=None, rotation=0, known_result_keys=None,
-                               reviewed_month_code=None):
+                               reviewed_month_code=None, on_month_complete=None):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
     from lxml import html
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
@@ -302,6 +316,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
         raise ValueError("known result keys are only for approved historical discovery")
     if historical_since is not None and (check_previous_day or max_dates != 1 or historical_since > day):
         raise ValueError("historical discovery requires an explicit bounded interval and one date")
+    if on_month_complete is not None and (reviewed_month_code is None or known_result_keys is None):
+        raise ValueError("month completion requires the reviewed month and verified ledger keys")
     if reviewed_month_code is not None and reviewed_month_bounds(reviewed_month_code) != (historical_since, day):
         raise ValueError("reviewed official month interval mismatch")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
@@ -330,6 +346,10 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
                       if historical_since is not None else
                       sorted({race_day for race_day, _ in meetings
                               if earliest <= race_day <= requested_day}, reverse=True))
+    if on_month_complete is not None and not selected_dates:
+        # The entire month passed the existing all-12-keys per official meeting check.
+        if continue_listing is None or continue_listing("before_month_completion"):
+            on_month_complete(reviewed_previous_month_code(index, historical_since))
     for selected_day in selected_dates[:max_dates]:
         day = datetime.strptime(selected_day, "%Y%m%d").date()
         results = {}

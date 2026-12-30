@@ -398,7 +398,68 @@ def read_only_audit():
                      "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
-def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queue=None, reviewed_month_code=None):
+MONTH_CURSOR_STAGE = "jra_official_month_cursor"
+MONTH_CURSOR_FLOOR = date(2022,1,1)  # Owner's staged five-calendar-year collection target.
+
+
+class MonthlyCursor:
+    """Private progress in the existing management journal, not a second writer."""
+    def __init__(self, ledger, seed, *, adapter=None, floor=MONTH_CURSOR_FLOOR):
+        from full_history_production import Adapter
+        from jra_source import reviewed_month_bounds
+        self.seed, self.floor = seed, floor
+        self.seed_start = reviewed_month_bounds(seed)[0]
+        if self.floor.day != 1 or self.floor > self.seed_start:
+            raise ValueError("invalid monthly archive floor")
+        self.adapter = adapter if adapter is not None else Adapter(ledger, os.environ["GITHUB_RUN_ID"]+"/"+os.environ["GITHUB_RUN_ATTEMPT"],"JRA_INTAKE_MONTH_CURSOR")
+        self.current = seed
+
+    def load(self):
+        from full_history_production import encoded, TAB
+        from jra_source import reviewed_month_bounds
+        columns = self.adapter.get(encoded(TAB,"C:C"),{"valueRenderOption":"UNFORMATTED_VALUE"}).get("values",[])
+        if not columns or columns[0] != ["工程"]:
+            raise RuntimeError("monthly cursor journal header mismatch")
+        last = next((i for i in range(len(columns)-1,0,-1) if columns[i] == [MONTH_CURSOR_STAGE]),None)
+        if last is None:
+            return self.current
+        row = self.adapter.get(encoded(TAB,f"A{last+1}:E{last+1}"),{"valueRenderOption":"UNFORMATTED_VALUE"}).get("values",[])
+        if len(row)!=1 or len(row[0])!=5 or row[0][2:4]!=[MONTH_CURSOR_STAGE,"1/1"]:
+            raise RuntimeError("monthly cursor journal row mismatch")
+        state = json.loads(row[0][4])
+        if state.get("domain")!="JRA_INTAKE_MONTH_CURSOR" or state.get("stage")!=MONTH_CURSOR_STAGE:
+            raise RuntimeError("monthly cursor domain mismatch")
+        if state.get("seed")!=self.seed or state.get("floor")!=self.floor.isoformat():
+            return self.current
+        completed = date.fromisoformat(state["completed_month"])
+        if completed.day!=1 or not self.floor <= completed <= self.seed_start:
+            raise RuntimeError("invalid completed cursor month")
+        next_code = state["next_code"]
+        if next_code is None:
+            if completed != self.floor:raise RuntimeError("premature archive completion")
+        elif reviewed_month_bounds(next_code)[1] != completed-timedelta(days=1) or completed<=self.floor:
+            raise RuntimeError("invalid previous month cursor")
+        self.current = next_code
+        return self.current
+
+    def advance(self, previous_code):
+        from jra_source import reviewed_month_bounds
+        if self.current is None:
+            raise RuntimeError("archive cursor is already at floor")
+        completed = reviewed_month_bounds(self.current)[0]
+        if completed == self.floor:
+            next_code = None
+        else:
+            if previous_code is None or reviewed_month_bounds(previous_code)[1] != completed-timedelta(days=1):
+                raise RuntimeError("official previous-month navigation unverified")
+            next_code = previous_code
+        self.adapter.record_progress({"stage":MONTH_CURSOR_STAGE,"seed":self.seed,"floor":self.floor.isoformat(),
+            "completed_month":completed.isoformat(),"next_code":next_code,
+            "basis":"all official monthly meeting keys independently saved"},verify=True)
+        self.current = next_code
+
+
+def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queue=None, reviewed_month_code=None, rolling_month=False):
     from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError, reviewed_month_bounds
     if historical_day is not None and (acceptance or historical_day >= now().date()):
         raise ValueError("historical date intake requires a past JST date")
@@ -476,27 +537,39 @@ def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queu
         # A separately reviewed official calendar month extends discovery beyond
         # the normal payout-period index. All requests use the same source policy.
         if reviewed_month_code and not acceptance and historical_day is None and not set(listed)-set(present):
-            month_start, month_end = reviewed_month_bounds(reviewed_month_code)
-            if month_end >= day:
-                raise ValueError("reviewed month must be in the past")
-            current = now()
-            rotation = current.date().toordinal() + current.hour // 2
-            month_listed = {}
-            for results in iter_published_result_days(
-                    month_end, max_dates=1, continue_listing=allowed,
-                    historical_since=month_start, rotation=rotation, known_result_keys=present,
-                    reviewed_month_code=reviewed_month_code):
-                for key, url in results.items():
-                    if not month_start <= date.fromisoformat(key[:10]) <= month_end:
-                        raise RuntimeError("official archive key outside reviewed month")
-                    if key not in listed:
-                        month_listed[key] = url
-            index_complete = allowed()
-            if not index_complete:
-                raise RuntimeError("RI3 official month deadline reached")
-            listed.update(month_listed)
-            print(canonical({"status":"RI3_REVIEWED_MONTH_SCOPE","month":month_start.strftime("%Y-%m"),
-                             "listed":len(month_listed),"pending":len(set(month_listed)-set(present))}), flush=True)
+            cursor=MonthlyCursor(ledger,reviewed_month_code) if rolling_month else None
+            active_code=cursor.load() if cursor is not None else reviewed_month_code
+            # At most two month lists per invocation. A verified next-month
+            # record persists before continuing, so this is not a lifetime cap.
+            for _ in range(2 if cursor is not None else 1):
+                if not active_code:
+                    print(canonical({"status":"RI3_REVIEWED_MONTH_FLOOR_REACHED"}),flush=True)
+                    break
+                month_start, month_end = reviewed_month_bounds(active_code)
+                if month_end >= day:
+                    raise ValueError("reviewed month must be in the past")
+                current = now()
+                rotation = current.date().toordinal() + current.hour // 2
+                month_listed = {}
+                month_args={"reviewed_month_code":active_code}
+                if cursor is not None:month_args["on_month_complete"]=cursor.advance
+                for results in iter_published_result_days(
+                        month_end, max_dates=1, continue_listing=allowed,
+                        historical_since=month_start, rotation=rotation, known_result_keys=present,**month_args):
+                    for key, url in results.items():
+                        if not month_start <= date.fromisoformat(key[:10]) <= month_end:
+                            raise RuntimeError("official archive key outside reviewed month")
+                        if key not in listed:
+                            month_listed[key] = url
+                index_complete = allowed()
+                if not index_complete:
+                    raise RuntimeError("RI3 official month deadline reached")
+                listed.update(month_listed)
+                print(canonical({"status":"RI3_REVIEWED_MONTH_SCOPE","month":month_start.strftime("%Y-%m"),
+                                 "listed":len(month_listed),"pending":len(set(month_listed)-set(present))}), flush=True)
+                if month_listed or cursor is None or cursor.current == active_code:
+                    break
+                active_code=cursor.current
         for key in select_candidates(listed, present, limit):
             if not allowed():
                 break
@@ -1062,6 +1135,24 @@ def self_test():
     with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]) as idx, patch("jra_source.retrieve_result",return_value="fixture"), patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
         run(False,reviewed_month_code="pw01skl10202611/78")
         assert idx.call_count==1
+    from lxml import html
+    from jra_source import reviewed_previous_month_code
+    from unittest.mock import Mock
+    fixture = html.fromstring("""<div><a onclick="return doAction('/JRADB/accessS.html', 'pw01skl10202610/AA');">previous</a><a onclick="return doAction('/JRADB/accessS.html', 'pw01skl10202511/BB');">previous year</a></div>""")
+    assert reviewed_previous_month_code(fixture,date(2026,11,1))=="pw01skl10202610/AA"
+    a = Mock()
+    a.get.return_value={"values":[["工程"]]}
+    cursor = MonthlyCursor(None,"pw01skl10202611/78",adapter=a,floor=date(2026,10,1))
+    assert cursor.load()=="pw01skl10202611/78"
+    cursor.advance("pw01skl10202610/AA")
+    assert cursor.current=="pw01skl10202610/AA" and a.record_progress.call_args.kwargs["verify"] is True
+    event={"domain":"JRA_INTAKE_MONTH_CURSOR",**a.record_progress.call_args.args[0]}
+    a.get.side_effect=[{"values":[["工程"],[MONTH_CURSOR_STAGE]]},{"values":[["id","stamp",MONTH_CURSOR_STAGE,"1/1",json.dumps(event)]]}]
+    resumed=MonthlyCursor(None,"pw01skl10202611/78",adapter=a,floor=date(2026,10,1))
+    assert resumed.load()=="pw01skl10202610/AA"
+    resumed.advance(None)
+    assert resumed.current is None
+    print("RI3_REVIEWED_MONTH_CURSOR_SELF_TEST_OK")
     print("RI3_REVIEWED_MONTH_SELF_TEST_OK")
     print("RI3_REVIEWED_QUEUE_SELF_TEST_OK")
     print("RI3_AUTO_HISTORICAL_INTAKE_SELF_TEST_OK")
@@ -1159,4 +1250,5 @@ if __name__ == "__main__":
             historical_since=date.fromisoformat(approved_since)
             if args.mode == "scheduled" and approved_since else None,
             reviewed_queue=queue,
-            reviewed_month_code=Path(__file__).with_name("jra_reviewed_month.txt").read_text(encoding="utf-8").strip() if args.mode == "scheduled" else None)
+            reviewed_month_code=Path(__file__).with_name("jra_reviewed_month.txt").read_text(encoding="utf-8").strip() if args.mode == "scheduled" else None,
+            rolling_month=args.mode == "scheduled")
