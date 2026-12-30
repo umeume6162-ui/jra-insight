@@ -66,3 +66,5 @@
 2026-12-30: execute full-history incumbent versus contextual learned model comparison after PR 319; save chronological comparison and selected candidate; use existing production writer.
 
 2026-12-30: apply the accepted contextual NAR learned model to eligible future cards, preserve original forecasts and record new versions under the existing writer.
+
+2026-12-30: freeze actual future operational forecast factor evidence after PR 320, with original scores and predictions preserved; existing writer and no schedule change.
