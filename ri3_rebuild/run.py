@@ -1,10 +1,13 @@
-"""Owner shadow-run entry point. Writes only private recovery checkpoints."""
+"""Owner shadow-run entry point. Writes private checkpoints and retrospective research only."""
 import argparse
 import json
 from .core import run_snapshot, canonical, digest
 from .sheets import SheetsReader
 from .research import trial, evaluate_restored
-from .registry import Registry, CardRegistry
+from .registry import Registry, CardRegistry, ReplayRegistry
+from .replay import replay
+from .formal import FormalWriter, make_row
+import os
 from .paired import trial_card, verify_card
 
 def main():
@@ -36,6 +39,21 @@ def main():
             card_doc=trial_card(args.private_db,args.run_id)
             print(card_doc["status"])
             card_registry=CardRegistry.from_environment()
+            # Use the independently persisted prior model, not the newly fitted one.
+            prior=card_registry.latest()
+            if prior is not None and prior["status"]=="CARD_ONLY_HOLDOUT_FITTED":
+                replay_doc=replay(args.private_db,args.run_id,prior)
+                if replay_doc["cases"]:
+                    replay_registry=ReplayRegistry(card_registry.reader)
+                    print("REPLAY_"+replay_registry.save(replay_doc))
+                    replay_key=replay_registry.prefix+digest(canonical(replay_doc))
+                    checked=replay_registry.restore(replay_key,replay_registry.index()[replay_key])
+                    source="https://docs.google.com/spreadsheets/d/"+os.environ["JRA_SHEET_ID"]+"/edit"
+                    print(FormalWriter(card_registry.reader).save(make_row(checked,source)))
+                else:
+                    print("REPLAY_NO_ELIGIBLE_OUTCOMES")
+            else:
+                print("REPLAY_NO_PRIOR_FITTED_MODEL")
             status=card_registry.save(card_doc)
             # Read the exact newly saved content, not an earlier model.
             key=card_registry.prefix+digest(canonical(card_doc))
