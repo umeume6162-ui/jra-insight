@@ -47,10 +47,10 @@ def jra_card_extension(h,card,base):
     import re
     text=normalize("NFKC",str(h.get("jockey_cell_text","")))
     x={}
-    m=re.search(r"([牡牝セ騸])(\\d{1,2})\\s*/",text)
+    m=re.search(r"([牡牝セ騸])(\d{1,2})\s*/",text)
     if m:
         x["age="+m[2]]=1.0;x["sex="+m[1]]=1.0
-    kg=re.search(r"(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*kg\\s*(.*)$",text)
+    kg=re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*kg\s*(.*)$",text)
     if kg:
         from decimal import Decimal
         v=Decimal(kg[1])
@@ -59,7 +59,7 @@ def jra_card_extension(h,card,base):
         jockey=norm(kg[2].lstrip("▲△☆★◇●◎ "))
         if jockey and re.fullmatch(r"[ぁ-んァ-ヶ一-龯々・A-Za-z.]+",jockey):x["jockey="+jockey]=1.0
     route=normalize("NFKC",str(card.get("course_text","")))
-    dist=re.search(r"([\\d,]+)\\s*メートル",route)
+    dist=re.search(r"([\d,]+)\s*メートル",route)
     surface=re.search(r"(芝|ダート|障害)",route)
     return {**{"ext:"+k:v for k,v in x.items()},
             **contextual_features({**base,**x},card.get("track"),dist[1] if dist else None,surface[1] if surface else None)}
