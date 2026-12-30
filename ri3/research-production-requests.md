@@ -34,3 +34,5 @@
 2026-12-30: common chronological model joint podium comparison after PR 294 integration.
 
 2026-12-30: retry JRA learned model joint podium evaluation with canonical domain and factor intent.
+
+2026-12-30: NAR chronological learned model joint podium evaluation.
