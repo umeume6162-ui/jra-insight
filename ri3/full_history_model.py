@@ -362,7 +362,54 @@ def nar_model_records(records,context,*,observed_at,source_url):
         "candidate_races":candidate["training_races"] if candidate else 0,
         "candidate_runners":candidate["training_runners"] if candidate else 0,"test_metrics":metrics}
 
+def restore_candidate(rows, validation_id):
+    """Restore a saved research candidate, not a live forecast authorization."""
+    from math import isfinite
+    parts={}
+    validation=None
+    for row in rows:
+        if len(row)<13 or not isinstance(row[5],str): continue
+        try: d=json.loads(row[5])
+        except (ValueError,TypeError): continue
+        if not isinstance(d,dict): continue
+        if row[0]!=validation_id and d.get("validation_record")!=validation_id: continue
+        expected="RI3-RESEARCH-"+hashlib.sha256(("RI3-learned-card-v1|"+canonical(d)).encode()).hexdigest()
+        if row[0]!=expected or row[12]!=expected: raise ValueError("candidate digest mismatch")
+        if row[0]==validation_id and d.get("kind")=="chronological_validation":
+            validation=d
+        elif d.get("kind")=="refitted_candidate":
+            i=d["partition"]
+            if i in parts and parts[i][1]!=d: raise ValueError("conflicting partition")
+            parts[i]=(row[0],d)
+    if not validation or not parts: raise ValueError("missing candidate or validation")
+    first=parts[min(parts)][1]
+    count=first["partition_count"]
+    if set(parts)!=set(range(1,count+1)): raise ValueError("incomplete candidate")
+    shared={k:v for k,v in first.items() if k not in ("partition","coefficients")}
+    for k in ("schema","source_sha256","source_window"):
+        if first[k]!=validation[k]: raise ValueError("validation mismatch")
+    weights={}
+    for _,d in parts.values():
+        if {k:v for k,v in d.items() if k not in ("partition","coefficients")}!=shared: raise ValueError("inconsistent candidate")
+        for k,v in d["coefficients"]:
+            if k in weights or not isinstance(k,str) or not isinstance(v,(int,float)) or not isfinite(v): raise ValueError("invalid coefficient")
+            weights[k]=v
+    if len(weights)!=first["total_coefficients"] or not isfinite(first["bias"]): raise ValueError("invalid model")
+    return {"weights":weights,"bias":first["bias"],"schema":first["schema"],
+        "research_ids":[validation_id]+[parts[i][0] for i in sorted(parts)],
+        "prediction_authorized":False}
+
 def self_test():
+    common={"schema":VERSION,"source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
+    v=record({**common,"kind":"chronological_validation"},"test","","","","")
+    c=record({**common,"kind":"refitted_candidate","validation_record":v[0],"partition":1,"partition_count":1,"total_coefficients":1,"coefficients":[["x",1.0]],"bias":0.0},"test","","","","")
+    restored=restore_candidate([v,c],v[0])
+    assert scores(restored,{1:{"x":1},2:{"x":0}})[1]>0.5
+    assert restored["research_ids"]==[v[0],c[0]]
+    try: restore_candidate([v],v[0])
+    except ValueError: pass
+    else: raise AssertionError("missing candidate accepted")
+
     assert joint_podium({1:1,2:1,3:1},{1:1,2:2,3:4}) == Fraction(1,3)
     assert joint_podium({1:2,2:1,3:1},{1:1,2:2,3:4}) == Fraction(1,2)
     assert joint_podium({1:2,2:1},{1:1,2:None}) is None
