@@ -61,7 +61,7 @@ def main():
             verify_card(args.private_db,args.run_id,restored)
             print("CARD_"+status)
         except Exception as e:
-            print("CARD_MODEL_FAILED:"+type(e).__name__)
+            print("CARD_MODEL_FAILED:"+type(e).__name__+":"+str(getattr(getattr(e,"response",None),"status_code","NO_HTTP_STATUS")))
             failed=True
     return int(failed)
 

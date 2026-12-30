@@ -32,14 +32,21 @@ class FormalWriter:
     def read(self,area):
         return self.reader._get(self.url(area),{"valueRenderOption":"UNFORMATTED_VALUE"}).get("values",[])
     def history(self):
-        # All populated history incl. correction text; no fixed historical limit.
-        # A:M is the authorized write schema; read extra existing columns too.
+        # Read the canonical A:M history in one API request. On oversized
+        # responses, split by grid extent rather than a fixed history limit.
+        try:
+            all_rows=self.read("A:M")
+        except Exception as exc:
+            if getattr(getattr(exc,"response",None),"status_code",None) not in (413,503,504):
+                raise
+        else:
+            yield from enumerate(all_rows,1)
+            return
         metadata=self.reader._get(self.reader.base,{"fields":"sheets(properties(title,gridProperties(rowCount)))"})
         size=next(s["properties"]["gridProperties"]["rowCount"] for s in metadata["sheets"] if s["properties"]["title"]==TAB)
         for start in range(1,size+1,200):
             end=min(start+199,size)
-            for i,r in enumerate(self.read(f"A{start}:S{end}"),start):
-                yield i,r
+            yield from enumerate(self.read(f"A{start}:M{end}"),start)
     def locate(self,key):
         rows=[]; correction_rows=set()
         for i,r in self.history():
