@@ -331,7 +331,8 @@ FACTOR_NAMES = {"sire":"父","dam":"母","damsire":"母父","breeder_label":"生
                 "horse_number":"馬番","age_carried_weight":"年齢×斤量",
                 "fourth_corner_band":"4角位置帯","closing_rank":"上がり3F順位",
                 "prior_recorded_finish":"収録直近着順","prior_recorded_gap":"収録間隔","prior_recorded_corner":"収録直近4角位置帯",
-                "card_recent_finish":"出走表明記前走着順","card_recent_gap":"出走表明記前走間隔",
+                "prior_recorded_two_pattern":"収録前2走複勝圏推移",
+                "card_recent_finish":"出走表明記前走着順","card_recent_gap":"出走表明記前走間隔","card_recent_two_pattern":"出走表明記前2走複勝圏推移",
                 "reported_career_band":"原本掲載通算複勝率帯","reported_course_band":"原本掲載競馬場複勝率帯",
                 "reported_distance_band":"原本掲載当距離複勝率帯",
                 "card_recent_finish_gap":"前走着順×出走間隔","age_weight_change":"年齢×馬体重増減","sex_carried_weight":"性別×斤量",
@@ -421,6 +422,9 @@ def factor_research_records(summary, factor, *, observed_at, period, source_dige
         common["label_definition"]="Explicit positive closing 3F within complete ranked finisher field; equal times share competition rank. Result-only, never pre-race input."
     if factor in ("prior_recorded_finish","prior_recorded_gap","prior_recorded_corner"):
         common["label_definition"]="Last uniquely linked earlier recorded ranked result, same domain official ID and name; not actual previous start. Date gaps are recorded gaps, not proven rest. Earlier source observation before target race day is separately counted; no prospective authorization."
+        common["prior_recorded_coverage"]=profile["prior_recorded_coverage"].get(factor,{})
+    if factor=="prior_recorded_two_pattern":
+        common["label_definition"]="Two most recent uniquely linked earlier recorded ranked results, same domain official ID and name, in chronological order; top3/outside transition. Not actual preceding starts. Both source observations before target day required for time-proven coverage. Retrospective only."
         common["prior_recorded_coverage"]=profile["prior_recorded_coverage"].get(factor,{})
     if factor in DIRECT_FORM_DEFINITIONS:
         common["label_definition"]=DIRECT_FORM_DEFINITIONS[factor]

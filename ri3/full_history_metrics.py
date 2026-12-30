@@ -185,7 +185,12 @@ def race_outcome_labels(records):
 
 PRIOR_FACTORS = ("prior_recorded_finish","prior_recorded_gap","prior_recorded_corner")
 
-def prior_recorded_labels(records, history, outcomes):
+def two_finish_pattern(older, recent):
+    return ("複勝圏" if older<=3 else "圏外")+"→"+("複勝圏" if recent<=3 else "圏外")
+
+TWO_PRIOR_FACTOR = "prior_recorded_two_pattern"
+
+def prior_recorded_labels(records, history, outcomes, *, two=False):
     """Link only an official-ID-and-name matched earlier *recorded* result.
     No assumption of continuous collection or actual previous start.
     Earlier date does not establish availability at forecast time.
@@ -248,11 +253,37 @@ def prior_recorded_labels(records, history, outcomes):
                                 time_proven=stamp.utcoffset() is not None and prior_day<=stamp.astimezone(ZoneInfo("Asia/Tokyo")).date()<d
                             except (ValueError,TypeError):
                                 pass
+        if two:
+            labels={}
+            if reason=="linked":
+                if pos<2:
+                    reason="no_two_earlier_recorded_results"
+                else:
+                    older_day=ordered[pos-2]
+                    preceding=index[ident][older_day]
+                    if len(preceding)!=1:
+                        reason="ambiguous_second_prior_date"
+                    else:
+                        _,older=preceding[0]
+                        if norm(older.get("name"))!=norm(r.get("name")):
+                            reason="official_id_name_conflict"
+                        elif not older.get("finish"):
+                            reason="second_prior_result_unranked"
+                        else:
+                            labels[TWO_PRIOR_FACTOR]=two_finish_pattern(older["finish"],prior["finish"])
+                            try:
+                                stamp=datetime.fromisoformat(str(older.get("observed_at") or ""))
+                                time_proven=bool(time_proven and stamp.utcoffset() is not None and older_day<=stamp.astimezone(ZoneInfo("Asia/Tokyo")).date()<d)
+                            except (ValueError,TypeError):
+                                time_proven=False
+            if not labels:
+                time_proven=False
         result[key]=(labels,reason,time_proven)
     return result
 
 DIRECT_FORM_DEFINITIONS = {
     "card_recent_finish": "JRA audited same-race card slot 1, explicit earlier date and numeric finish; no horse ID required. Retrospective research, no forecast authorization.",
+    "card_recent_two_pattern": "Two explicit earlier dated ranked card slots 2 then 1; chronological top3/outside transition, no inferred start or finish. Retrospective only.",
     "card_recent_gap": "JRA audited same-race card slot 1, explicit earlier date; calendar days to target race. Retrospective research, no forecast authorization.",
     "reported_career_band": "NAR result CSV published career four-count form; first three counts / total, snapshot timing not proven, may include target result. Descriptive only; never predictive.",
     "reported_course_band": "NAR result CSV published course four-count form; first three counts / total, snapshot timing not proven, may include target result. Descriptive only; never predictive.",
@@ -280,6 +311,16 @@ def direct_form_labels(r):
                 if finish:
                     n=int(finish.group(1))
                     labels["card_recent_finish"]="1着" if n==1 else "2-3着" if n<=3 else "4着以下"
+                    older=normalize("NFKC",str(runs.get("2","")))
+                    om=re.match(r"\s*(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日",older)
+                    if om:
+                        try:
+                            od=date(*map(int,om.groups()))
+                            of=re.search(r"(?<!\d)([1-9]\d*)着(?!差)",older[om.end():])
+                            if od<previous and of:
+                                labels["card_recent_two_pattern"]=two_finish_pattern(int(of.group(1)),n)
+                        except ValueError:
+                            pass
     elif r["domain"]=="NAR":
         csv=r["raw"].get("csv",{})
         for factor,field in (("reported_career_band","全成績"),("reported_course_band","当競馬場成績"),("reported_distance_band","うち当距離成績")):
@@ -366,6 +407,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_finish":"same-authority-id-name-earlier-recorded-finish-v1",
     "prior_recorded_gap":"same-authority-id-name-earlier-recorded-date-gap-v1",
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
+    TWO_PRIOR_FACTOR:"same-authority-id-name-two-earlier-recorded-ranks-v1",
     **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
     **{factor:"explicit-compound-retrospective-v1" for factor in COMPOUND_FACTORS},
     **{factor:"pooled-pedigree-distance-band-with-card-retrospective-v2" for factor in POOLED_PEDIGREE_FACTORS},
@@ -398,6 +440,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     history=records if history_records is None else history_records
     outcomes=race_outcome_labels(history)
     previous=prior_recorded_labels(records,history,outcomes)
+    previous_two=prior_recorded_labels(records,history,outcomes,two=True)
     prior_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     direct_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     for key,r in records.items():
@@ -470,6 +513,10 @@ def factor_profiles(records, *, private_details=False, history_records=None):
             reason=("current_unranked" if not r.get("finish") else prior_reason if prior_reason!="linked" else
                     "prior_factor_missing" if not prior_labels.get(factor) else "eligible_observed_before_race_day" if prior_before_day else "eligible_time_not_proven")
             prior_coverage[factor][r["domain"]][reason]+=1
+        two_labels,two_reason,two_before_day=previous_two[key]
+        reason=("current_unranked" if not r.get("finish") else two_reason if two_reason!="linked" else
+                "prior_factor_missing" if not two_labels.get(TWO_PRIOR_FACTOR) else "eligible_observed_before_race_day" if two_before_day else "eligible_time_not_proven")
+        prior_coverage[TWO_PRIOR_FACTOR][r["domain"]][reason]+=1
         direct=direct_form_labels(r)
         for factor in DIRECT_FORM_DEFINITIONS:
             if (factor.startswith("card_")) != (r["domain"]=="JRA"):
@@ -479,6 +526,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
         factors = {**pedigree,**weights,**demographics,
                    **{f:direct.get(f,"") for f in DIRECT_FORM_DEFINITIONS if f.startswith("card_")== (r["domain"]=="JRA")},
                    **{factor:prior_labels.get(factor,"") for factor in PRIOR_FACTORS},
+                   TWO_PRIOR_FACTOR:two_labels.get(TWO_PRIOR_FACTOR,""),
                    "horse_number":str(n) if type(n) is int and n > 0 else "",
                    "age_carried_weight":age+"・"+carried if age and carried else "",
                    "fourth_corner_band":outcomes.get(key,{}).get("fourth_corner_band",""),
@@ -563,6 +611,10 @@ def self_test():
     test_card={"domain":"JRA","date":"2099-02-03","raw":{},"jra_card_same_race_retrospective":{"raw":{"past_runs_text":{"1":"2099年1月20日 TEST 2着 12頭"}}}}
     assert direct_form_labels(test_card)=={"card_recent_finish":"2-3着","card_recent_gap":"1-14日"}
     assert direct_form_labels({**test_card,"date":"2099-01-20"})=={}
+    two_card={**test_card,"jra_card_same_race_retrospective":{"raw":{"past_runs_text":{"1":"2099年1月20日 TEST 2着 12頭","2":"2099年1月10日 TEST 8着 12頭"}}}}
+    assert direct_form_labels(two_card)["card_recent_two_pattern"]=="圏外→複勝圏"
+    two_card["jra_card_same_race_retrospective"]["raw"]["past_runs_text"]["2"]="2099年1月21日 TEST 8着"
+    assert "card_recent_two_pattern" not in direct_form_labels(two_card)
     test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
     assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
     card_text="TEST (1.0.0.0) TEST 父:TEST SIRE 母:TEST DAM(母の父:TEST DAMSIRE)"
@@ -722,6 +774,12 @@ def self_test():
     assert labels[2]==({"prior_recorded_finish":"1着","prior_recorded_gap":"1-14日","prior_recorded_corner":"前方"},"linked",True)
     assert labels[3][0]=={"prior_recorded_finish":"4着以下","prior_recorded_gap":"15-28日"} and not labels[3][2]
     assert labels[1][1]==labels[4][1]=="no_earlier_recorded_result"
+    two=prior_recorded_labels(history,history,{},two=True)
+    assert two[3]==({TWO_PRIOR_FACTOR:"複勝圏→圏外"},"linked",False)
+    assert two[2][1]=="no_two_earlier_recorded_results"
+    dated={**history,2:{**p2,"observed_at":"2026-01-16T00:00:00+09:00"}}
+    assert prior_recorded_labels({3:p3},dated,{},two=True)[3][2]
+    assert prior_recorded_labels({3:p3},{**dated,6:{**p1,"race_id":"dup"}},{},two=True)[3][1]=="ambiguous_second_prior_date"
     assert labels[5][1]=="missing_official_id_or_date"
     subset=factor_profiles({2:p2},history_records=history,private_details=True)
     assert subset["coverage"]["prior_recorded_finish"]["observations"]==1
