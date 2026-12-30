@@ -231,3 +231,10 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604090320261025%2F0E
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090420261025%2FE4
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090520261025%2F99
+
+2026-12-30 JST: missing Tokyo 6–8 and Kyoto 1–2 October 25 official results, verified source URLs; production intake and automatic operation handoff. Request only.
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604090620261025%2F2D
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090720261025%2F03
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604090820261025%2F97
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090120261025%2F82
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090220261025%2F37
