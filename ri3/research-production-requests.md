@@ -58,3 +58,5 @@
 2026-12-30: owner-directed actual result reconciliation for prior saved forecasts, operation only after PR 308.
 
 2026-12-30: execute operational outcome feedback and next-prediction handoff after PR 309, no exploratory research.
+
+2026-12-30: owner-directed learned model update on current full-history inputs before operational application; existing schedule and writer unchanged.
