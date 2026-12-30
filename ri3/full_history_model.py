@@ -428,7 +428,7 @@ def card_form_ablation(records, context, *, observed_at, source_url):
     base_metrics=evaluate(base,[career(p) for p in test])
     period=days[0].isoformat()+"/"+days[-1].isoformat()
     detail={"schema":"ri3.common-card-form-ablation.v1","kind":"retrospective_feature_ablation",
-        "source_sha256":hashlib.sha256(canonical([[p["key"],p["hashes"],p["features"],p["outcomes"]] for p in pairs).encode()).hexdigest(),
+        "source_sha256":hashlib.sha256(canonical([[p["key"],p["hashes"],p["features"],p["outcomes"]] for p in pairs]).encode()).hexdigest(),
         "source_window":period,"training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
         "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],
         "coverage":coverage,"references":refs,"baseline":"career band only","extended":"career + venue + venue-distance bands",
