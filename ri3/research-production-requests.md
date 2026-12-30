@@ -30,3 +30,5 @@
 2026-12-30: timed-card learned model, chronological replay and private candidate refit.
 
 2026-12-30: common learned model including NAR retrospective published attributes.
+
+2026-12-30: common chronological model joint podium comparison after PR 294 integration.
