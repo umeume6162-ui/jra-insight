@@ -1,0 +1,50 @@
+import json, tempfile, unittest
+from pathlib import Path
+from ri3_rebuild.core import digest, run_snapshot, TABLES, canonical
+from ri3_rebuild.research import trial, records_for_run,normalize
+
+def race(domain,day):
+    k=f'{domain}-{day}'
+    horses=[]
+    for n in range(1,6):
+        h={"馬番":str(n),"馬名":f"synthetic{n}","着順":str(n),"枠番":str(n)}
+        horses.append({"csv":h,"horse_number":n,"horse_name":h["馬名"]} if domain=="NAR" else h)
+    payload=canonical({"race":{"レースID":k},"runners":horses})
+    return [k,day,"SYNTHETIC","1","5","https://example.invalid",day+"T00:00:00+09:00",payload,digest(payload)]
+
+class ResearchTest(unittest.TestCase):
+    def test_full_cycle_and_snapshot_membership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"private.sqlite"
+            dates=[f"2026-01-{n:02d}" for n in range(1,11)]
+            def reader(tab):
+                domain=tab.split("_")[1]
+                return [race(domain,d) for d in dates] if tab.endswith("RESULTS") else []
+            run_snapshot(reader,path,"1")
+            active,coverage=records_for_run(path,"1")
+            self.assertEqual(len(active),100)
+            result=trial(path,"1")
+            self.assertLess(result["train_end"],result["holdout_start"])
+            self.assertEqual(result["training_rows"],70)
+            self.assertEqual(result["validation"]["NAR"]["runners"],15)
+            self.assertEqual(result["validation"]["JRA"]["runners"],15)
+            self.assertEqual(trial(path,"1"),result)
+            # A later snapshot must not inherit previous excluded/absent races.
+            run_snapshot(lambda tab:reader(tab)[:1],path,"2")
+            self.assertEqual(len(records_for_run(path,"2")[0]),10)
+    def test_cancelled_no_label(self):
+        row=race("JRA","2026-01-01")
+        p=json.loads(row[7]);p["runners"][0]["着順"]="取消"
+        row[7]=canonical(p)
+        normalized,excluded=normalize("JRA",row)
+        self.assertEqual(normalized,[])
+        self.assertEqual(excluded,5)
+    def test_result_payoff_fields_not_features(self):
+        row=race("JRA","2026-01-01")
+        p=json.loads(row[7]);p["runners"][0]["人気"]="1";p["runners"][0]["上がり3F"]="34.2"
+        row[7]=canonical(p)
+        rows,_=normalize("JRA",row)
+        self.assertNotIn("人気",rows[0]["features"]);self.assertNotIn("上がり3F",rows[0]["features"])
+        self.assertNotIn("着順",rows[0]["features"])
+
+if __name__=="__main__":unittest.main()
