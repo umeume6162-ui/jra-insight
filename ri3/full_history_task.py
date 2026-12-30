@@ -143,6 +143,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                        candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
         # Reuse previously saved models on future cards; never use current outcomes.
         card_scores={}
+        card_sources={}
         if history is not None:
             def score_future():
                 cards=[]
@@ -155,6 +156,10 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                             payload=__import__("json").loads(row[7])
                             card=payload["card"] if domain=="JRA" else payload["capture"]["payload"]
                             cards.append((domain,row[0],day,card))
+                            card_sources[row[0]]={"domain":domain,"target_day":day.isoformat(),
+                                "source_observed_at":row[6],"ledger_payload_sha256":row[8],
+                                "score_observed_at":observed_at,
+                                "temporal_certification":"NOT_INDEPENDENTLY_CERTIFIED_FOR_FORECAST"}
                         except (ValueError,KeyError,TypeError,IndexError):
                             continue
                 return score_saved_cards(history,cards,now)
@@ -197,7 +202,7 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                    "research_saved_and_reread_verification_pending", receipts=receipts)
         return {"stage":state["stage"],"research_context":context,
                 "verification_queue":queue,"verification_queue_prepared":queue is not None,
-                "prediction_evidence":prediction_evidence,"saved_model_card_scores":card_scores,"candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
+                "prediction_evidence":prediction_evidence,"model_card_sources":card_sources,"saved_model_card_scores":card_scores,"candidates":rows,"receipts":receipts,"factor_candidate_counts":factor_counts,
                 "auxiliary_failures":dict(auxiliary_failures),
                 "prediction_authorized":False,"verification_authorized":False}
     except ResearchBatchIncomplete as exc:
