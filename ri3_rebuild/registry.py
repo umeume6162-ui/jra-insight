@@ -34,8 +34,11 @@ class Registry:
         from google.auth.transport.requests import AuthorizedSession
         if not (os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REF")=="refs/heads/main"
                 and os.environ.get("GITHUB_ACTOR")==os.environ.get("GITHUB_REPOSITORY_OWNER")
-                and os.environ.get("GITHUB_ACTOR") and os.environ.get("GITHUB_EVENT_NAME") in ("push","workflow_dispatch")):
+                and os.environ.get("GITHUB_ACTOR") and os.environ.get("GITHUB_EVENT_NAME") in ("push","workflow_dispatch","schedule")):
             raise RuntimeError("owner main only")
+        if os.environ.get("GITHUB_EVENT_NAME")=="schedule":
+            from .daily import from_environment
+            from_environment()
         creds=Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]),
                    scopes=["https://www.googleapis.com/auth/spreadsheets"])
         return cls(SheetsReader(AuthorizedSession(creds),os.environ["JRA_SHEET_ID"]))

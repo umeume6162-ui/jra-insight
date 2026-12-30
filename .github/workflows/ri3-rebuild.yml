@@ -25,7 +25,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s ri3_rebuild -p "test_*.py" -v
   owner-shadow:
-    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     needs: synthetic
     runs-on: ubuntu-latest
     timeout-minutes: 20

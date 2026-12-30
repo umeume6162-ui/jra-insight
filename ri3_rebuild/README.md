@@ -84,3 +84,14 @@ research history A:M, independently reread, with no actual prediction or
 betting claim. Existing official forecast and verification ledgers are not
 modified. Legacy journal consumers skip exactly the independent checkpoint
 envelopes while preserving the old event sequence and existing schedule.
+
+## Sixth increment: existing daily production integration
+The existing owner production workflow starts this common pipeline within its
+single-writer job at the unchanged JRA 23:30 and NAR 00:30 JST slots. The
+previous production process continues separately within that same job until
+full cutover acceptance; no second schedule or writer is introduced.
+A private, independently reread completion/partial receipt identifies actual
+inputs and saved record IDs. An unchanged verified input reuses those records
+instead of refitting. An explicit owner/main acceptance marker runs the same
+daily entry point without claiming a scheduled invocation. Independent shadow
+runs remain manual-only; ordinary PR/push CI uses synthetic data.
