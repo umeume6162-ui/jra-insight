@@ -279,8 +279,19 @@ def historical_index_dates(meetings, day, earliest, rotation, *, known_result_ke
     return dates[offset:] + dates[:offset]
 
 
+def reviewed_month_bounds(code):
+    """A reviewed official month-navigation token, never a generated checksum."""
+    from calendar import monthrange
+    match = re.fullmatch(r"pw01skl10([0-9]{4})(0[1-9]|1[0-2])/[A-Fa-f0-9]{2}", code)
+    if not match:
+        raise ValueError("invalid official reviewed month token")
+    year, month = map(int, match.groups())
+    return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+
+
 def iter_published_result_days(day, *, check_previous_day=False, max_lookback_days=1, max_dates=1,
-                               continue_listing=None, historical_since=None, rotation=0, known_result_keys=None):
+                               continue_listing=None, historical_since=None, rotation=0, known_result_keys=None,
+                               reviewed_month_code=None):
     """Yield official-index dates newest first, with a single index read and bounded meetings."""
     from lxml import html
     if type(max_dates) is not int or not 1 <= max_dates <= 2:
@@ -291,11 +302,13 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
         raise ValueError("known result keys are only for approved historical discovery")
     if historical_since is not None and (check_previous_day or max_dates != 1 or historical_since > day):
         raise ValueError("historical discovery requires an explicit bounded interval and one date")
+    if reviewed_month_code is not None and reviewed_month_bounds(reviewed_month_code) != (historical_since, day):
+        raise ValueError("reviewed official month interval mismatch")
     endpoint = f"https://{HOST}/JRADB/accessS.html"
     robots_cache = {}
     if continue_listing is not None and not continue_listing("before_index_request"):
         return
-    index = html.fromstring(retrieve_document(endpoint, result_list_code="pw01sli00/AF",
+    index = html.fromstring(retrieve_document(endpoint, result_list_code=reviewed_month_code or "pw01sli00/AF",
                                             _robots_cache=robots_cache))
     meetings = {}
     for action in index.xpath("//a[contains(@onclick, 'pw01srl')]/@onclick"):
@@ -308,6 +321,8 @@ def iter_published_result_days(day, *, check_previous_day=False, max_lookback_da
             meetings.setdefault((race_day, meeting), code)
     if not meetings:
         raise ValueError("JRA result index contains no recognized meeting links")
+    if reviewed_month_code is not None and any(not historical_since.strftime("%Y%m%d") <= race_day <= day.strftime("%Y%m%d") for race_day, _ in meetings):
+        raise ValueError("official monthly index returned another month")
 
     requested_day = day.strftime("%Y%m%d")
     earliest = (day - timedelta(days=max_lookback_days if check_previous_day else 0)).strftime("%Y%m%d")

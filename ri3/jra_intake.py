@@ -398,8 +398,8 @@ def read_only_audit():
                      "source_linkage_pending_runners":sum(r.get("RI3_source_linkage_pending") is True for row in present.values() for r in json.loads(row[7])["runners"]),
                      "duplicate_keys":0,"hash_mismatches":0,"source_requests":0,"writes":0}))
 
-def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queue=None):
-    from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError
+def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queue=None, reviewed_month_code=None):
+    from jra_source import iter_published_result_days, retrieve_result, parse_result, SourceRetrievalError, reviewed_month_bounds
     if historical_day is not None and (acceptance or historical_day >= now().date()):
         raise ValueError("historical date intake requires a past JST date")
     start_date = historical_day if historical_day is not None else (None if acceptance else date.fromisoformat(os.environ["RI3_START_DATE"]))
@@ -473,6 +473,30 @@ def run(acceptance, *, historical_day=None, historical_since=None, reviewed_queu
             print(canonical({"status":"RI3_AUTO_HISTORICAL_SCOPE","since":historical_since.isoformat(),
                              "through":oldest_limit.isoformat(),"listed":len(historical_listed),
                              "pending":len(set(historical_listed)-set(present))}), flush=True)
+        # A separately reviewed official calendar month extends discovery beyond
+        # the normal payout-period index. All requests use the same source policy.
+        if reviewed_month_code and not acceptance and historical_day is None and not set(listed)-set(present):
+            month_start, month_end = reviewed_month_bounds(reviewed_month_code)
+            if month_end >= day:
+                raise ValueError("reviewed month must be in the past")
+            current = now()
+            rotation = current.date().toordinal() + current.hour // 2
+            month_listed = {}
+            for results in iter_published_result_days(
+                    month_end, max_dates=1, continue_listing=allowed,
+                    historical_since=month_start, rotation=rotation, known_result_keys=present,
+                    reviewed_month_code=reviewed_month_code):
+                for key, url in results.items():
+                    if not month_start <= date.fromisoformat(key[:10]) <= month_end:
+                        raise RuntimeError("official archive key outside reviewed month")
+                    if key not in listed:
+                        month_listed[key] = url
+            index_complete = allowed()
+            if not index_complete:
+                raise RuntimeError("RI3 official month deadline reached")
+            listed.update(month_listed)
+            print(canonical({"status":"RI3_REVIEWED_MONTH_SCOPE","month":month_start.strftime("%Y-%m"),
+                             "listed":len(month_listed),"pending":len(set(month_listed)-set(present))}), flush=True)
         for key in select_candidates(listed, present, limit):
             if not allowed():
                 break
@@ -1020,6 +1044,25 @@ def self_test():
     with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]), patch("jra_source.retrieve_result",return_value="fixture") as fetch, patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
         run(False,reviewed_queue=queue)
         fetch.assert_called_once_with(url)
+    # A reviewed month is inspected only after current and reviewed URL gaps clear.
+    from jra_source import reviewed_month_bounds
+    assert reviewed_month_bounds("pw01skl10202611/78")== (date(2026,11,1),date(2026,11,30))
+    auto.reset_mock()
+    auto.ensure.return_value={newkey:newrow,key:auto_row}
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",side_effect=[[{newkey:url}],[]]) as idx, patch("jra_source.retrieve_result") as fetch:
+        run(False,reviewed_queue=queue,reviewed_month_code="pw01skl10202611/78")
+        assert idx.call_count==2
+        assert idx.call_args.kwargs["reviewed_month_code"]=="pw01skl10202611/78"
+        assert idx.call_args.args==(date(2026,11,30),)
+        fetch.assert_not_called()
+        auto.append_verified.assert_not_called()
+    auto.reset_mock()
+    auto.ensure.return_value={}
+    auto.append_verified.return_value=("VERIFIED_SAVED",{newkey:newrow})
+    with patch.dict(os.environ,{"RI3_START_DATE":"2026-12-16"}), patch(__name__+".now",return_value=current), patch(__name__+".Ledger",return_value=auto), patch("jra_source.iter_published_result_days",return_value=[{newkey:url}]) as idx, patch("jra_source.retrieve_result",return_value="fixture"), patch("jra_source.parse_result",return_value=(newrace,[newrunner])):
+        run(False,reviewed_month_code="pw01skl10202611/78")
+        assert idx.call_count==1
+    print("RI3_REVIEWED_MONTH_SELF_TEST_OK")
     print("RI3_REVIEWED_QUEUE_SELF_TEST_OK")
     print("RI3_AUTO_HISTORICAL_INTAKE_SELF_TEST_OK")
     print("RI3_SOURCE_STOP_ORCHESTRATION_SELF_TEST_OK")
@@ -1115,4 +1158,5 @@ if __name__ == "__main__":
         run(args.mode == "acceptance",
             historical_since=date.fromisoformat(approved_since)
             if args.mode == "scheduled" and approved_since else None,
-            reviewed_queue=queue)
+            reviewed_queue=queue,
+            reviewed_month_code=Path(__file__).with_name("jra_reviewed_month.txt").read_text(encoding="utf-8").strip() if args.mode == "scheduled" else None)
