@@ -181,7 +181,10 @@ def main():
     # Limit request size; each batch is independently reread under the workflow lock.
     saved = 0
     for i in range(0,len(pending),100):
-        saved += save_batch(client,pending[i:i+100],owner_archive_sha=expected)["saved"]
+        receipt = save_batch(client,pending[i:i+100],owner_archive_sha=expected)
+        saved += receipt["saved"]
+        if receipt["saved"]:
+            print(json.dumps({"receipt":receipt["status"],"saved":receipt["saved"]}),flush=True)
     print(json.dumps({"status":"NAR_OWNER_ARCHIVE_SAVED","saved":saved,"existing_keys":len(conflicts),"held":held}))
 
 if __name__ == "__main__":

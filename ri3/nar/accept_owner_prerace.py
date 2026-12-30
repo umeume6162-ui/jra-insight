@@ -34,7 +34,10 @@ def main():
         raise ValueError("conflicting existing race")
     saved = 0
     for i in range(0,len(rows),20):
-        saved += save_batch(client,rows[i:i+20])
+        increment = save_batch(client,rows[i:i+20])
+        saved += increment
+        if increment:
+            print(json.dumps({"receipt":"VERIFIED_SAVED","saved":increment}),flush=True)
     after = {r[0]:r for r in read_with_backoff(client)[1:]}
     if any(after.get(r[0]) != r for r in rows):
         raise RuntimeError("final readback mismatch")
