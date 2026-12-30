@@ -125,17 +125,46 @@ class Adapter:
         # Exactly two authorized destinations, no official source writes.
         if (tab, coords) not in ((TAB,"A:E"),(RESEARCH,"A:M")):
             raise ValueError("unapproved destination")
-        self.request("POST", encoded(tab,coords)+":append",
+        return self.request("POST", encoded(tab,coords)+":append",
             params={"valueInputOption":"RAW","insertDataOption":"INSERT_ROWS"},
             json={"majorDimension":"ROWS","values":rows})
 
-    def record_progress(self, state):
+    def record_progress(self, state, *, verify=False):
         self.latest = dict(state)
         # Private canonical state, including coverage and interrupted receipts.
         detail = json.dumps({"domain":self.domain,**self.resume_info,**state},ensure_ascii=False,sort_keys=True,separators=(",",":"))
         parts = [detail[i:i+12000] for i in range(0,len(detail),12000)]
         stamp = now()
-        self.append(TAB,"A:E",[[self.run_id,stamp,state["stage"],f"{i+1}/{len(parts)}",part] for i,part in enumerate(parts)])
+        rows = [[self.run_id,stamp,state["stage"],f"{i+1}/{len(parts)}",part] for i,part in enumerate(parts)]
+        receipt = self.append(TAB,"A:E",rows)
+        if verify:
+            # Exact independent read of the appended journal event; never resend
+            # an uncertain write. The response is not itself readback evidence.
+            area = receipt["updates"]["updatedRange"]
+            match = re.fullmatch(r"(?:'RI3研究実行管理'|RI3研究実行管理)!A([1-9][0-9]*):E([1-9][0-9]*)",area)
+            if not match or int(match[2])-int(match[1])+1 != len(rows):
+                raise RuntimeError("invalid evidence journal receipt")
+            reread = self.get(encoded(TAB,f"A{match[1]}:E{match[2]}"),{"valueRenderOption":"UNFORMATTED_VALUE"})
+            if reread.get("values") != rows:
+                raise RuntimeError("model evidence independent reread mismatch")
+
+    def persist_model_evidence(self, result):
+        evidence = result["prediction_evidence"]
+        if not evidence:
+            return
+        sources = result["model_card_sources"]
+        if not set(evidence) <= set(sources):
+            raise ValueError("model evidence missing card provenance")
+        final = dict(self.latest)
+        self.record_progress({**final,"stage":"model_evidence_journal_pending"})
+        private = {key:{"source":sources[key],"evidence":value,
+                        "prediction_authorized":False}
+                   for key,value in evidence.items()}
+        # Candidate evidence only: no official prediction/verification writes.
+        self.record_progress({**final,"stage":"model_evidence_journal",
+            "model_evidence":private,"prediction_authorized":False},verify=True)
+        self.record_progress({**final,"model_evidence_independent_reread":True,
+            "model_evidence_journal_count":len(private)})
 
     def append_raw(self, row):
         self.append_raw_rows([row])
@@ -205,6 +234,8 @@ def execute():
         source_url="https://docs.google.com/spreadsheets/d/"+os.environ["JRA_SHEET_ID"]+"/edit",
         factors=factors, writer_context=adapter.writer_context, append_raw=adapter.append_raw,
         append_raw_rows=adapter.append_raw_rows, chunk=None)
+    if result["stage"].startswith("research_saved_and_reread"):
+        adapter.persist_model_evidence(result)
     receipts = result["receipts"]
     if adapter.resume_info:
         pending = adapter.resume_info["resume_pending_ids"]
@@ -263,6 +294,26 @@ def self_test():
         try: a.append("RI3_JRA_RESULTS","A:I",[row])
         except ValueError: pass
         else: raise AssertionError("official ledger write accepted")
+    synthetic={"prediction_evidence":{"race":{"state":"MODEL_EVIDENCE_READY",
+        "ranked":[(1,0.7)],"research_ids":["synthetic"],"prediction_authorized":False}},
+        "model_card_sources":{"race":{"domain":"NAR","ledger_payload_sha256":"synthetic"}}}
+    a.latest={"stage":"research_saved_and_reread","selected_factors":["frame"]}
+    written=[]
+    def append_event(tab,coords,rows):
+        assert (tab,coords)==(TAB,"A:E")
+        written.append(rows)
+        return {"updates":{"updatedRange":f"'{TAB}'!A2:E{len(rows)+1}"}}
+    with patch.object(a,"append",side_effect=append_event),patch.object(a,"get",side_effect=lambda *args:{"values":written[-1]}):
+        a.persist_model_evidence(synthetic)
+        assert len(written)==3 and a.latest["model_evidence_independent_reread"]
+        assert "model_evidence" not in a.latest
+        stored=json.loads("".join(r[4] for r in written[1]))
+        assert stored["model_evidence"]["race"]["evidence"]["ranked"]==[[1,0.7]]
+        assert not stored["prediction_authorized"]
+    with patch.object(a,"append",side_effect=append_event),patch.object(a,"get",return_value={"values":[]}):
+        try: a.persist_model_evidence(synthetic)
+        except RuntimeError: pass
+        else: raise AssertionError("mismatched model evidence accepted")
     print("production adapter synthetic tests passed")
 
 if __name__ == "__main__":
