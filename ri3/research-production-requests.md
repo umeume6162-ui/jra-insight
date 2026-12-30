@@ -54,3 +54,5 @@
 2026-12-30: retrospective chronological same-field incremental value of course and distance card form after PR 306.
 
 2026-12-30: owner-directed operational forecast and result reconciliation only, no new research, existing schedules unchanged.
+
+2026-12-30: owner-directed actual result reconciliation for prior saved forecasts, operation only after PR 308.
