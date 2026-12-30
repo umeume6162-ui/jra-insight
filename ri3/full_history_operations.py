@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from full_history_model import score_saved_cards, standard_ticket_candidates, canonical, stamp
 from full_history_journal import roster
 from jra_research_prospective import checked_payload, PREDICTION_HEADER, VALIDATION_HEADER
-from full_history_reader import RESEARCH_HEADER
+from full_history_reader import RESEARCH_HEADER, save_research_records
 from urllib.parse import quote
 
 PRED="レース予想"
@@ -37,7 +37,7 @@ def card_info(domain,row,at):
         raise ValueError("not available current card")
     return c,names,meta,post
 
-def make_predictions(row,names,meta,scored,at,post):
+def make_predictions(row,names,meta,scored,at,post,learning=None):
     if scored.get("state")!="SCORED" or scored["declared_runners"]!=len(names) or set(scored["scores"])!=set(names):
         return []
     values=scored["scores"]
@@ -52,18 +52,23 @@ def make_predictions(row,names,meta,scored,at,post):
     tickets=standard_ticket_candidates(selected) if full and distinct and boundary else None
     # Operational provisional forecast: no bet recommendation with limited model.
     decision="暫定モデル予想・見送り（総合評価・当日情報未充足）"
+    learning=learning or {}
+    applied=learning.get("id")
+    if applied:
+        decision+="／過去の軸評価結果を信頼度判断へ反映"
     ticket_text=canonical(tickets) if tickets else ""
     body={"schema":SCHEMA,"race_id":row[0],"card_sha256":row[8],"research_ids":scored["research_ids"],
-          "frozen_at":at.isoformat(),"scheduled_post":post.isoformat(),"scores":values,"marks":marks}
+          "frozen_at":at.isoformat(),"scheduled_post":post.isoformat(),"scores":values,"marks":marks,"learning_record_id":applied}
     pid="RI3-PRED-"+hashlib.sha256(canonical(body).encode()).hexdigest()
     result=[]
     for n in sorted(names):
         evidence=canonical({"schema":SCHEMA,"prediction_id":pid,"card_sha256":row[8],
             "research_ids":scored["research_ids"],"score":values[n],"matched_features":scored["matched_features"][n],
-            "scheduled_post":post.isoformat(),"rank_ties_use_number_for_display_only":True})
+            "scheduled_post":post.isoformat(),"rank_ties_use_number_for_display_only":True,
+            "learning_record_id":applied,"learning_application":"AXIS_CONFIDENCE_REVIEW_ONLY_NO_SCORE_CHANGE" if applied else None})
         result.append([row[0],row[1],meta[0],str(row[3]),meta[1],meta[2],meta[3],at.isoformat(),
             str(n),names[n],marks.get(n,""),"展開未評価",evidence,
-            "モデルの利用可能項目に限定・当日状態未確認・同点序列は未確定",
+            "モデルの利用可能項目に限定・当日状態未確認・同点序列は未確定"+("／"+learning["summary"] if applied else ""),
             ticket_text if n==selected[0] else "", str(21) if tickets and n==selected[0] else "",
             decision,row[5],"発走前暫定予想・結果待ち"])
     return result
@@ -167,6 +172,82 @@ def make_existing_validation(preds,row,at):
             "元予想を変更せず確定結果と照合",correct,wrong,note,improve,row[5],at.isoformat()])
     return result
 
+
+LEARNING_SCHEMA="ri3.operational-prediction-feedback.v1"
+
+def feedback_rows(predictions, validations, at, source_url):
+    """Operational outcome feedback, one latest original version per distinct race.
+    Earlier versions remain recorded but never inflate the sample.
+    """
+    pred=defaultdict(list); ver=defaultdict(list)
+    for q in predictions:
+        try:
+            pid=existing_prediction_id(q)
+            if pid:pred[pid].append(q)
+        except (ValueError,TypeError,IndexError):continue
+    for q in validations:
+        try:
+            d=json.loads(q[12])
+            if d.get("schema") in (SCHEMA,LEGACY_SCHEMA):ver[d["prediction_id"]].append((q,d))
+        except (ValueError,TypeError,IndexError,AttributeError,KeyError):continue
+    latest={}
+    versions=[]
+    for pid,items in ver.items():
+        try:
+            ps=pred[pid]
+            if not ps or len(ps)!=len(items):continue
+            key=ps[0][0]; day=date.fromisoformat(ps[0][1])
+            if day>=at.date():continue
+            pt={existing_analysis_time(q[7]) for q in ps}
+            if len(pt)!=1:continue
+            when=next(iter(pt))
+            by_num={int(q[8]):q for q in ps}
+            if len(by_num)!=len(ps):continue
+            seen=set(); outcomes={}; hashes=set()
+            for q,d in items:
+                n=int(q[3]); old=by_num[n]
+                if n in seen or q[0]!=key or q[1]!=old[1] or normalize("NFKC",q[4]).strip()!=normalize("NFKC",old[9]).strip() or (q[5] or "")!=(old[10] or ""):
+                    raise ValueError("feedback identity mismatch")
+                if not when<stamp(q[15])<=at:raise ValueError("feedback time mismatch")
+                seen.add(n); outcomes[n]=str(q[6]); hashes.add(d["result_sha256"])
+            if len(hashes)!=1 or set(by_num)!=seen:continue
+            axes={name:[n for n,q in by_num.items() if q[10]==name] for name in ("◎","○")}
+            if any(len(v)!=1 for v in axes.values()):continue
+            a,b=axes["◎"][0],axes["○"][0]
+            if not outcomes[a].isdigit() or not outcomes[b].isdigit():continue
+            rank_a,rank_b=int(outcomes[a]),int(outcomes[b])
+            record={"race_id":key,"race_date":day.isoformat(),"domain":"NAR" if key.startswith("NAR|") else "JRA",
+                    "prediction_id":pid,"original_analysis_at":when.isoformat(),"result_sha256":next(iter(hashes)),
+                    "verified_runner_rows":len(items),"axis_ranks":[rank_a,rank_b],
+                    "both_axes_podium":rank_a<=3 and rank_b<=3,
+                    "marked_podium":sum(outcomes[n] in ("1","2","3") for n,q in by_num.items() if q[10]),
+                    "method":"recorded marks only; no reranking or causal diagnosis"}
+            versions.append(record)
+            if key not in latest or (record["original_analysis_at"],pid)>(latest[key]["original_analysis_at"],latest[key]["prediction_id"]):
+                latest[key]=record
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError):continue
+    races=sorted(latest.values(),key=lambda d:(d["race_date"],d["race_id"]))
+    if not races:return [],{}
+    domains={}
+    for domain in ("JRA","NAR","ALL"):
+        subset=[d for d in races if domain=="ALL" or d["domain"]==domain]
+        domains[domain]={"races":len(subset),"both_axes_podium":sum(d["both_axes_podium"] for d in subset),
+            "axis_misses":sum(sum(r>3 for r in d["axis_ranks"]) for d in subset)}
+    period=races[0]["race_date"]+"/"+races[-1]["race_date"]
+    body={"schema":LEARNING_SCHEMA,"kind":"operational_feedback","source_window":period,
+          "latest_per_race":races,"all_verified_versions":sorted(versions,key=lambda d:d["prediction_id"]),
+          "domain_counts":domains,"application":"AXIS_CONFIDENCE_REVIEW_ONLY_NO_SCORE_CHANGE",
+          "limits":"Existing forecasts use different methods; small sample, not causal evidence, no learned coefficient or return estimate."}
+    evidence=canonical(body)
+    rid="RI3-RESEARCH-"+hashlib.sha256(("RI3-OPS-feedback-v1|"+evidence).encode()).hexdigest()
+    n=domains["ALL"]["races"];hits=domains["ALL"]["both_axes_podium"]
+    summary=f"保存済み結果検証の軸2頭同時3着内{hits}/{n}R（異なる予想方式・少数例）"
+    row=[rid,at.isoformat(),"","運用学習・保存済み予想の結果フィードバック",
+         "同一競走の最新保存版のみを母数とする",evidence,summary,
+         "軸信頼度を再確認。根拠なしの固定加点・順位変更は行わない",source_url,period,
+         f"{n}R／{len(versions)}版","次回予想の信頼度判断に使用",rid]
+    return [row],{"id":rid,"summary":summary,"races":n,"versions":len(versions),"end":races[-1]["race_date"],"domain_counts":domains}
+
 def run_operations(adapter, at):
     """Read private saved models and official ledgers. Save once, then separate readback."""
     at=stamp(at)
@@ -209,12 +290,6 @@ def run_operations(adapter, at):
     new=[]; checked=[]
     forecast_ids=[]
     validation_ids=[]
-    for key,score in scored.items():
-        r,names,meta,post=metadata[key]
-        rows=make_predictions(r,names,meta,score,at,post)
-        if rows:
-            new.extend(rows);forecast_ids.append(key)
-        else:counts["no_forecast"]+=1
     verified_versions=[]
     for key,r in finals.items():
         groups=defaultdict(list)
@@ -234,13 +309,32 @@ def run_operations(adapter, at):
                 else:counts["verification_pending"]+=1
             except (ValueError,KeyError,TypeError,IndexError,AttributeError):
                 counts["verification_pending"]+=1
+    learning_receipts={}; learning={}; applied_ids=[]
     with adapter.writer_context():
-        if new:adapter.append_operation(PRED,"A:S",new)
         if checked:adapter.append_operation(VAL,"A:P",checked)
+        # Newly reconciled rows have already been independently reread.
+        learning_rows,learning=feedback_rows(predictions[1:],validations[1:]+checked,at,
+            "https://docs.google.com/spreadsheets/d/"+__import__("os").environ["JRA_SHEET_ID"]+"/edit")
+        if learning_rows:
+            first=[True]
+            def read_learning():
+                if first.pop() if first else False:return history
+                return read("研究・改善履歴","M",RESEARCH_HEADER)
+            learning_receipts=save_research_records(learning_rows,read_learning,adapter.append_raw,append_rows=adapter.append_raw_rows)
+        for key,score in scored.items():
+            r,names,meta,post=metadata[key]
+            applicable=learning if learning and learning["end"]<r[1] and learning["id"] in learning_receipts else None
+            rows=make_predictions(r,names,meta,score,at,post,applicable)
+            if rows:
+                new.extend(rows);forecast_ids.append(key)
+                if applicable:applied_ids.append(key)
+            else:counts["no_forecast"]+=1
+        if new:adapter.append_operation(PRED,"A:S",new)
     result={"stage":"operations_saved_and_reread","forecast_races":len(forecast_ids),"forecast_runners":len(new),
         "verification_races":len(set(validation_ids)),"verification_versions":len(verified_versions),"verification_runners":len(checked),
         "forecast_race_ids":forecast_ids,"verification_race_ids":sorted(set(validation_ids)),"verified_prediction_ids":verified_versions,"counts":dict(counts),
-        "saved_model_reused":bool(new),"delivery":"PRIVATE_SHEET_SAVED_AUTOMATION_NOTIFICATION_SEPARATE"}
+        "saved_model_reused":bool(new),"learning_receipts":learning_receipts,"learning_feedback":learning,
+        "learning_applied_race_ids":applied_ids,"learning_applied_races":len(applied_ids),"delivery":"PRIVATE_SHEET_SAVED_AUTOMATION_NOTIFICATION_SEPARATE"}
     adapter.record_progress(result,verify=True)
     return result
 
@@ -257,5 +351,7 @@ def self_test():
     for q in prior:
         q[12]="old rationale";q[16]="RI3-PRED-SYNTHETIC-V1／prior"
     assert existing_prediction_id(prior[0])=="RI3-PRED-SYNTHETIC-V1"
+    applied=make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"),{"id":"synthetic-learning","summary":"test feedback"})
+    assert json.loads(applied[0][12])["learning_record_id"]=="synthetic-learning" and "過去の軸評価結果" in applied[0][16]
     model["scores"][2]=model["scores"][1]
     assert make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"))[0][14]==""
