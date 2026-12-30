@@ -216,3 +216,11 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 
 - 2026-10-31-TOKYO-11: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604101120261031%2F61
 - 2026-10-31-TOKYO-12: https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604101220261031%2F16
+
+2026-12-30 JST: owner-directed actual intake, unrecorded October 25 Tokyo 9–12 and Kyoto 12 official verified URLs. Request only.
+
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090920261025%2F6D
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604091020261025%2F62
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604091120261025%2F17
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604091220261025%2FCC
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604091220261025%2FAA
