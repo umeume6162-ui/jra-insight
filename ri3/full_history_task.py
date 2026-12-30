@@ -7,6 +7,7 @@ from full_history_reader import (
 )
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
+from full_history_journal import HEADER as JOURNAL_HEADER, outcome_records
 from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, score_saved_cards, prediction_handoff, stamp, date
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
@@ -180,6 +181,16 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 extra, statuses=later
                 rows.extend(extra)
                 report("later_period_research_prepared", later_period_status=statuses, candidate_count=len(rows))
+        if context is not None and MODEL_FACTOR in selected:
+            journal = auxiliary("read_candidate_journal",lambda:source("RI3研究実行管理",JOURNAL_HEADER))
+            if journal is not None:
+                review = auxiliary("candidate_outcome_research",lambda:outcome_records(journal,data,
+                    observed_at=observed_at,source_url=source_url))
+                if review is not None:
+                    extra, status = review
+                    rows.extend(extra)
+                    report("candidate_outcome_research_prepared",candidate_outcome_status=status,
+                           candidate_count=len(rows))
         receipts = {}
         if context is None:
             # History/corrections must be established before independent
@@ -215,6 +226,8 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
 def self_test():
     from full_history_model import self_test as model_self_test
     model_self_test()
+    from full_history_journal import self_test as journal_self_test
+    journal_self_test()
     from contextlib import contextmanager
     from unittest.mock import patch
     from urllib.parse import unquote
