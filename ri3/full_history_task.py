@@ -8,7 +8,7 @@ from full_history_reader import (
 from jra_research_reuse import build_am_research_context
 from full_history_incremental import make_holdouts
 from full_history_journal import HEADER as JOURNAL_HEADER, outcome_records
-from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, score_saved_cards, prediction_handoff, stamp, date
+from full_history_model import NAME as MODEL_FACTOR, model_records, nar_model_records, card_form_ablation, score_saved_cards, prediction_handoff, stamp, date
 from jra_research_prospective import (
     build_verification_queue, PREDICTION_HEADER, VALIDATION_HEADER,
 )
@@ -141,6 +141,13 @@ def run_private_research(*, get, batch_get=None, record_progress, clock,
                 rows.extend(nar_rows)
                 factor_counts[MODEL_FACTOR]+=len(nar_rows)
                 report("nar_model_replay_prepared",nar_model_status=nar_status,
+                       candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
+            form_result=auxiliary("card_form_ablation",lambda:card_form_ablation(record_view,context,observed_at=observed_at,source_url=source_url))
+            if form_result is not None:
+                form_rows,form_status=form_result
+                rows.extend(form_rows)
+                factor_counts[MODEL_FACTOR]=factor_counts.get(MODEL_FACTOR,0)+len(form_rows)
+                report("card_form_ablation_prepared",form_status=form_status,
                        candidate_count=len(rows),factor_candidate_counts=dict(factor_counts))
         # Reuse previously saved models on future cards; never use current outcomes.
         card_scores={}

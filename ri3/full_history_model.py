@@ -363,6 +363,84 @@ def nar_model_records(records,context,*,observed_at,source_url):
         "candidate_races":candidate["training_races"] if candidate else 0,
         "candidate_runners":candidate["training_runners"] if candidate else 0,"test_metrics":metrics}
 
+
+def card_form_ablation(records, context, *, observed_at, source_url):
+    """Same observed pool, date-disjoint retrospective incremental value.
+    No coefficient is emitted as a live candidate; receipt timing is not assumed.
+    """
+    from collections import defaultdict
+    from full_history_metrics import card_rate_labels
+    factors=("card_career_band","card_course_band","card_distance_band")
+    grouped=defaultdict(list)
+    for r in records.values():
+        grouped[(r["domain"],r["race_id"])].append(r)
+    available=Counter()
+    exclusions=Counter()
+    pairs=[]
+    for (domain,key),rs in sorted(grouped.items()):
+        features={}; ranks={}; hashes=set()
+        ranked=sum(r.get("finish") is not None for r in rs)
+        for r in rs:
+            labels=card_rate_labels(r)
+            for f in factors:
+                if f in labels: available[domain+"_"+f]+=1
+            if r.get("finish") is None or not all(f in labels for f in factors):continue
+            n=r["number"]
+            features[n]={"observed":1.0,**{f+"="+labels[f]:1.0 for f in factors}}
+            ranks[n]=r["finish"]
+            link=r.get("received_retrospective") or r.get("jra_card_same_race_retrospective") or r.get("jra_card_retrospective") or {}
+            hashes.update(str(x) for x in (r.get("source_hash"),link.get("source_hash")) if x)
+        if len(features)<3 or 1 not in ranks.values() or len(features)!=ranked:
+            exclusions[domain+"_NO_COMPLETE_RANKED_FIELD"]+=1
+            continue
+        try: day=date.fromisoformat(rs[0]["date"])
+        except (ValueError,TypeError,KeyError):
+            exclusions[domain+"_INVALID_DATE"]+=1
+            continue
+        pairs.append({"key":key,"domain":domain,"day":day,"features":features,"outcomes":ranks,
+            "baseline":{n:0.0 for n in features},"hashes":sorted(hashes)})
+    pairs.sort(key=lambda p:(p["day"],p["key"]))
+    days=sorted({p["day"] for p in pairs})
+    coverage={"available":dict(available),"exclusions":dict(exclusions),"eligible_races":len(pairs),
+        "eligible_runners":sum(len(p["features"]) for p in pairs),
+        "eligible_by_domain":dict(Counter(p["domain"] for p in pairs))}
+    if len(days)<2:return [],{**coverage,"state":"INSUFFICIENT_DATES"}
+    refs={}
+    for f in (*factors,"card_course_distance_band"):
+        b=baseline_for(context,f,date.max)
+        if b:
+            _,digest,groups,count,period=b
+            refs[f]={"source_window":period,"source_sha256":digest,
+                "record_ids":sorted({rid for rid,_ in groups.values()}),"partitions":count,
+                "use":"FEATURE_DEFINITION_ONLY_NO_FULL_WINDOW_OUTCOME_RATES"}
+    cutoff=days[len(days)//2]
+    train=[p for p in pairs if p["day"]<cutoff]
+    test=[p for p in pairs if p["day"]>=cutoff]
+    def career(p):
+        return {**p,"features":{n:{k:v for k,v in x.items() if k=="observed" or k.startswith(factors[0]+"=")}
+                                for n,x in p["features"].items()}}
+    base=fit([career(p) for p in train])
+    extended=fit(train)
+    if not base or not extended:return [],{**coverage,"state":"NO_TRAINING_LABELS"}
+    same_test=[{**p,"baseline":scores(base,career(p)["features"])} for p in test]
+    # The explicit constant preserves scoreability on unseen categorical levels.
+    metrics=evaluate(extended,same_test)
+    base_metrics=evaluate(base,[career(p) for p in test])
+    period=days[0].isoformat()+"/"+days[-1].isoformat()
+    detail={"schema":"ri3.common-card-form-ablation.v1","kind":"retrospective_feature_ablation",
+        "source_sha256":hashlib.sha256(canonical([[p["key"],p["hashes"],p["features"],p["outcomes"]] for p in pairs]).encode()).hexdigest(),
+        "source_window":period,"training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
+        "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],
+        "coverage":coverage,"references":refs,"baseline":"career band only","extended":"career + venue + venue-distance bands",
+        "train_races":len(train),"train_runners":sum(len(p["features"]) for p in train),
+        "base_test":base_metrics,"extended_test":metrics,"prediction_authorized":False,
+        "fixed_weight_authorized":False,"actual_prediction_reuse":False,
+        "method":"Date-disjoint held-out retrospective comparison; exact same ranked field; source card bands only, no outcome inputs; no result CSV cumulative fields; outcome is target only. Shared learner; missing factors excluded, no inferred counts. Timing of receipt not proved; no historical forecast claim. Held-out sample uncertainty and condition dependence remain."}
+    row=record(detail,"出走情報・通算対競馬場距離適性の時系列増分検証",observed_at,source_url,period,
+        f"学習{len(train)}R／検証{len(test)}R")
+    return [row],{**coverage,"state":"REPLAYED","training_races":len(train),"test_races":len(test),
+        "reference_families":len(refs),"base_test":base_metrics,"extended_test":metrics}
+
 def restore_candidate(rows, validation_id):
     """Restore a saved research candidate, not a live forecast authorization."""
     from math import isfinite
@@ -474,6 +552,16 @@ def standard_ticket_candidates(marks):
             "trifecta":[p for n in others[:3] for p in permutations((a,b,n))]}
 
 def self_test():
+    synthetic={}
+    for day in ("2026-01-01","2026-01-02"):
+        for n in range(1,5):
+            card={"全成績":"1-1-1-1","当競馬場成績":"1-1-1-0" if n<=3 else "0-0-0-3","うち当距離成績":"1-1-1-0" if n<=3 else "0-0-0-3"}
+            synthetic[(day,n)]={"domain":"NAR","race_id":day,"date":day,"number":n,"finish":n,
+                "received_retrospective":{"usage":"RETROSPECTIVE_OWNER_RECEIPT_ONLY","prediction_authorized":False,"raw":card}}
+    form_rows,form_status=card_form_ablation(synthetic,{},observed_at="2026-01-03T00:00:00+09:00",source_url="")
+    assert len(form_rows)==1 and form_status["training_races"]==form_status["test_races"]==1
+    assert form_status["extended_test"]["common_scored"]==4
+    assert not json.loads(form_rows[0][5])["prediction_authorized"]
     tickets=standard_ticket_candidates([1,2,3,4,5,6])
     assert len(set(tickets['trio']))==4 and len(set(tickets['trifecta']))==18
     assert all(1 in t and 2 in t for t in tickets['trifecta'])
