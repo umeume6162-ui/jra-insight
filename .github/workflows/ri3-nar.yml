@@ -103,7 +103,10 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_NAR_BULLETIN_MODE: ${{ contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') && 'accept-kasamatsu' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]') && 'accept-kanazawa' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') && 'accept-funabashi' || 'accept' }}
-        run: python ri3/nar/bulletin.py "$RI3_NAR_BULLETIN_MODE"
+        run: |
+          set -o pipefail
+          python ri3/nar/bulletin.py "$RI3_NAR_BULLETIN_MODE" | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
 
   bulletin-probe:
     needs: test
@@ -245,7 +248,10 @@ jobs:
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
           RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
           RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
-        run: python ri3/nar/owner_archive.py
+        run: |
+          set -o pipefail
+          python ri3/nar/owner_archive.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
 
   owner-prerace-receipt:
     needs: test
@@ -305,5 +311,8 @@ jobs:
           RI3_NAR_DRIVE_FILE_ID: ${{ secrets.RI3_NAR_DRIVE_FILE_ID }}
           RI3_NAR_ARCHIVE_SHA256: ${{ secrets.RI3_NAR_ARCHIVE_SHA256 }}
           RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
-        run: python ri3/nar/accept_owner_prerace.py
+        run: |
+          set -o pipefail
+          python ri3/nar/accept_owner_prerace.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
 
