@@ -105,8 +105,12 @@ jobs:
           RI3_NAR_BULLETIN_MODE: ${{ contains(github.event.head_commit.message, '[ri3-nar-accept-20261202-23]') && 'accept-kasamatsu' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261211-22]') && 'accept-kanazawa' || contains(github.event.head_commit.message, '[ri3-nar-accept-20261207-19]') && 'accept-funabashi' || 'accept' }}
         run: |
           set -o pipefail
-          python ri3/nar/bulletin.py "$RI3_NAR_BULLETIN_MODE" | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
-          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          intake_status=0
+          python ri3/nar/bulletin.py "$RI3_NAR_BULLETIN_MODE" | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || intake_status=$?
+          handoff_status=0
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || handoff_status=$?
+          if [ "$intake_status" -ne 0 ]; then exit "$intake_status"; fi
+          exit "$handoff_status"
 
   bulletin-probe:
     needs: test
@@ -250,8 +254,12 @@ jobs:
           RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -o pipefail
-          python ri3/nar/owner_archive.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
-          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          intake_status=0
+          python ri3/nar/owner_archive.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || intake_status=$?
+          handoff_status=0
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || handoff_status=$?
+          if [ "$intake_status" -ne 0 ]; then exit "$intake_status"; fi
+          exit "$handoff_status"
 
   owner-prerace-receipt:
     needs: test
@@ -313,6 +321,10 @@ jobs:
           RI3_NAR_REQUEST_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -o pipefail
-          python ri3/nar/accept_owner_prerace.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
-          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          intake_status=0
+          python ri3/nar/accept_owner_prerace.py | tee "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || intake_status=$?
+          handoff_status=0
+          python ri3/full_history_production.py after-intake NAR "$RUNNER_TEMP/ri3-intake-receipt.jsonl" || handoff_status=$?
+          if [ "$intake_status" -ne 0 ]; then exit "$intake_status"; fi
+          exit "$handoff_status"
 
