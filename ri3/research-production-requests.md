@@ -46,3 +46,5 @@
 2026-12-30: verify saved candidate evidence to later official results via existing private daily process after PR 303.
 
 2026-12-30: execute full-history trainer and jockey condition research using all eligible result records and saved reference profiles.
+
+2026-12-30: execute full-history two-run form transition research after PR 304; distinguish official-ID recorded history and explicit dated card slots.
