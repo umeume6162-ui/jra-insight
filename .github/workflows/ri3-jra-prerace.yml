@@ -146,7 +146,8 @@ jobs:
           set -o pipefail
           args=()
           if [[ "$ALLOW_SAME_DAY" == "true" ]]; then args+=(--allow-same-day); fi
-          python ri3/jra_prerace_ledger.py capture --url "$CARD_URL" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          python ri3/jra_prerace_ledger.py capture --url "$CARD_URL" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
   discovery-probe:
     needs: test
     if: >-
@@ -193,4 +194,5 @@ jobs:
           set -o pipefail
           args=()
           if [[ "$ALLOW_SAME_DAY" == "true" ]]; then args+=(--allow-same-day); fi
-          python ri3/jra_prerace_ledger.py scheduled "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          python ri3/jra_prerace_ledger.py scheduled "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
