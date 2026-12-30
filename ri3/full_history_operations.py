@@ -57,13 +57,16 @@ def make_predictions(row,names,meta,scored,at,post,learning=None):
     if applied:
         decision+="／過去の軸評価結果を信頼度判断へ反映"
     ticket_text=canonical(tickets) if tickets else ""
+    explanations=scored.get("evaluation_explanations",{})
     body={"schema":SCHEMA,"race_id":row[0],"card_sha256":row[8],"research_ids":scored["research_ids"],
           "frozen_at":at.isoformat(),"scheduled_post":post.isoformat(),"scores":values,"marks":marks,"learning_record_id":applied}
+    if explanations:body["evaluation_explanations"]=explanations
     pid="RI3-PRED-"+hashlib.sha256(canonical(body).encode()).hexdigest()
     result=[]
     for n in sorted(names):
         evidence=canonical({"schema":SCHEMA,"prediction_id":pid,"card_sha256":row[8],
             "research_ids":scored["research_ids"],"score":values[n],"matched_features":scored["matched_features"][n],
+            "evaluation_explanation":explanations.get(n),
             "scheduled_post":post.isoformat(),"rank_ties_use_number_for_display_only":True,
             "learning_record_id":applied,"learning_application":"AXIS_CONFIDENCE_REVIEW_ONLY_NO_SCORE_CHANGE" if applied else None})
         result.append([row[0],row[1],meta[0],str(row[3]),meta[1],meta[2],meta[3],at.isoformat(),
@@ -99,7 +102,12 @@ def make_validation(preds,row,at):
         correct="印あり・3着以内" if mark and podium else ""
         wrong="無印で3着以内" if not mark and podium else "軸印で3着外" if mark in ("◎","○") and not podium and pos.isdigit() else ""
         improve="未評価の近走・展開・状態を次回比較。因果は未確定" if wrong else ""
-        notes=canonical({"schema":SCHEMA,"prediction_id":pid,"research_ids":d["research_ids"],"score":d["score"],"result_sha256":row[8]})
+        detail={"schema":SCHEMA,"prediction_id":pid,"research_ids":d["research_ids"],"score":d["score"],"result_sha256":row[8]}
+        if d.get("evaluation_explanation"):
+            detail["frozen_evaluation_explanation"]=d["evaluation_explanation"]
+            if pos.isdigit() and d["score"] is not None:detail["podium_residual"]=round(int(podium)-d["score"],10)
+            if wrong:improve="保存済み評価寄与と実着順を比較。未評価項目も確認し、因果は断定しない"
+        notes=canonical(detail)
         h=raw[n]
         output.append([key,row[1],q[4],str(n),q[9],mark,pos,str(h.get("4角","")),str(h.get("上がり3F","")),
             "展開は未評価",correct,wrong,notes,improve,row[5],at.isoformat()])
@@ -222,6 +230,21 @@ def feedback_rows(predictions, validations, at, source_url):
                     "both_axes_podium":rank_a<=3 and rank_b<=3,
                     "marked_podium":sum(outcomes[n] in ("1","2","3") for n,q in by_num.items() if q[10]),
                     "method":"recorded marks only; no reranking or causal diagnosis"}
+            # Only use the actual frozen factor evidence reproduced in validation.
+            # Count associations by the sign of the fitted contribution, not causal effects.
+            factor_outcomes=defaultdict(lambda:{"runners":0,"podium":0})
+            for q,d in items:
+                n=int(q[3]); old=by_num[n]
+                if not outcomes[n].isdigit() or not d.get("frozen_evaluation_explanation"):continue
+                try:
+                    frozen=json.loads(old[12]).get("evaluation_explanation")
+                    if frozen!=d["frozen_evaluation_explanation"] or frozen.get("schema")!="ri3.model-factor-evidence.v1":continue
+                    for family,value in frozen["factor_logit"].items():
+                        if type(value) not in (int,float) or not __import__("math").isfinite(value) or not value:continue
+                        group=f"{family}|{'positive' if value>0 else 'negative'}"
+                        stat=factor_outcomes[group];stat["runners"]+=1;stat["podium"]+=int(int(outcomes[n])<=3)
+                except (ValueError,KeyError,TypeError,AttributeError):continue
+            if factor_outcomes:record["factor_outcomes"]=dict(factor_outcomes)
             versions.append(record)
             if key not in latest or (record["original_analysis_at"],pid)>(latest[key]["original_analysis_at"],latest[key]["prediction_id"]):
                 latest[key]=record
@@ -235,9 +258,17 @@ def feedback_rows(predictions, validations, at, source_url):
             "axis_misses":sum(sum(r>3 for r in d["axis_ranks"]) for d in subset)}
     period=races[0]["race_date"]+"/"+races[-1]["race_date"]
     body={"schema":LEARNING_SCHEMA,"kind":"operational_feedback","source_window":period,
-          "latest_per_race":races,"all_verified_versions":sorted(versions,key=lambda d:d["prediction_id"]),
+          "latest_per_race":[{k:v for k,v in d.items() if k!="factor_outcomes"} for d in races],
+          "all_verified_versions":[{k:v for k,v in d.items() if k!="factor_outcomes"} for d in sorted(versions,key=lambda d:d["prediction_id"])],
           "domain_counts":domains,"application":"AXIS_CONFIDENCE_REVIEW_ONLY_NO_SCORE_CHANGE",
           "limits":"Existing forecasts use different methods; small sample, not causal evidence, no learned coefficient or return estimate."}
+    factor_totals=defaultdict(lambda:{"runners":0,"podium":0})
+    for race in races:
+        for family,stat in race.get("factor_outcomes",{}).items():
+            for metric in ("runners","podium"):factor_totals[family][metric]+=stat[metric]
+    if factor_totals:
+        body["factor_association_counts"]=dict(factor_totals)
+        body["factor_association_limits"]="Descriptive frozen contribution sign vs later podium, latest race version only; not causal or a coefficient update."
     evidence=canonical(body)
     rid="RI3-RESEARCH-"+hashlib.sha256(("RI3-OPS-feedback-v1|"+evidence).encode()).hexdigest()
     n=domains["ALL"]["races"];hits=domains["ALL"]["both_axes_podium"]
@@ -268,11 +299,12 @@ def requires_forecast_revision(existing, proposed):
                 d=json.loads(q[12])
                 n=int(q[8])
                 if n in result:raise ValueError("duplicate runner")
-                result[n]=(q[9],q[10],d["card_sha256"],tuple(d["research_ids"]),d["score"],d.get("learning_record_id"))
+                result[n]=(q[9],q[10],d["card_sha256"],tuple(d["research_ids"]),d["score"],d.get("evaluation_explanation"),d.get("learning_record_id"))
             return result
         old=signature(latest); new=signature(proposed)
         if set(old)!=set(new) or any(old[n][0]!=new[n][0] for n in old):return False
         if any(old[n][-1] and not new[n][-1] for n in old):return False
+        if any(old[n][-2] and not new[n][-2] for n in old):return False
         return old!=new
     except (ValueError,KeyError,TypeError,IndexError,AttributeError):return False
 
@@ -392,5 +424,16 @@ def self_test():
     later=[q[:] for q in applied]
     for q in later:q[7]="2026-01-01T13:00:00+09:00"
     assert not requires_forecast_revision(rows+later,applied)
+    model["evaluation_explanations"]={n:{"schema":"ri3.model-factor-evidence.v1","factor_logit":{"frame":0.1},"bias_logit":0.0,"score":model["scores"][n]} for n in names}
+    explained=make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"),{"id":"synthetic-learning","summary":"test feedback"})
+    assert requires_forecast_revision(applied,explained) and not requires_forecast_revision(explained,explained)
+    assert not requires_forecast_revision(explained,applied)
+    payload=canonical({"race_id":row[0],"runners":[{"horse_number":str(n),"horse_name":name,"csv":{"着順":str(n)}} for n,name in names.items()]})
+    final=row[:];final[6]="2026-01-02T12:10:00+09:00";final[7]=payload;final[8]=hashlib.sha256(payload.encode()).hexdigest()
+    validation=make_validation(explained,final,stamp("2026-01-02T13:00:00+09:00"))
+    assert len(validation)==5 and json.loads(validation[0][12])["frozen_evaluation_explanation"]["factor_logit"]=={"frame":0.1}
+    assert json.loads(validation[0][12])["podium_residual"]==0.1
+    feedback,_=feedback_rows(explained,validation,stamp("2026-01-03T12:00:00+09:00"),"")
+    assert json.loads(feedback[0][5])["factor_association_counts"]["frame|positive"]=={"runners":5,"podium":3}
     model["scores"][2]=model["scores"][1]
     assert make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"))[0][14]==""

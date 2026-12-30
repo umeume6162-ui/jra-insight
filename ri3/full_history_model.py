@@ -552,6 +552,23 @@ def restore_candidate(rows, validation_id):
         "research_ids":[validation_id]+[parts[i][0] for i in sorted(parts)],
         "prediction_authorized":False}
 
+def model_explanation(model,features,score):
+    """Exact additive log-odds decomposition, grouped by observed factor.
+    These are fitted associations, not causal explanations or calibrated certainty.
+    """
+    groups={}
+    for feature,value in features.items():
+        if feature not in model["weights"]:continue
+        name=feature.removeprefix("ext:")
+        if "|" in name:
+            context,factor=name.split("|",1)
+            family=context.split("=",1)[0]+"×"+factor.split("=",1)[0]
+        else:family=name.split("=",1)[0]
+        groups[family]=groups.get(family,0.0)+model["weights"][feature]*value
+    return {"schema":"ri3.model-factor-evidence.v1","bias_logit":model["bias"],
+            "factor_logit":{k:round(v,10) for k,v in sorted(groups.items())},
+            "score":score,"meaning":"FITTED_LOG_ODDS_ASSOCIATION_NOT_CAUSAL"}
+
 def score_saved_card(rows, validation_id, domain, card, observed, target_day):
     """Experimental pre-race feature scoring, with no result input or fixed weights."""
     model=restore_candidate(rows,validation_id)
@@ -572,7 +589,7 @@ def score_saved_card(rows, validation_id, domain, card, observed, target_day):
     else:
         raise ValueError("domain/model mismatch")
     values=scores(model,features)
-    return {"scores":values,"matched_features":{n:sum(k in model["weights"] for k in x) for n,x in features.items()},
+    return {"scores":values,"evaluation_explanations":{n:model_explanation(model,x,values[n]) for n,x in features.items()},"matched_features":{n:sum(k in model["weights"] for k in x) for n,x in features.items()},
         "research_ids":model["research_ids"],"scored_runners":sum(v is not None for v in values.values()),
         "declared_runners":len(features),"prediction_authorized":False,
         "usage":"EXPERIMENTAL_CARD_SCORE_NOT_FORMAL_FORECAST"}
@@ -647,6 +664,9 @@ def self_test():
     result=score_saved_card([vn,cn],vn[0],"NAR",card,datetime.fromisoformat("2026-01-04T00:00:00+09:00"),date(2026,1,4))
     assert result["scores"][1]>0.5 and result["scores"][2] is None
     assert result["scored_runners"]==1 and not result["prediction_authorized"]
+    ex=result["evaluation_explanations"][1]
+    assert ex["factor_logit"]=={"sex":1.0} and round(sigmoid(ex["bias_logit"]+sum(ex["factor_logit"].values())),10)==result["scores"][1]
+    assert result["evaluation_explanations"][2]["factor_logit"]=={}
     batch=score_saved_cards([vn,cn],[("NAR","future",date(2026,1,4),card),("NAR","past",date(2026,1,2),card)],datetime.fromisoformat("2026-01-04T00:00:00+09:00"))
     assert batch["future"]["state"]=="SCORED" and batch["past"]["state"]=="NO_ELIGIBLE_MODEL"
 
