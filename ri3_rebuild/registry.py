@@ -16,6 +16,10 @@ PREFIX="RI3-REBUILD-MODEL-"
 CHUNK=16000
 
 class Registry:
+    stage=STAGE
+    prefix=PREFIX
+    schema="ri3.rebuild.retrospective.v1"
+    usage="RETROSPECTIVE_ONLY_NOT_PROSPECTIVE_VALIDATION"
     def __init__(self, reader):
         self.reader=reader
         self.base=reader.base+"/values/"
@@ -42,7 +46,7 @@ class Registry:
     def index(self):
         groups=defaultdict(list)
         for n,row in enumerate(self.read("A:C"),1):
-            if len(row)>=3 and row[2]==STAGE and row[0].startswith(PREFIX):
+            if len(row)>=3 and row[2]==self.stage and row[0].startswith(self.prefix):
                 groups[row[0]].append(n)
         return groups
     def restore(self, key, positions):
@@ -52,7 +56,7 @@ class Registry:
             rows=self.read(f"A{n}:E{n}")
             if len(rows)!=1 or len(rows[0])!=5: raise ValueError("missing checkpoint chunk")
             row=rows[0]; part=json.loads(row[4])
-            if row[0]!=key or row[2]!=STAGE or part["sha"]!=key[len(PREFIX):]:
+            if row[0]!=key or row[2]!=self.stage or part["sha"]!=key[len(self.prefix):]:
                 raise ValueError("checkpoint identity")
             i=part["part"]; count=part["total"]
             if total is None: total=count
@@ -62,7 +66,7 @@ class Registry:
         if not total or len(pieces)!=total: raise ValueError("incomplete checkpoint")
         raw=zlib.decompress(base64.b64decode("".join(pieces[i] for i in range(1,total+1)),validate=True)).decode()
         doc=json.loads(raw)
-        if digest(raw)!=key[len(PREFIX):] or canonical(doc)!=raw or doc.get("schema")!="ri3.rebuild.retrospective.v1" or doc.get("usage")!="RETROSPECTIVE_ONLY_NOT_PROSPECTIVE_VALIDATION":
+        if digest(raw)!=key[len(self.prefix):] or canonical(doc)!=raw or doc.get("schema")!=self.schema or doc.get("usage")!=self.usage:
             raise ValueError("checkpoint integrity")
         return doc
     def latest(self):
@@ -71,7 +75,7 @@ class Registry:
         key=max(groups,key=lambda k:max(groups[k]))
         return self.restore(key,groups[key])
     def save(self, document):
-        raw=canonical(document); sha=digest(raw); key=PREFIX+sha
+        raw=canonical(document); sha=digest(raw); key=self.prefix+sha
         groups=self.index()
         if key in groups:
             if self.restore(key,groups[key])!=document: raise ValueError("checkpoint collision")
@@ -79,7 +83,7 @@ class Registry:
         encoded=base64.b64encode(zlib.compress(raw.encode(),level=9)).decode()
         pieces=[encoded[i:i+CHUNK] for i in range(0,len(encoded),CHUNK)]
         stamp=datetime.now(timezone.utc).isoformat()
-        values=[[key,stamp,STAGE,f"{i}/{len(pieces)}",canonical({"sha":sha,"part":i,"total":len(pieces),"data":p})]
+        values=[[key,stamp,self.stage,f"{i}/{len(pieces)}",canonical({"sha":sha,"part":i,"total":len(pieces),"data":p})]
                 for i,p in enumerate(pieces,1)]
         # No POST retry: on response loss independently read before any future attempt.
         try:
@@ -93,3 +97,9 @@ class Registry:
         if key not in groups or self.restore(key,groups[key])!=document:
             raise RuntimeError("checkpoint write not verified")
         return "CHECKPOINT_SAVED_READBACK_VERIFIED"
+
+class CardRegistry(Registry):
+    stage="rebuild_card_model_v1"
+    prefix="RI3-REBUILD-CARD-"
+    schema="ri3.rebuild.card.v1"
+    usage="CARD_ONLY_HISTORICAL_BACKTEST_NOT_LIVE_APPROVAL"
