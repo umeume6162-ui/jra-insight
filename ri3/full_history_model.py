@@ -116,9 +116,25 @@ def scores(model,features):
     return {n:round(sigmoid(model["bias"]+sum(w[k]*v for k,v in x.items() if k in w)),10)
             if any(k in w for k in x) else None for n,x in features.items()}
 
+def joint_podium(scores, outcomes):
+    """Expected joint podium hit under uniform selection among cutoff ties."""
+    pool = {n:v for n,v in scores.items() if v is not None}
+    if len(pool)<2 or any(outcomes.get(n) is None for n in pool):
+        return None
+    cutoff=sorted(pool.values(),reverse=True)[1]
+    fixed=[n for n,v in pool.items() if v>cutoff]
+    tied=[n for n,v in pool.items() if v==cutoff]
+    need=2-len(fixed)
+    from math import comb
+    good=sum(outcomes[n]<=3 for n in tied)
+    if any(outcomes[n]>3 for n in fixed) or good<need:
+        return Fraction(0)
+    return Fraction(comb(good,need),comb(len(tied),need))
+
 def evaluate(model,pairs):
     stat={"races":len(pairs),"declared":0,"model_scored":0,"baseline_scored":0,
           "common_scored":0,"model_full_field_races":0,"model_brier_n":0,"model_brier":None}
+    joint={"races":0,"learned":Fraction(0),"baseline":Fraction(0)}
     brier=0.0
     comparison={str(k):{"races":0,"learned_winner":Fraction(0),"baseline_winner":Fraction(0),
         "learned_podium":Fraction(0),"baseline_podium":Fraction(0),"better":0,"tied":0,"worse":0}
@@ -127,6 +143,12 @@ def evaluate(model,pairs):
     for p in pairs:
         pred=scores(model,p["features"]); base=p["baseline"]
         common={n for n in pred if pred[n] is not None and base[n] is not None}
+        ja=joint_podium({n:pred[n] for n in common},p["outcomes"])
+        jb=joint_podium({n:base[n] for n in common},p["outcomes"])
+        if ja is not None and jb is not None:
+            joint["races"]+=1
+            joint["learned"]+=ja
+            joint["baseline"]+=jb
         stat["declared"]+=len(pred)
         stat["model_scored"]+=sum(v is not None for v in pred.values())
         stat["baseline_scored"]+=sum(v is not None for v in base.values())
@@ -152,7 +174,7 @@ def evaluate(model,pairs):
             v["better" if delta>0 else "worse" if delta<0 else "tied"]+=1
     if stat["model_brier_n"]:stat["model_brier"]=round(brier/stat["model_brier_n"],6)
     def clean(d):return {k:{n:round(float(v),7) if isinstance(v,Fraction) else v for n,v in x.items()} for k,x in d.items()}
-    return {**stat,"paired_common_pool":clean(comparison),"all_model_pool":clean(all_model)}
+    return {**stat,"joint_podium_common_pool":clean({"2":joint})["2"],"paired_common_pool":clean(comparison),"all_model_pool":clean(all_model)}
 
 def reference_sets(context):
     """Use complete content-addressed research as feature-definition references only.
@@ -341,6 +363,9 @@ def nar_model_records(records,context,*,observed_at,source_url):
         "candidate_runners":candidate["training_runners"] if candidate else 0,"test_metrics":metrics}
 
 def self_test():
+    assert joint_podium({1:1,2:1,3:1},{1:1,2:2,3:4}) == Fraction(1,3)
+    assert joint_podium({1:2,2:1,3:1},{1:1,2:2,3:4}) == Fraction(1,2)
+    assert joint_podium({1:2,2:1},{1:1,2:None}) is None
     assert nar_features({"齢":"4","父馬名":"TEST","着順":"1","全成績":"4-0-0-0","人気":"1"},{"齢":"5","性":"牡"})=={"sire=TEST":1.0,"sex=牡":1.0}
     p={"features":{1:{"x":1.0},2:{"x":0.0},3:{"new":1.0},4:{}},
        "outcomes":{1:1,2:4,3:2,4:5},"baseline":{1:Fraction(1),2:Fraction(1,4),3:Fraction(1,2),4:None}}
