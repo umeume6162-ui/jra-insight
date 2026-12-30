@@ -95,7 +95,8 @@ jobs:
           RI3_AUTO_HISTORICAL_SINCE: ${{ vars.RI3_AUTO_HISTORICAL_SINCE }}
         run: |
           set -o pipefail
-          python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY"
+          python ri3/jra_intake.py scheduled | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
   backfill:
     needs: test
     if: >-
@@ -122,7 +123,8 @@ jobs:
           RI3_BACKFILL_INTENT: ${{ github.event.head_commit.message }}
         run: |
           set -o pipefail
-          python ri3/jra_intake.py backfill | tee -a "$GITHUB_STEP_SUMMARY"
+          python ri3/jra_intake.py backfill | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
+          python ri3/full_history_production.py after-intake JRA "$RUNNER_TEMP/ri3-intake-receipt.jsonl"
   audit:
     needs: test
     if: >-
