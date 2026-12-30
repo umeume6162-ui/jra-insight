@@ -1,9 +1,10 @@
-"""Owner shadow-run entry point. Never writes to the official ledger."""
+"""Owner shadow-run entry point. Writes only private recovery checkpoints."""
 import argparse
 import json
 from .core import run_snapshot
 from .sheets import SheetsReader
-from .research import trial
+from .research import trial, evaluate_restored
+from .registry import Registry
 
 def main():
     parser=argparse.ArgumentParser()
@@ -15,8 +16,17 @@ def main():
     print(json.dumps({k:v["status"] for k,v in result.items()},sort_keys=True))
     failed=any(x["status"]!="STAGED_VERIFIED" or x["rejected"] or x["conflicts"] for x in result.values())
     try:
-        trial(args.private_db,args.run_id)
+        doc=trial(args.private_db,args.run_id)
         print("RETROSPECTIVE_MODEL_FITTED_HELDOUT_RESTORED_VERIFIED")
+        if not failed:
+            registry=Registry.from_environment()
+            previous=registry.latest()
+            if previous is not None:
+                evaluate_restored(args.private_db,args.run_id,previous)
+                print("PREVIOUS_CHECKPOINT_REAPPLIED_RETROSPECTIVELY")
+            else:
+                print("FIRST_CHECKPOINT_NO_PREVIOUS_MODEL")
+            print(registry.save(doc))
     except Exception as e:
         print("RETROSPECTIVE_MODEL_FAILED:"+type(e).__name__)
         failed=True
