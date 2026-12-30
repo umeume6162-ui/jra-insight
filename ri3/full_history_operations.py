@@ -248,6 +248,34 @@ def feedback_rows(predictions, validations, at, source_url):
          f"{n}R／{len(versions)}版","次回予想の信頼度判断に使用",rid]
     return [row],{"id":rid,"summary":summary,"races":n,"versions":len(versions),"end":races[-1]["race_date"],"domain_counts":domains}
 
+def requires_forecast_revision(existing, proposed):
+    """Append only a changed, complete operational version of a future card."""
+    if not existing:return True
+    if not proposed:return False
+    try:
+        # Legacy/manual forecasts remain untouched; only operational versions
+        # are eligible for this automated revision.
+        groups=defaultdict(list)
+        for q in existing:
+            d=json.loads(q[12])
+            if d.get("schema")!=SCHEMA:return False
+            groups[d["prediction_id"]].append(q)
+        latest=max(groups.values(),key=lambda g:stamp(g[0][7]))
+        if len(latest)!=len(proposed):return False
+        def signature(rows):
+            result={}
+            for q in rows:
+                d=json.loads(q[12])
+                n=int(q[8])
+                if n in result:raise ValueError("duplicate runner")
+                result[n]=(q[9],q[10],d["card_sha256"],tuple(d["research_ids"]),d["score"],d.get("learning_record_id"))
+            return result
+        old=signature(latest); new=signature(proposed)
+        if set(old)!=set(new) or any(old[n][0]!=new[n][0] for n in old):return False
+        if any(old[n][-1] and not new[n][-1] for n in old):return False
+        return old!=new
+    except (ValueError,KeyError,TypeError,IndexError,AttributeError):return False
+
 def run_operations(adapter, at):
     """Read private saved models and official ledgers. Save once, then separate readback."""
     at=stamp(at)
@@ -279,7 +307,7 @@ def run_operations(adapter, at):
         cr=read("RI3_"+domain+"_PRERACE","I")
         card_ids=Counter(r[0] for r in cr[1:] if r)
         for r in cr[1:]:
-            if not r or r[0] in existing or r[0] in result_ids or card_ids[r[0]]!=1:continue
+            if not r or r[0] in result_ids or card_ids[r[0]]!=1:continue
             if r[1]<at.date().isoformat():continue
             try:c,names,meta,post=card_info(domain,r,at)
             except (ValueError,KeyError,TypeError,IndexError):
@@ -288,7 +316,7 @@ def run_operations(adapter, at):
             metadata[r[0]]=(r,names,meta,post)
     scored=score_saved_cards(history[1:],cards,at)
     new=[]; checked=[]
-    forecast_ids=[]
+    forecast_ids=[]; revision_ids=[]
     validation_ids=[]
     verified_versions=[]
     for key,r in finals.items():
@@ -325,14 +353,16 @@ def run_operations(adapter, at):
             r,names,meta,post=metadata[key]
             applicable=learning if learning and learning["end"]<r[1] and learning["id"] in learning_receipts else None
             rows=make_predictions(r,names,meta,score,at,post,applicable)
-            if rows:
+            if rows and requires_forecast_revision(existing.get(key,[]),rows):
                 new.extend(rows);forecast_ids.append(key)
+                if key in existing:revision_ids.append(key)
                 if applicable:applied_ids.append(key)
-            else:counts["no_forecast"]+=1
+            elif not rows:counts["no_forecast"]+=1
+            else:counts["unchanged_or_ineligible_version"]+=1
         if new:adapter.append_operation(PRED,"A:S",new)
     result={"stage":"operations_saved_and_reread","forecast_races":len(forecast_ids),"forecast_runners":len(new),
         "verification_races":len(set(validation_ids)),"verification_versions":len(verified_versions),"verification_runners":len(checked),
-        "forecast_race_ids":forecast_ids,"verification_race_ids":sorted(set(validation_ids)),"verified_prediction_ids":verified_versions,"counts":dict(counts),
+        "forecast_race_ids":forecast_ids,"forecast_revision_race_ids":revision_ids,"verification_race_ids":sorted(set(validation_ids)),"verified_prediction_ids":verified_versions,"counts":dict(counts),
         "saved_model_reused":bool(new),"learning_receipts":learning_receipts,"learning_feedback":learning,
         "learning_applied_race_ids":applied_ids,"learning_applied_races":len(applied_ids),"delivery":"PRIVATE_SHEET_SAVED_AUTOMATION_NOTIFICATION_SEPARATE"}
     adapter.record_progress(result,verify=True)
@@ -353,5 +383,14 @@ def self_test():
     assert existing_prediction_id(prior[0])=="RI3-PRED-SYNTHETIC-V1"
     applied=make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"),{"id":"synthetic-learning","summary":"test feedback"})
     assert json.loads(applied[0][12])["learning_record_id"]=="synthetic-learning" and "過去の軸評価結果" in applied[0][16]
+    assert requires_forecast_revision([],rows)
+    assert requires_forecast_revision(rows,applied)
+    assert not requires_forecast_revision(rows,rows)
+    assert not requires_forecast_revision(applied,rows)
+    assert not requires_forecast_revision(prior,applied)
+    assert not requires_forecast_revision(rows[:-1],applied)
+    later=[q[:] for q in applied]
+    for q in later:q[7]="2026-01-01T13:00:00+09:00"
+    assert not requires_forecast_revision(rows+later,applied)
     model["scores"][2]=model["scores"][1]
     assert make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"))[0][14]==""
