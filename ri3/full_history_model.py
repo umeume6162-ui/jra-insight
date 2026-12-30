@@ -38,9 +38,9 @@ def feature_rows(card, observed, target_day):
         record={"domain":"JRA","date":target_day.isoformat(),
             "jra_card_same_race_retrospective":{"raw":h}}
         direct=direct_form_labels(record)
-        for label in ("card_recent_finish","card_recent_gap"):
-            if label in direct:
-                x[label+"="+direct[label]]=1.0
+        for label,v in direct.items():
+            if label in ("card_recent_finish","card_recent_gap"):
+                x[label+"="+v]=1.0
         pedigree=card_pedigree_labels(record)
         for label in ("sire","damsire"):
             if pedigree.get(label): x[label+"="+pedigree[label]]=1.0
