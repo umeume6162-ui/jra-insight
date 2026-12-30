@@ -224,3 +224,10 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604091120261025%2F17
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604091220261025%2FCC
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604091220261025%2FAA
+
+2026-12-30 JST: unrecorded Tokyo 1–5 on October 25; actual intake and immediate operation handoff acceptance after PR 310.
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090120261025%2FC5
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090220261025%2F7A
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604090320261025%2F0E
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090420261025%2FE4
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604090520261025%2F99
