@@ -22,6 +22,75 @@ def canonical(x):
 def sigmoid(x):
     return 1/(1+exp(-max(-40,min(40,x))))
 
+# Candidate features use only published card/race attributes. Prefix distinguishes
+# the experimental extension from the incumbent, so both are evaluated on the same field.
+def contextual_features(features, track, distance=None, surface=None):
+    from full_history_foundation import norm
+    x={}
+    track=norm(track); surface=norm(surface)
+    try:
+        distance=int(str(distance).replace(",",""))
+        if distance<=0:distance=None
+    except (ValueError,TypeError):distance=None
+    # Exact distance, no unsupported extrapolation or fixed scoring weight.
+    contexts=[("venue",track),("distance",str(distance) if distance else ""),
+              ("surface",surface)]
+    for f,v in features.items():
+        if "=" not in f or f.startswith("ext:"):continue
+        if f.split("=",1)[0] not in ("age","sex","frame","carried_weight","sire","damsire","jockey","trainer"):continue
+        for label,context in contexts:
+            if context:x["ext:"+label+"="+context+"|"+f]=v
+    return x
+
+def jra_card_extension(h,card,base):
+    from unicodedata import normalize
+    import re
+    text=normalize("NFKC",str(h.get("jockey_cell_text","")))
+    x={}
+    m=re.search(r"([牡牝セ騸])(\\d{1,2})\\s*/",text)
+    if m:
+        x["age="+m[2]]=1.0;x["sex="+m[1]]=1.0
+    kg=re.search(r"(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*kg\\s*(.*)$",text)
+    if kg:
+        from decimal import Decimal
+        v=Decimal(kg[1])
+        if v>0:x["carried_weight="+format(v.normalize(),"f")]=1.0
+        from full_history_foundation import norm
+        jockey=norm(kg[2].lstrip("▲△☆★◇●◎ "))
+        if jockey and re.fullmatch(r"[ぁ-んァ-ヶ一-龯々・A-Za-z.]+",jockey):x["jockey="+jockey]=1.0
+    route=normalize("NFKC",str(card.get("course_text","")))
+    dist=re.search(r"([\\d,]+)\\s*メートル",route)
+    surface=re.search(r"(芝|ダート|障害)",route)
+    return {**{"ext:"+k:v for k,v in x.items()},
+            **contextual_features({**base,**x},card.get("track"),dist[1] if dist else None,surface[1] if surface else None)}
+
+def compare_extension(train,test):
+    """Train incumbent and expanded models on identical races, compare later labels
+    on the same incumbent-scored runners. Adopt only joint podium improvement
+    without a worse Brier loss; no tuning on the holdout or fixed manual weights."""
+    def incumbent(p):
+        return {**p,"features":{n:{k:v for k,v in x.items() if not k.startswith("ext:")} for n,x in p["features"].items()}}
+    a=fit([incumbent(p) for p in train]); b=fit(train)
+    if not a or not b:return False,{"state":"NO_COMPARABLE_MODEL"}
+    joint_a=Fraction(0);joint_b=Fraction(0);loss_a=0.;loss_b=0.;nr=0;n=0
+    for p in test:
+        old=scores(a,incumbent(p)["features"]);new=scores(b,p["features"])
+        common={i for i in old if old[i] is not None and new[i] is not None and p["outcomes"][i] is not None}
+        pa={i:old[i] for i in common};pb={i:new[i] for i in common}
+        ja=joint_podium(pa,p["outcomes"]);jb=joint_podium(pb,p["outcomes"])
+        if ja is not None and jb is not None:joint_a+=ja;joint_b+=jb;nr+=1
+        for i in common:
+            y=int(p["outcomes"][i]<=3);loss_a+=(old[i]-y)**2;loss_b+=(new[i]-y)**2;n+=1
+    accepted=bool(nr and n and joint_b>joint_a and loss_b<=loss_a)
+    return accepted,{"state":"EXTENSION_ACCEPTED" if accepted else "INCUMBENT_RETAINED",
+        "same_pool_races":nr,"same_pool_runners":n,"incumbent_joint":float(joint_a),"extended_joint":float(joint_b),
+        "incumbent_brier":round(loss_a/n,8) if n else None,"extended_brier":round(loss_b/n,8) if n else None,
+        "method":"Chronological later-day same-runner comparison; require higher two-axis podium and non-worse Brier."}
+
+def selected_pairs(pairs,extended):
+    if extended:return pairs
+    return [{**p,"features":{n:{k:v for k,v in x.items() if not k.startswith("ext:")} for n,x in p["features"].items()}} for p in pairs]
+
 def feature_rows(card, observed, target_day):
     """Only card features. Missing is absent, not an imputed measured value."""
     clean,_,_=date_filtered_card(card,observed,target_day)
@@ -47,6 +116,7 @@ def feature_rows(card, observed, target_day):
         frame=h.get("frame")
         if type(frame) is int and 1<=frame<=8:
             x["frame="+str(frame)]=1.0
+        x.update(jra_card_extension(h,card,x))
         out[n]=x
     return out,baseline
 
@@ -213,16 +283,17 @@ def model_records(data,headers,context,*,observed_at,source_url):
     earliest=min(p["checked"] for p in test)
     earlier=[p for p in pairs if p["day"]<cutoff]
     train=[p for p in earlier if p["result_at"]<earliest]
-    trained=fit(train)
+    extended,comparison=compare_extension(train,test)
+    trained=fit(selected_pairs(train,extended))
     if not trained:return [],{**status,"state":"NO_ELIGIBLE_TRAINING_LABELS"}
-    metrics=evaluate(trained,test)
+    metrics=evaluate(trained,selected_pairs(test,extended))
     source_hash=hashlib.sha256(canonical([[p["key"],p["card_hash"],p["result_hash"]] for p in pairs]).encode()).hexdigest()
     period=days[0].isoformat()+"/"+days[-1].isoformat()
     common={"schema":VERSION,"source_sha256":source_hash,"source_window":period,"references":refs,
         "training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
         "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],
         "training_label_cutoff":earliest.isoformat(),"prior_races_not_observed_at_cutoff":len(earlier)-len(train),
-        "coverage":status,"model_type":"L2 logistic podium probability, 100 batch steps; no test tuning",
+        "coverage":status,"contextual_extension_comparison":comparison,"model_type":"L2 logistic podium probability, 100 batch steps; no test tuning",
         "prediction_authorized":False,"fixed_weight_authorized":False,"actual_prediction_reuse":False,
         "method":"Saved research defines experimental features only; full-window rates never enter fitted model. Temporal split is retrospective feature-hypothesis evaluation, not an actual historical forecast. Unknown features absent; fair baseline uses same observed pool. NAR limited receipts excluded."}
     training_summary={k:v for k,v in trained.items() if k!="weights"}
@@ -232,7 +303,7 @@ def model_records(data,headers,context,*,observed_at,source_url):
     # Refit a separate candidate on all timed eligible outcomes available now.
     # Its future validation must not reuse the just-fitted dates.
     available=[p for p in pairs if p["result_at"]<stamp(observed_at)]
-    candidate=fit(available)
+    candidate=fit(selected_pairs(available,extended))
     rows=[validation]
     if candidate:
         coefficients=list(candidate["weights"].items())
@@ -264,7 +335,7 @@ def model_records(data,headers,context,*,observed_at,source_url):
 NAR_FIELDS={"age":"齢","sex":"性","frame":"枠番","carried_weight":"負担重量",
     "sire":"父馬名","damsire":"母父馬名","jockey":"騎手名","trainer":"調教師"}
 
-def nar_features(card, result=None):
+def nar_features(card, result=None, race=None):
     from full_history_foundation import norm
     from decimal import Decimal, InvalidOperation
     result=result or {}
@@ -283,6 +354,8 @@ def nar_features(card, result=None):
             values.add(v)
         # Conflicts postpone only this attribute, never other fields or runners.
         if len(values)==1:x[factor+"="+next(iter(values))]=1.0
+    race=race or {}
+    x.update(contextual_features(x,race.get("競馬場"),race.get("距離"),race.get("芝ダート区分")))
     return x
 
 def nar_model_records(records,context,*,observed_at,source_url):
@@ -302,7 +375,7 @@ def nar_model_records(records,context,*,observed_at,source_url):
             n=r["number"]
             if card:received+=1;hashes.add(receipt.get("source_hash",""))
             if raw:source_runners+=1
-            features[n]=nar_features(card,raw)
+            features[n]=nar_features(card,raw,r.get("race_metadata"))
             ranks[n]=r.get("finish")
             hashes.add(r.get("source_hash") or "")
         if len(features)!=len(rs) or 1 not in ranks.values():
@@ -325,22 +398,23 @@ def nar_model_records(records,context,*,observed_at,source_url):
     cutoff=days[len(days)//2]
     train=[p for p in pairs if p["day"]<cutoff]
     test=[p for p in pairs if p["day"]>=cutoff]
-    trained=fit(train)
+    extended,comparison=compare_extension(train,test)
+    trained=fit(selected_pairs(train,extended))
     if not trained:return [],{**status,"state":"NO_ELIGIBLE_TRAINING_LABELS"}
-    metrics=evaluate(trained,test)
+    metrics=evaluate(trained,selected_pairs(test,extended))
     source_hash=hashlib.sha256(canonical([[p["key"],p["hashes"]] for p in pairs]).encode()).hexdigest()
     period=days[0].isoformat()+"/"+days[-1].isoformat()
     common={"schema":"ri3.retrospective-nar-logistic-podium.v1","source_sha256":source_hash,
         "source_window":period,"references":refs,"training_window":[train[0]["day"].isoformat(),train[-1]["day"].isoformat()],
         "test_window":[test[0]["day"].isoformat(),test[-1]["day"].isoformat()],"coverage":status,
-        "model_type":"Same L2 logistic podium learner as JRA, 100 batch steps",
+        "contextual_extension_comparison":comparison,"model_type":"Same L2 logistic podium learner as JRA, 100 batch steps",
         "prediction_authorized":False,"actual_prediction_reuse":False,"fixed_weight_authorized":False,
         "method":"Date-disjoint retrospective learning using only explicitly allowed published race attributes, matching owner receipt when available, otherwise official results. Observation-before-start not required for retrospective learning; not historical forecast evidence. Current finish is target only; outcome, timing, odds, corners, cumulative performance snapshots never inputs. Baseline is uniform on identical scored pool."}
     validation=record({**common,"kind":"chronological_validation",
         "train":{k:v for k,v in trained.items() if k!="weights"},"test":metrics,
         "feature_count":len(trained["weights"])},"NAR AI評価モデル・時系列事後学習検証",observed_at,source_url,period,
         f"学習{len(train)}R／検証{len(test)}R")
-    candidate=fit(pairs)
+    candidate=fit(selected_pairs(pairs,extended))
     rows=[validation]
     if candidate:
         coefficients=list(candidate["weights"].items())
@@ -494,7 +568,7 @@ def score_saved_card(rows, validation_id, domain, card, observed, target_day):
         for h in card["runners"]:
             n=int(h["馬番"])
             if n in features: raise ValueError("duplicate runner")
-            features[n]=nar_features(h)
+            features[n]=nar_features(h,race=card.get("race"))
     else:
         raise ValueError("domain/model mismatch")
     values=scores(model,features)
@@ -590,12 +664,17 @@ def self_test():
     assert joint_podium({1:2,2:1,3:1},{1:1,2:2,3:4}) == Fraction(1,2)
     assert joint_podium({1:2,2:1},{1:1,2:None}) is None
     assert nar_features({"齢":"4","父馬名":"TEST","着順":"1","全成績":"4-0-0-0","人気":"1"},{"齢":"5","性":"牡"})=={"sire=TEST":1.0,"sex=牡":1.0}
+    assert "ext:venue=帯広ば|sex=牡" in nar_features({"性":"牡","着順":"1"},race={"競馬場":"帯広ば","距離":"200"})
+    ext=jra_card_extension({"jockey_cell_text":"牡4/黒鹿 55.0kg ▲河原田 菜々"},{"track":"中京","course_text":"コース:1,400メートル(芝・左)"},{"frame=1":1.0})
+    assert ext["ext:age=4"]==1 and ext["ext:carried_weight=55"]==1 and ext["ext:distance=1400|jockey=河原田菜々"]==1
     p={"features":{1:{"x":1.0},2:{"x":0.0},3:{"new":1.0},4:{}},
        "outcomes":{1:1,2:4,3:2,4:5},"baseline":{1:Fraction(1),2:Fraction(1,4),3:Fraction(1,2),4:None}}
     trained=fit([p])
     assert trained and trained["training_runners"]==3 and scores(trained,p["features"])[4] is None
     assert scores(trained,p["features"])[1]>scores(trained,p["features"])[2]
     assert evaluate(trained,[p])["paired_common_pool"]["3"]["races"]==1
+    accepted,comparison=compare_extension([p],[p])
+    assert not accepted and comparison["same_pool_runners"]==3
     changed={**p,"outcomes":{1:4,2:1,3:2,4:5}}
     assert scores(trained,p["features"])==scores(trained,changed["features"])
 
