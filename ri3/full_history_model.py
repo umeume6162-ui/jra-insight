@@ -409,7 +409,7 @@ def score_saved_card(rows, validation_id, domain, card, observed, target_day):
     if stamp(validation[1])>observed:
         raise ValueError("candidate not available at scoring time")
     if domain=="JRA" and model["schema"]==VERSION:
-        features=feature_rows(card,observed,target_day)
+        features,_=feature_rows(card,observed,target_day)
     elif domain=="NAR" and model["schema"]=="ri3.retrospective-nar-logistic-podium.v1":
         features={}
         for h in card["runners"]:
@@ -424,6 +424,32 @@ def score_saved_card(rows, validation_id, domain, card, observed, target_day):
         "declared_runners":len(features),"prediction_authorized":False,
         "usage":"EXPERIMENTAL_CARD_SCORE_NOT_FORMAL_FORECAST"}
 
+def score_saved_cards(rows, cards, observed):
+    """Select latest eligible saved model per domain/day; isolate local card failures."""
+    candidates=[]
+    for row in rows:
+        try:
+            d=json.loads(row[5])
+            if d.get("kind")!="chronological_validation": continue
+            end=date.fromisoformat(d["source_window"].split("/")[-1])
+            saved=stamp(row[1])
+            if saved<=observed:
+                candidates.append((end,saved,row[0],d["schema"]))
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+            continue
+    results={}
+    for domain,key,day,card in cards:
+        schema=VERSION if domain=="JRA" else "ri3.retrospective-nar-logistic-podium.v1"
+        eligible=sorted((x for x in candidates if x[0]<day and x[3]==schema),reverse=True)
+        if not eligible:
+            results[key]={"state":"NO_ELIGIBLE_MODEL"}
+            continue
+        try:
+            results[key]={"state":"SCORED",**score_saved_card(rows,eligible[0][2],domain,card,observed,day)}
+        except (ValueError,KeyError,TypeError) as exc:
+            results[key]={"state":"CARD_OR_MODEL_INVALID","error_type":type(exc).__name__}
+    return results
+
 def self_test():
     from datetime import datetime
     common_nar={"schema":"ri3.retrospective-nar-logistic-podium.v1","source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
@@ -433,6 +459,8 @@ def self_test():
     result=score_saved_card([vn,cn],vn[0],"NAR",card,datetime.fromisoformat("2026-01-04T00:00:00+09:00"),date(2026,1,4))
     assert result["scores"][1]>0.5 and result["scores"][2] is None
     assert result["scored_runners"]==1 and not result["prediction_authorized"]
+    batch=score_saved_cards([vn,cn],[("NAR","future",date(2026,1,4),card),("NAR","past",date(2026,1,2),card)],datetime.fromisoformat("2026-01-04T00:00:00+09:00"))
+    assert batch["future"]["state"]=="SCORED" and batch["past"]["state"]=="NO_ELIGIBLE_MODEL"
 
     common={"schema":VERSION,"source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
     v=record({**common,"kind":"chronological_validation"},"test","","","","")
