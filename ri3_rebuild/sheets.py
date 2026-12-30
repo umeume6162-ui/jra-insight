@@ -20,14 +20,20 @@ class SheetsReader:
             scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
         return cls(AuthorizedSession(creds), os.environ["JRA_SHEET_ID"])
     def _get(self, url, params):
-        for attempt in range(4):
+        for attempt in range(5):
             r = self.session.get(url, params=params, timeout=90)
             if r.status_code not in (429, 500, 502, 503, 504):
                 r.raise_for_status()
                 return r.json()
-            if attempt == 3:
+            if attempt == 4:
                 r.raise_for_status()
-            time.sleep(2**attempt)
+            if r.status_code==429:
+                # Per-minute quotas require a real recovery window; do not
+                # hammer the API or retry writes blindly.
+                retry=r.headers.get("Retry-After","")
+                time.sleep(max(20*(attempt+1),min(120,int(retry))) if retry.isdigit() else 20*(attempt+1))
+            else:
+                time.sleep(2**attempt)
         raise RuntimeError("unreachable")
     def __call__(self, tab):
         from urllib.parse import quote
