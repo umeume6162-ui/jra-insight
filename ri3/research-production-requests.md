@@ -50,3 +50,5 @@
 2026-12-30: execute full-history two-run form transition research after PR 304; distinguish official-ID recorded history and explicit dated card slots.
 
 2026-12-30: independently study card career, venue, venue-distance and compound observed form after PR 305.
+
+2026-12-30: retrospective chronological same-field incremental value of course and distance card form after PR 306.
