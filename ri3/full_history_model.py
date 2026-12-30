@@ -399,7 +399,41 @@ def restore_candidate(rows, validation_id):
         "research_ids":[validation_id]+[parts[i][0] for i in sorted(parts)],
         "prediction_authorized":False}
 
+def score_saved_card(rows, validation_id, domain, card, observed, target_day):
+    """Experimental pre-race feature scoring, with no result input or fixed weights."""
+    model=restore_candidate(rows,validation_id)
+    validation=next(r for r in rows if r[0]==validation_id)
+    detail=json.loads(validation[5])
+    if date.fromisoformat(detail["source_window"].split("/")[-1])>=target_day:
+        raise ValueError("candidate includes target day or later")
+    if stamp(validation[1])>observed:
+        raise ValueError("candidate not available at scoring time")
+    if domain=="JRA" and model["schema"]==VERSION:
+        features=feature_rows(card,observed,target_day)
+    elif domain=="NAR" and model["schema"]=="ri3.retrospective-nar-logistic-podium.v1":
+        features={}
+        for h in card["runners"]:
+            n=int(h["馬番"])
+            if n in features: raise ValueError("duplicate runner")
+            features[n]=nar_features(h)
+    else:
+        raise ValueError("domain/model mismatch")
+    values=scores(model,features)
+    return {"scores":values,"matched_features":{n:sum(k in model["weights"] for k in x) for n,x in features.items()},
+        "research_ids":model["research_ids"],"scored_runners":sum(v is not None for v in values.values()),
+        "declared_runners":len(features),"prediction_authorized":False,
+        "usage":"EXPERIMENTAL_CARD_SCORE_NOT_FORMAL_FORECAST"}
+
 def self_test():
+    from datetime import datetime
+    common_nar={"schema":"ri3.retrospective-nar-logistic-podium.v1","source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
+    vn=record({**common_nar,"kind":"chronological_validation"},"test","2026-01-03T00:00:00+09:00","","","")
+    cn=record({**common_nar,"kind":"refitted_candidate","validation_record":vn[0],"partition":1,"partition_count":1,"total_coefficients":1,"coefficients":[["sex=牡",1.0]],"bias":0.0},"test","2026-01-03T00:00:00+09:00","","","")
+    card={"runners":[{"馬番":"1","性":"牡","着順":"9"},{"馬番":"2","性":"牝"}]}
+    result=score_saved_card([vn,cn],vn[0],"NAR",card,datetime.fromisoformat("2026-01-04T00:00:00+09:00"),date(2026,1,4))
+    assert result["scores"][1]>0.5 and result["scores"][2] is None
+    assert result["scored_runners"]==1 and not result["prediction_authorized"]
+
     common={"schema":VERSION,"source_sha256":"synthetic","source_window":"2026-01-01/2026-01-02"}
     v=record({**common,"kind":"chronological_validation"},"test","","","","")
     c=record({**common,"kind":"refitted_candidate","validation_record":v[0],"partition":1,"partition_count":1,"total_coefficients":1,"coefficients":[["x",1.0]],"bias":0.0},"test","","","","")
