@@ -332,6 +332,36 @@ def direct_form_labels(r):
                 labels[factor]="未出走表記" if not n else "0-25%未満" if 4*t<n else "25-50%未満" if 2*t<n else "50-75%未満" if 4*t<3*n else "75-100%"
     return labels
 
+CARD_RATE_DEFINITIONS = {
+    "card_career_band":"Explicit four-count career form in audited same-race card (JRA) or approved same-race receipt (NAR); no final-result fallback. Retrospective, receipt timing unproven.",
+    "card_course_band":"Explicit four-count venue form in approved same-race card receipt. Presently NAR source only, no final-result fallback; retrospective.",
+    "card_distance_band":"Explicit four-count venue-and-distance form in approved same-race card receipt. Presently NAR source only, no final-result fallback; retrospective.",
+}
+
+def rate_band(counts):
+    n=sum(counts); t=sum(counts[:3])
+    return "未出走表記" if not n else "0-25%未満" if 4*t<n else "25-50%未満" if 2*t<n else "50-75%未満" if 4*t<3*n else "75-100%"
+
+def card_rate_labels(r):
+    labels={}
+    domain=r["domain"]
+    if domain=="JRA":
+        link=r.get("jra_card_same_race_retrospective") or r.get("jra_card_retrospective") or {}
+        if not str(link.get("usage","")).startswith("PRERACE_") or link.get("prediction_authorized") is not False:
+            return labels
+        matches=re.findall(r"\((\d+)\.(\d+)\.(\d+)\.(\d+)\)",normalize("NFKC",str(link.get("raw",{}).get("horse_cell_text",""))))
+        if len(matches)==1:
+            labels["card_career_band"]=rate_band(tuple(map(int,matches[0])))
+    elif domain=="NAR":
+        link=r.get("received_retrospective") or {}
+        if link.get("usage")!="RETROSPECTIVE_OWNER_RECEIPT_ONLY" or link.get("prediction_authorized") is not False:
+            return labels
+        for factor,field in (("card_career_band","全成績"),("card_course_band","当競馬場成績"),("card_distance_band","うち当距離成績")):
+            m=re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)\s*",normalize("NFKC",str(link.get("raw",{}).get(field,""))))
+            if m:
+                labels[factor]=rate_band(tuple(map(int,m.groups())))
+    return labels
+
 def card_pedigree_labels(r):
     """Literal labels from the audited same-race card, not cross-race identities."""
     if r["domain"]!="JRA":
@@ -356,6 +386,7 @@ COMPOUND_FACTORS = {
     "sex_carried_weight": ("sex","carried_weight"),
     "sire_card_finish": ("sire","card_recent_finish"),
     "damsire_card_finish": ("damsire","card_recent_finish"),
+    "card_course_distance_band": ("card_course_band","card_distance_band"),
 }
 COMPOUND_DEFINITIONS = {
     "card_recent_finish_gap":"Both explicit earlier dated card slot-1 finish and calendar interval; same-race source, no cross-race identity inference.",
@@ -363,6 +394,7 @@ COMPOUND_DEFINITIONS = {
     "sex_carried_weight":"Both explicit reconciled sex label and exact carried kg; never impute either.",
     "sire_card_finish":"Explicit sire source label and earlier dated same-race card slot-1 finish; no cross-race identity inference. Pooled distance-band conditions, descriptive only.",
     "damsire_card_finish":"Explicit maternal sire source label and earlier dated same-race card slot-1 finish; no cross-race identity inference. Pooled distance-band conditions, descriptive only.",
+    "card_course_distance_band":"Both explicit venue and venue-distance rate bands from the approved same-race card receipt; no final-result fallback or inferred start. Retrospective only.",
 }
 POOLED_PEDIGREE_FACTORS = {
     "sire_distance_band":"sire",
@@ -409,6 +441,7 @@ FACTOR_DEFINITIONS = {
     "prior_recorded_corner":"same-authority-id-name-earlier-recorded-fourth-corner-band-v1",
     TWO_PRIOR_FACTOR:"same-authority-id-name-two-earlier-recorded-ranks-v1",
     **{factor:"direct-source-form-retrospective-v1" for factor in DIRECT_FORM_DEFINITIONS},
+    **{factor:"audited-card-rate-retrospective-v1" for factor in CARD_RATE_DEFINITIONS},
     **{factor:"explicit-compound-retrospective-v1" for factor in COMPOUND_FACTORS},
     **{factor:"pooled-pedigree-distance-band-with-card-retrospective-v2" for factor in POOLED_PEDIGREE_FACTORS},
 }
@@ -443,6 +476,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
     previous_two=prior_recorded_labels(records,history,outcomes,two=True)
     prior_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     direct_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
+    card_rate_coverage=defaultdict(lambda:defaultdict(lambda:defaultdict(int)))
     for key,r in records.items():
         raw = r["raw"]
         csv = raw.get("csv",{})
@@ -523,7 +557,13 @@ def factor_profiles(records, *, private_details=False, history_records=None):
                 continue
             reason="unranked" if not r.get("finish") else "eligible" if direct.get(factor) else "source_value_missing"
             direct_coverage[factor][r["domain"]][reason]+=1
+        rate_labels=card_rate_labels(r)
+        applicable=tuple(CARD_RATE_DEFINITIONS) if r["domain"]=="NAR" else ("card_career_band",)
+        for factor in applicable:
+            reason="unranked" if not r.get("finish") else "eligible" if rate_labels.get(factor) else "card_value_missing"
+            card_rate_coverage[factor][r["domain"]][reason]+=1
         factors = {**pedigree,**weights,**demographics,
+                   **{f:rate_labels.get(f,"") for f in applicable},
                    **{f:direct.get(f,"") for f in DIRECT_FORM_DEFINITIONS if f.startswith("card_")== (r["domain"]=="JRA")},
                    **{factor:prior_labels.get(factor,"") for factor in PRIOR_FACTORS},
                    TWO_PRIOR_FACTOR:two_labels.get(TWO_PRIOR_FACTOR,""),
@@ -561,6 +601,7 @@ def factor_profiles(records, *, private_details=False, history_records=None):
             "card_pedigree_coverage":{factor:dict(counts) for factor,counts in card_pedigree_coverage.items()},
             "identity_resolution":False,
             "direct_form_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in direct_coverage.items()},
+            "card_rate_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in card_rate_coverage.items()},
             "prior_recorded_coverage":{f:{d:dict(c) for d,c in domains.items()} for f,domains in prior_coverage.items()}}
     if private_details:
         # A comparison is descriptive: identical explicit race conditions,
@@ -617,6 +658,15 @@ def self_test():
     assert "card_recent_two_pattern" not in direct_form_labels(two_card)
     test_csv={"domain":"NAR","raw":{"csv":{"全成績":"2-5-6-22","当競馬場成績":"0-0-0-0","うち当距離成績":"1-0-0-0"}}}
     assert direct_form_labels(test_csv)=={"reported_career_band":"25-50%未満","reported_course_band":"未出走表記","reported_distance_band":"75-100%"}
+    assert card_rate_labels(test_csv)=={}
+    receipt={**test_csv,"received_retrospective":{"usage":"RETROSPECTIVE_OWNER_RECEIPT_ONLY","prediction_authorized":False,
+        "raw":{"全成績":"1-0-0-9","当競馬場成績":"0-0-0-0","うち当距離成績":"1-1-0-0"}}}
+    assert card_rate_labels(receipt)=={"card_career_band":"0-25%未満","card_course_band":"未出走表記","card_distance_band":"75-100%"}
+    jra_rate={"domain":"JRA","jra_card_same_race_retrospective":{"usage":"PRERACE_PRIOR_DAY_ONLY","prediction_authorized":False,"raw":{"horse_cell_text":"TEST (1.1.0.2)"}}}
+    assert card_rate_labels(jra_rate)=={"card_career_band":"50-75%未満"}
+    assert card_rate_labels({**receipt,"received_retrospective":{}})=={}
+    p=factor_profiles({1:{**receipt,"race_id":"synthetic","finish":1}},private_details=True)
+    assert p["coverage"]["card_course_distance_band"]["observations"]==1
     card_text="TEST (1.0.0.0) TEST 父:TEST SIRE 母:TEST DAM(母の父:TEST DAMSIRE)"
     card_source={"domain":"JRA","finish":1,"race_id":"synthetic","date":"2099-02-03","raw":{},
         "jra_card_same_race_retrospective":{"raw":{"horse_cell_text":card_text,"past_runs_text":{"1":"2099年1月20日 TEST 2着 12頭"}}}}
