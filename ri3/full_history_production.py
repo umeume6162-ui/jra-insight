@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from full_history_reader import FACTOR_NAMES
 from full_history_task import run_private_research
+from full_history_operations import run_operations, self_test as operations_self_test
 from jra_intake import Ledger, cells
 
 TAB = "RI3研究実行管理"
@@ -50,6 +51,8 @@ def intent(env, event):
     if not match:
         raise ValueError("explicit production intent required")
     factors = match[2].split(",")
+    if factors == ["operation"]:
+        return match[1], factors
     if len(set(factors)) != len(factors) or any(f not in FACTOR_NAMES for f in factors):
         raise ValueError("unknown or duplicate factor")
     return match[1], factors
@@ -122,12 +125,27 @@ class Adapter:
             raise RuntimeError("management header mismatch")
 
     def append(self, tab, coords, rows):
-        # Exactly two authorized destinations, no official source writes.
-        if (tab, coords) not in ((TAB,"A:E"),(RESEARCH,"A:M")):
+        # Existing single writer, only explicit non-source destinations.
+        if (tab, coords) not in ((TAB,"A:E"),(RESEARCH,"A:M"),("レース予想","A:S"),("結果・敗因分析","A:P")):
+            raise ValueError("unapproved destination")
+        if tab in ("レース予想","結果・敗因分析") and not self.active:
             raise ValueError("unapproved destination")
         return self.request("POST", encoded(tab,coords)+":append",
             params={"valueInputOption":"RAW","insertDataOption":"INSERT_ROWS"},
             json={"majorDimension":"ROWS","values":rows})
+
+    def append_operation(self, tab, coords, rows):
+        width={"レース予想":19,"結果・敗因分析":16}.get(tab)
+        if not self.active or not width or any(len(r)!=width for r in rows):
+            raise ValueError("invalid or unlocked operation")
+        rows=[[str(v) for v in r] for r in rows]
+        receipt=self.append(tab,coords,rows)
+        area=receipt["updates"]["updatedRange"]
+        match=re.fullmatch(r"(?:'"+re.escape(tab)+r"'|"+re.escape(tab)+r")!A([1-9][0-9]*):"+coords[-1]+r"([1-9][0-9]*)",area)
+        if not match or int(match[2])-int(match[1])+1!=len(rows):
+            raise RuntimeError("invalid operation receipt")
+        rr=self.get(encoded(tab,"A"+match[1]+":"+coords[-1]+match[2]),{"valueRenderOption":"UNFORMATTED_VALUE"})
+        if rr.get("values")!=rows:raise RuntimeError("operation reread mismatch")
 
     def record_progress(self, state, *, verify=False):
         self.latest = dict(state)
@@ -228,7 +246,12 @@ def execute():
         domain, factors = intent(os.environ, json.load(f))
     adapter = Adapter(Ledger(), os.environ["GITHUB_RUN_ID"] + "/" + os.environ["GITHUB_RUN_ATTEMPT"], domain)
     adapter.ensure_management()
+    if factors == ["operation"]:
+        op=run_operations(adapter,now())
+        return True, op["forecast_runners"]+op["verification_runners"], 0
     factors = resume_factors(adapter, factors)
+    if os.environ.get("GITHUB_EVENT_NAME")=="schedule":
+        run_operations(adapter,now())
     result = run_private_research(get=adapter.get, batch_get=adapter.batch_get,
         record_progress=adapter.record_progress, clock=now,
         source_url="https://docs.google.com/spreadsheets/d/"+os.environ["JRA_SHEET_ID"]+"/edit",
@@ -248,6 +271,7 @@ def execute():
     return ok, saved, already
 
 def self_test():
+    operations_self_test()
     from unittest.mock import patch
     env = {"GITHUB_ACTIONS":"true","GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"push",
            "GITHUB_REPOSITORY_OWNER":"owner","GITHUB_ACTOR":"owner","GITHUB_SHA":"abc"}
