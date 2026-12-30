@@ -1,0 +1,11 @@
+# Reviewed official result URLs only. Kyoto 2026-10-25 R03–R11.
+# Existing ledger keys are skipped; this list is not a receipt.
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604090320261025%2F0D
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604090420261025%2FC2
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604090520261025%2F77
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090620261025%2F0B
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604090720261025%2FE1
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090820261025%2F96
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604090920261025%2F2A
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604091020261025%2F1F
+https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604091120261025%2FF5
