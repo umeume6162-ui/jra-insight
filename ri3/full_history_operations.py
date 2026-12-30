@@ -183,6 +183,35 @@ def make_existing_validation(preds,row,at):
 
 LEARNING_SCHEMA="ri3.operational-prediction-feedback.v1"
 
+def feedback_evidence_rows(row,body):
+    """Keep existing small feedback IDs unchanged. For large evidence, store an
+    independently readable manifest plus deterministic fragments in the same A:M
+    sheet. No race/version is discarded and no new writer is introduced."""
+    evidence=canonical(body)
+    def units(s):return len(s.encode("utf-16-le"))//2
+    if units(evidence)<=32000:return [row]
+    # At most 12000 Unicode code points in each fragment; JSON escaping and
+    # UTF-16 still remain well below the sheet cell limit.
+    fragments=[evidence[i:i+12000] for i in range(0,len(evidence),12000)]
+    rid=row[0];digest=hashlib.sha256(evidence.encode()).hexdigest()
+    pieces=[]
+    for i,fragment in enumerate(fragments,1):
+        part={"schema":LEARNING_SCHEMA,"kind":"operational_feedback_fragment","feedback_id":rid,
+              "full_sha256":digest,"index":i,"count":len(fragments),"evidence_fragment":fragment}
+        serialized=canonical(part)
+        pid="RI3-RESEARCH-"+hashlib.sha256(("RI3-OPS-feedback-fragment-v1|"+serialized).encode()).hexdigest()
+        piece=row[:];piece[0]=piece[12]=pid;piece[3]=f"運用学習・結果フィードバック明細 ({i}/{len(fragments)})"
+        piece[5]=serialized;piece[6]="明細保全・単独評価に使用しない";piece[11]="親記録と全分割の照合に使用"
+        if units(serialized)>45000:raise ValueError("feedback fragment exceeds cell capacity")
+        pieces.append(piece)
+    manifest={k:v for k,v in body.items() if k not in ("latest_per_race","all_verified_versions")}
+    manifest["partitioned_evidence"]={"full_sha256":digest,"fragment_count":len(pieces),
+         "fragment_ids_sha256":hashlib.sha256(canonical([p[0] for p in pieces]).encode()).hexdigest(),
+         "latest_races":len(body["latest_per_race"]),"verified_versions":len(body["all_verified_versions"])}
+    parent=row[:];parent[5]=canonical(manifest)
+    if units(parent[5])>45000:raise ValueError("feedback manifest exceeds cell capacity")
+    return [parent]+pieces
+
 def feedback_rows(predictions, validations, at, source_url):
     """Operational outcome feedback, one latest original version per distinct race.
     Earlier versions remain recorded but never inflate the sample.
@@ -277,7 +306,8 @@ def feedback_rows(predictions, validations, at, source_url):
          "同一競走の最新保存版のみを母数とする",evidence,summary,
          "軸信頼度を再確認。根拠なしの固定加点・順位変更は行わない",source_url,period,
          f"{n}R／{len(versions)}版","次回予想の信頼度判断に使用",rid]
-    return [row],{"id":rid,"summary":summary,"races":n,"versions":len(versions),"end":races[-1]["race_date"],"domain_counts":domains}
+    rows=feedback_evidence_rows(row,body)
+    return rows,{"id":rid,"summary":summary,"races":n,"versions":len(versions),"end":races[-1]["race_date"],"domain_counts":domains,"required_receipt_ids":[q[0] for q in rows]}
 
 def requires_forecast_revision(existing, proposed):
     """Append only a changed, complete operational version of a future card."""
@@ -383,7 +413,7 @@ def run_operations(adapter, at):
             learning_receipts=save_research_records(learning_rows,read_learning,adapter.append_raw,append_rows=adapter.append_raw_rows)
         for key,score in scored.items():
             r,names,meta,post=metadata[key]
-            applicable=learning if learning and learning["end"]<r[1] and learning["id"] in learning_receipts else None
+            applicable=learning if learning and learning["end"]<r[1] and all(i in learning_receipts for i in learning["required_receipt_ids"]) else None
             rows=make_predictions(r,names,meta,score,at,post,applicable)
             if rows and requires_forecast_revision(existing.get(key,[]),rows):
                 new.extend(rows);forecast_ids.append(key)
@@ -435,5 +465,13 @@ def self_test():
     assert json.loads(validation[0][12])["podium_residual"]==0.1
     feedback,_=feedback_rows(explained,validation,stamp("2026-01-03T12:00:00+09:00"),"")
     assert json.loads(feedback[0][5])["factor_association_counts"]["frame|positive"]=={"runners":5,"podium":3}
+    large=json.loads(feedback[0][5]);large["all_verified_versions"]=[{"prediction_id":str(i),"data":"予想根拠"*100} for i in range(200)]
+    fragment_rows=feedback_evidence_rows(feedback[0],large)
+    manifest=json.loads(fragment_rows[0][5])["partitioned_evidence"]
+    assert len(fragment_rows)>2 and manifest["fragment_count"]==len(fragment_rows)-1
+    assert all(len(q[5].encode("utf-16-le"))//2<=45000 for q in fragment_rows)
+    joined="".join(json.loads(q[5])["evidence_fragment"] for q in fragment_rows[1:])
+    assert joined==canonical(large) and hashlib.sha256(joined.encode()).hexdigest()==manifest["full_sha256"]
+    assert fragment_rows==feedback_evidence_rows(feedback[0],large)
     model["scores"][2]=model["scores"][1]
     assert make_predictions(row,names,("track","race","1000","unknown"),model,at,stamp("2026-01-02T12:00:00+09:00"))[0][14]==""
