@@ -51,3 +51,15 @@ Unknown/non-numeric finishes are not invented. The model is private and
 ephemeral; no official research records or models are published or written.
 Only the four current official result/prerace ledgers are read; old history
 and masters remain to be integrated, without double-counting.
+
+## Third increment: private automatic recovery checkpoint
+The existing hidden RI3 research execution management tab is the only write
+destination, under the existing single-writer workflow lock. The retrospective
+model is serialized as content-addressed compressed chunks, appended once with
+RAW values and independently reloaded. A subsequent execution reloads the
+previous checkpoint and rescores later recorded dates before saving its new
+model. An uncertain append is resolved by reading, never by blindly retrying.
+The checkpoint is not a formal research finding or an approved live estimator.
+No official data, forecast or research history ledger is modified. No schedule,
+permission or website change. Owner/main execution alone can write; PR CI
+uses synthetic data only; logs show status codes without model contents.

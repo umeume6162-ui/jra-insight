@@ -147,3 +147,11 @@ def trial(path, run_id):
         if metrics([r for r in holdout if r["domain"]==d],restored["fits"])!=document["validation"][d]:
             raise RuntimeError("restored model scoring mismatch")
     return document
+
+def evaluate_restored(path, run_id, document):
+    """Reapply the preceding persisted estimator to strictly later recorded dates."""
+    records,_=records_for_run(path,run_id)
+    later=[r for r in records if r["date"]>document["train_end"]]
+    if any(not any(r["domain"]==d for r in later) for d in DOMAINS):
+        raise ValueError("no later domain evaluation")
+    return {d:metrics([r for r in later if r["domain"]==d],document["fits"]) for d in DOMAINS}
