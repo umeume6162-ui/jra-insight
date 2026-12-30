@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-31T06:25:48+09:00",
+  "audited_at": "2026-12-31T06:39:14+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -475,8 +475,8 @@
   },
   "nar": {
     "cancelled": {
-      "declared_runners": 215,
-      "scheduled_races": 22
+      "declared_runners": 289,
+      "scheduled_races": 29
     },
     "prerace": {
       "audit_state": "LIMITED_RECEIPT_VERIFIED",
@@ -488,8 +488,8 @@
     "results": {
       "audit_state": "VERIFIED",
       "counts": {
-        "verified_races": 2477,
-        "verified_runners": 26179
+        "verified_races": 3905,
+        "verified_runners": 41053
       }
     },
     "retrospective_join": {
