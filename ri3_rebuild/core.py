@@ -49,6 +49,10 @@ class Snapshot:
         CREATE TABLE IF NOT EXISTS snapshots(
           run_id TEXT, tab TEXT, status TEXT NOT NULL, inventory TEXT NOT NULL,
           PRIMARY KEY(run_id,tab));
+        CREATE TABLE IF NOT EXISTS snapshot_rows(
+          run_id TEXT, tab TEXT, race_id TEXT, sha TEXT,
+          PRIMARY KEY(run_id,tab,race_id),
+          FOREIGN KEY(tab,race_id,sha) REFERENCES versions(tab,race_id,sha));
         """)
     def close(self):
         self.db.close()
@@ -88,6 +92,8 @@ class Snapshot:
                 raise ValueError("run ID reused with different input")
             self.db.executemany("INSERT OR IGNORE INTO versions VALUES(?,?,?,?,?)",
                                 ((table, *x) for x in items))
+            self.db.executemany("INSERT OR IGNORE INTO snapshot_rows VALUES(?,?,?,?)",
+                                ((run_id,table,x[0],x[1]) for x in items))
             self.db.execute("INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?)",
                             (run_id, table, "STAGED", inv))
         # Separate connection verifies durable committed values (not local variables).
@@ -99,6 +105,10 @@ class Snapshot:
                     raise RuntimeError("stage readback failed")
             receipt = other.execute("SELECT inventory FROM snapshots WHERE run_id=? AND tab=?",
                                     (run_id,table)).fetchone()
+            membership = other.execute("SELECT race_id,sha FROM snapshot_rows WHERE run_id=? AND tab=? ORDER BY race_id",
+                                       (run_id,table)).fetchall()
+            if membership != sorted((x[0],x[1]) for x in items):
+                raise RuntimeError("snapshot membership mismatch")
             if receipt != (inv,):
                 raise RuntimeError("receipt readback failed")
             other.execute("UPDATE snapshots SET status='STAGED_VERIFIED' WHERE run_id=? AND tab=?",

@@ -32,3 +32,22 @@ No legacy RI3 Python module is imported.
 This increment does not collect new official records, make predictions, write
 to official Sheets, or operate automatically on a schedule. It does not claim
 RI3 is complete.
+
+## Second executable increment: retrospective research
+Snapshots now maintain exact run membership, separating historical versions from
+the current snapshot. The common JRA/NAR result adapter verifies race and horse
+identity, uses recorded numeric finishes as labels, and preserves reasons for
+unusable races and runners. Results and prerace remain separate.
+
+The first independent common estimator uses observed race/roster characteristics
+and regularized logistic fitting, with learned coefficients and no fixed
+factor ranking. Training ends before the holdout date; held-out performance is
+compared to a nominal 3/field baseline by domain. Restored model scoring is
+checked after independent SQLite readback. Result-only fields (finish, in-race
+position, clock, popularity) are not features. Since the feature source is
+result records, even apparently pre-known fields are **retrospective only**.
+This does not establish live prospective accuracy or authorize prediction use.
+Unknown/non-numeric finishes are not invented. The model is private and
+ephemeral; no official research records or models are published or written.
+Only the four current official result/prerace ledgers are read; old history
+and masters remain to be integrated, without double-counting.
