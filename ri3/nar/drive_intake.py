@@ -1,6 +1,7 @@
 """Private Drive archive transport for RI3. No provider requests or ledger writes."""
 import hashlib
 import re
+import time
 from pathlib import Path
 
 from csv_intake import MAX_ZIP
@@ -66,7 +67,8 @@ def explicit_receipt_digest(message, prefix, *, legacy_message=None):
     return match[1]
 
 
-def find_approved_archive(session, filename, expected_sha, *, direct_file_id=None, direct_sha=None):
+def find_approved_archive(session, filename, expected_sha, *, direct_file_id=None, direct_sha=None,
+                          empty_retry_delays=(), sleep=time.sleep):
     """Resolve one registered filename/digest among files already shared with the writer.
 
     No folder-wide scan, write, permission change, guessed file ID, or provider request.
@@ -78,21 +80,30 @@ def find_approved_archive(session, filename, expected_sha, *, direct_file_id=Non
         raise ValueError("invalid approved filename")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
         raise ValueError("invalid expected SHA")
-    with session.get("https://www.googleapis.com/drive/v3/files", params={
+    direct_valid = (direct_sha == expected_sha and isinstance(direct_file_id, str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{10,200}", direct_file_id))
+    # Only a complete, successful empty listing is eligible for a bounded retry.
+    # A matching configured private reference takes precedence over waiting.
+    for delay in (0, *empty_retry_delays):
+        if delay:
+            sleep(delay)
+        with session.get("https://www.googleapis.com/drive/v3/files", params={
             "q": "trashed = false and name = '" + filename + "'",
             "corpora": "user", "pageSize": 100,
             "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,mimeType,trashed)"},
-            timeout=30, allow_redirects=False) as response:
-        if response.status_code != 200:
-            raise drive_failure(response, "APPROVED_LOOKUP")
-        data = response.json()
-    if data.get("nextPageToken") or data.get("incompleteSearch") or not isinstance(data.get("files"), list):
-        raise ValueError("incomplete approved archive lookup")
+                timeout=30, allow_redirects=False) as response:
+            if response.status_code != 200:
+                raise drive_failure(response, "APPROVED_LOOKUP")
+            data = response.json()
+        if data.get("nextPageToken") or data.get("incompleteSearch") or not isinstance(data.get("files"), list):
+            raise ValueError("incomplete approved archive lookup")
+        if data["files"] or direct_valid:
+            break
     matches = [m for m in data["files"] if
                m.get("name") == filename and m.get("sha256Checksum") == expected_sha
                and m.get("trashed") is False and m.get("mimeType") == "application/zip"]
     if not data["files"]:
-        if direct_sha != expected_sha or not isinstance(direct_file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", direct_file_id):
+        if not direct_valid:
             raise ValueError("approved archive lookup empty; no matching private reference")
         file_id = direct_file_id
         mode = "EXACT_PRIVATE_REFERENCE"
@@ -240,6 +251,31 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid direct-reference archive accepted")
+    # A just-shared archive can be temporarily absent from a complete successful listing.
+    waits = []
+    eventual = Session(Response(200, {"files":[]}), Response(200, {"files":[]}),
+                       Response(200, {"files":[listed]}), Response(200, meta), Response(200, body=raw))
+    assert find_approved_archive(eventual,meta["name"],digest,empty_retry_delays=(30,60,90),
+                                 sleep=waits.append) == (meta["name"],raw)
+    assert waits == [30,60] and eventual.calls == 5
+    # Exhaustion and any incomplete, forbidden, mismatched or ambiguous result stop.
+    for payload, status in (({"files":[]},200), ({"files":[],"incompleteSearch":True},200),
+                            ({"files":[],"nextPageToken":"more"},200),
+                            ({"files":[listed,listed]},200),
+                            ({"files":[dict(listed,sha256Checksum="0"*64)]},200), ({},403)):
+        waits = []
+        bad = Session(Response(200, {"files":[]}), Response(status, payload))
+        try:
+            find_approved_archive(bad,meta["name"],digest,empty_retry_delays=(30,),sleep=waits.append)
+        except (ValueError, RuntimeError):
+            assert bad.calls == 2 and waits == [30]
+        else:
+            raise AssertionError("unsafe retry accepted")
+    waits = []
+    direct = Session(Response(200, {"files":[]}), Response(200, meta), Response(200, body=raw))
+    assert find_approved_archive(direct,meta["name"],digest,direct_file_id="synthetic_id",
+                                 direct_sha=digest,empty_retry_delays=(30,60,90),sleep=waits.append) == (meta["name"],raw)
+    assert not waits and direct.calls == 3
     print("RI3_NAR_DRIVE_SELF_TEST_OK")
 
 
