@@ -70,3 +70,5 @@
 2026-12-30: freeze actual future operational forecast factor evidence after PR 320, with original scores and predictions preserved; existing writer and no schedule change.
 
 2026-12-31: owner-directed rebuilt daily integration acceptance using existing production job; scheduled JST times and existing research path unchanged.
+
+2026-12-31: daily acceptance retry after YAML parse repair.
