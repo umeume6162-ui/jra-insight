@@ -6,10 +6,10 @@ import os
 import re
 import sys
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
-from full_history_reader import FACTOR_NAMES
+from full_history_reader import FACTOR_NAMES, validated_block
 from full_history_task import run_private_research
 from full_history_operations import run_operations, self_test as operations_self_test
 from jra_intake import Ledger, cells
@@ -76,18 +76,65 @@ class Adapter:
         self.last_request = time.monotonic()
         return self.ledger.request(method, path, **kwargs)
 
-    def get(self, path, params):
+    def _get(self, path, params):
         for attempt in range(5):
             try:
                 return self.request("GET", path, params=params)
             except RuntimeError as exc:
-                if not re.fullmatch(r"Sheets GET HTTP (429|500|502|503|504)", str(exc)) or attempt == 4:
+                match = re.fullmatch(r"Sheets GET HTTP (429|500|502|503|504)", str(exc))
+                if not match or attempt == 4:
                     raise
-                time.sleep(2 ** attempt)
+                # The shared Sheets per-minute quota needs a genuine recovery
+                # window. Never retry an uncertain POST.
+                time.sleep(20*(attempt+1) if match[1]=="429" else 2**attempt)
         raise RuntimeError("read exhausted")
 
+    def get(self, path, params):
+        # Read payload-heavy rows in bounded pages, not a fixed population cap.
+        # Preserve physical row positions and verify each returned A1 range.
+        if not path.startswith("/values/"):
+            return self._get(path, params)
+        area = unquote(path[len("/values/"):])
+        match = re.fullmatch(r"'([^']+)'!A([0-9]*):([A-Z]+)([0-9]*)",area)
+        if not match:
+            return self._get(path, params)
+        tab, first, last_col, last = match.groups()
+        # The largest official ledger has already exhausted single-request
+        # capacity in earlier runs. Management JSON is also payload-heavy.
+        heavy = tab in ("RI3_NAR_RESULTS", TAB, RESEARCH)
+        if not heavy:
+            return self._get(path, params)
+        start = int(first or "1")
+        if last:
+            end = int(last)
+        else:
+            meta = self._get("",{"fields":"sheets.properties(title,gridProperties(rowCount))"})
+            end = next(s["properties"]["gridProperties"]["rowCount"] for s in meta["sheets"]
+                       if s["properties"]["title"]==tab)
+        page = 200 if tab=="RI3_NAR_RESULTS" else 250
+        if end-start+1 <= page:
+            return self._get(path, params)
+        width = 0
+        for ch in last_col:
+            width=width*26+ord(ch)-64
+        rows=[]
+        for lo in range(start,end+1,page):
+            hi=min(end,lo+page-1)
+            sub=f"'{tab}'!A{lo}:{last_col}{hi}"
+            response=self._get("/values/"+quote(sub,safe=""),params)
+            values=validated_block(sub,response,row_limit=hi-lo+1,width=width)
+            rows.extend(values+[[] for _ in range(hi-lo+1-len(values))])
+        while rows and not rows[-1]:
+            rows.pop()
+        return {"range":f"'{tab}'!A{start}:{last_col}{end}","majorDimension":"ROWS","values":rows}
+
     def batch_get(self, areas):
-        return self.get("/values:batchGet", {"ranges":areas,"valueRenderOption":"FORMATTED_VALUE"})["valueRanges"]
+        # Delegate heavy ranges to the verified paging adapter. Normal
+        # ranges retain the existing batch endpoint and range validation.
+        if any(any(a.startswith("'"+tab+"'!") for tab in ("RI3_NAR_RESULTS",TAB,RESEARCH)) for a in areas):
+            return [self.get("/values/"+quote(area,safe=""),{"valueRenderOption":"FORMATTED_VALUE"})
+                    for area in areas]
+        return self._get("/values:batchGet", {"ranges":areas,"valueRenderOption":"FORMATTED_VALUE"})["valueRanges"]
 
     @contextlib.contextmanager
     def writer_context(self):
@@ -311,6 +358,14 @@ def after_intake(domain,path):
     adapter.ensure_management()
     return run_operations(adapter,now())
 
+def safe_error(exc):
+    # Only whitelisted method/status codes may be logged; no private cell
+    # contents, URL, credentials or arbitrary exception text.
+    message = str(exc)
+    if re.fullmatch(r"Sheets (GET|POST) HTTP [1-5][0-9]{2}",message):
+        return message
+    return type(exc).__name__
+
 def self_test():
     operations_self_test()
     assert intake_has_new_saves(['{"status":"RI3_BACKFILL_SUMMARY","saved":2}'])
@@ -344,6 +399,25 @@ def self_test():
     with patch.dict(os.environ,{"GITHUB_EVENT_NAME":"schedule"}), patch.object(a,"get",return_value={"values":[HEADER,old,other]}):
         assert resume_factors(a,["sire"]) == ["frame"] and a.resume_info["resume_pending_ids"] == ["id"]
     a.resume_info = {}
+    # Synthetic pages with a missing trailing row in a middle range prove
+    # exact physical positions, full population and final partial page.
+    def page_get(path, params):
+        area=unquote(path[len("/values/"):])
+        lo,hi=map(int,re.search(r"!A([0-9]+):I([0-9]+)",area).groups())
+        data=[[str(i)] for i in range(lo,hi+1)]
+        if lo==1:data.pop()
+        return {"range":area,"majorDimension":"ROWS","values":data}
+    with patch.object(a,"_get",side_effect=page_get) as p:
+        area="'RI3_NAR_RESULTS'!A1:I450"
+        result=a.batch_get([area])[0]
+        assert result["range"]==area and len(result["values"])==450
+        assert result["values"][199]==[] and result["values"][200]==["201"]
+        assert result["values"][-1]==["450"] and p.call_count==3
+    with patch.object(a,"request",side_effect=[RuntimeError("Sheets GET HTTP 429"),{"ok":True}]),patch("time.sleep") as sleep:
+        assert a._get("",{})=={"ok":True}
+        sleep.assert_called_once_with(20)
+    assert safe_error(RuntimeError("Sheets GET HTTP 403"))=="Sheets GET HTTP 403"
+    assert safe_error(RuntimeError("private sensitive string"))=="RuntimeError"
     row = ["RI3-RESEARCH-"+"a"*64]+[""]*11+["RI3-RESEARCH-"+"a"*64]
     with patch.object(a,"request") as req:
         try: a.append_raw(row)
@@ -395,7 +469,7 @@ if __name__ == "__main__":
                 result=after_intake(sys.argv[2],sys.argv[3])
             print("RI3 intake handoff: completed" if result is not None else "RI3 intake handoff: no new verified save")
         except Exception as exc:
-            print("RI3 intake handoff incomplete: "+type(exc).__name__)
+            print("RI3 intake handoff incomplete: "+safe_error(exc))
             sys.exit(1)
     elif sys.argv[1:] == ["run"]:
         try:
@@ -404,7 +478,7 @@ if __name__ == "__main__":
             print("RI3 research: independently verified saved=%d existing=%d" % (saved,already))
             sys.exit(0 if ok else 1)
         except Exception as exc:
-            print("RI3 research incomplete: " + type(exc).__name__)
+            print("RI3 research incomplete: " + safe_error(exc))
             sys.exit(1)
     else:
         sys.exit(2)
