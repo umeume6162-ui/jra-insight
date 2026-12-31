@@ -78,6 +78,12 @@
       "filename": "202606_1788109500_race.zip",
       "observed_at": "2026-12-31T19:48:34+09:00",
       "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=6"
+    },
+    "c59865f6223e8749fb63d9ee43c41e1a01c3cd3e71f8e50e3647f750173fbb2a": {
+      "receipt": "RI3-20261231-NAR-MAY-OWNER-PROVENANCE",
+      "filename": "202605_1785431120_race.zip",
+      "observed_at": "2026-12-31T20:02:54+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=5"
     }
   }
 }
