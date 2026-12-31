@@ -1,24 +1,24 @@
 {
-  "audited_at": "2026-12-31T22:00:10+09:00",
+  "audited_at": "2026-12-31T22:25:23+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
       "coverage": {
-        "both_sources_runners": 848,
+        "both_sources_runners": 857,
         "debut_race_neither_runners": 279,
         "form_known_runners": 1328,
-        "form_only_runners": 480,
+        "form_only_runners": 471,
         "history_only_runners": 1,
         "jockey_known_runners": 1607,
         "jockey_pending_runners": 1,
         "matched_races": 88,
-        "matched_runners": 849,
+        "matched_runners": 858,
         "neither_source_runners": 279,
         "other_neither_runners": 0,
         "pedigree_known_runners": 1608,
         "races": 106,
         "runners": 1608,
-        "unmatched_runners": 759,
+        "unmatched_runners": 750,
         "usage": "RETROSPECTIVE_RESEARCH_ONLY",
         "weight_known_runners": 1607
       }
@@ -488,8 +488,8 @@
     "results": {
       "audit_state": "VERIFIED",
       "counts": {
-        "verified_races": 15278,
-        "verified_runners": 157515
+        "verified_races": 15292,
+        "verified_runners": 157656
       }
     },
     "retrospective_join": {
@@ -514,13 +514,13 @@
             "cancelled_result_runners": 0,
             "identity_mismatch_runners": 0,
             "incomplete_join_races": 0,
-            "matched_races": 106,
-            "matched_runners": 1134,
-            "missing_result_races": 83,
-            "missing_result_runners": 869,
+            "matched_races": 110,
+            "matched_runners": 1174,
+            "missing_result_races": 79,
+            "missing_result_runners": 829,
             "races": 189,
             "runners": 2003,
-            "unmatched_runners": 869
+            "unmatched_runners": 829
           }
         },
         "usage": "RETROSPECTIVE_OWNER_RECEIPT_ONLY"
@@ -534,13 +534,13 @@
   "result_quality": {
     "legacy_recorded_races": 245,
     "missing_horse_ids": 2254,
-    "official_capture_races": 451,
+    "official_capture_races": 463,
     "prior_unclassified_races": 36,
     "source_linkage_pending_runners": 3
   },
   "results": {
-    "verified_races": 732,
-    "verified_runners": 10142
+    "verified_races": 744,
+    "verified_runners": 10286
   },
   "schema": "ri3.jra.audit-status.v1",
   "scope": "RI3_VERIFIED_LEDGER_COUNTS_ONLY"
