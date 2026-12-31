@@ -72,3 +72,5 @@
 2026-12-31: owner-directed rebuilt daily integration acceptance using existing production job; scheduled JST times and existing research path unchanged.
 
 2026-12-31: daily acceptance retry after YAML parse repair.
+
+2026-12-31: owner-directed daily integration acceptance against the expanded full-year NAR results ledger; existing private writer, schedules and acceptance semantics unchanged.
