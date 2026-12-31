@@ -29,9 +29,9 @@ def intent(env, event):
         raise ValueError("production authorization not established")
     if env["GITHUB_EVENT_NAME"] == "schedule":
         cron = event.get("schedule")
-        if cron not in ("30 14 * * *", "30 15 * * *"):
+        if cron not in ("30 14 * * *", "30 15 * * *", "10 18 * * *", "10 19 * * *"):
             raise ValueError("unapproved production schedule")
-        domain = "JRA" if cron == "30 14 * * *" else "NAR"
+        domain = "JRA" if cron in ("30 14 * * *", "10 18 * * *") else "NAR"
         # Rotate the supported factors, not the population. Each invocation reads
         # every source; JRA/NAR share the same methods and conditions. The initial
         # order is not a model weight. Keep a bounded workload in the existing job.
@@ -384,7 +384,7 @@ def self_test():
         try: intent({**env,key:val},evt)
         except ValueError: pass
         else: raise AssertionError("invalid event accepted")
-    for cron, domain in (("30 14 * * *","JRA"),("30 15 * * *","NAR")):
+    for cron, domain in (("30 14 * * *","JRA"),("30 15 * * *","NAR"),("10 18 * * *","JRA"),("10 19 * * *","NAR")):
         selected = intent({**env,"GITHUB_EVENT_NAME":"schedule"},{"schedule":cron})
         assert selected[0] == domain and selected[1][0] in FACTOR_NAMES
     try: intent({**env,"GITHUB_EVENT_NAME":"schedule"},{"schedule":"* * * * *"})
