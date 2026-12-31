@@ -4,6 +4,9 @@ on:
     # Existing official JST times, delegated production execution.
     - cron: '30 14 * * *'
     - cron: '30 15 * * *'
+    # Owner-approved supplementary checks (03:10 JRA / 04:10 NAR JST).
+    - cron: '10 18 * * *'
+    - cron: '10 19 * * *'
   push:
     branches: [main]
     paths:
@@ -27,9 +30,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install google-auth requests
+      - name: Verify nominal scheduled slot and unfinished phases
+        id: slot
+        if: github.event_name == 'schedule'
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+        run: python -m ri3_rebuild.scheduled plan
       - name: Run integrated RI3 daily learning and verified research checkpoint
+        id: daily
         if: >-
-          ${{ !cancelled() && (github.event_name == 'schedule' || contains(github.event.head_commit.message, 'RI3-REBUILD-DAILY: ACCEPTANCE')) }}
+          ${{ !cancelled() && ((github.event_name == 'schedule' && steps.slot.outputs.daily_needed == 'true') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'RI3-REBUILD-DAILY: ACCEPTANCE'))) }}
         timeout-minutes: 12
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -37,11 +48,26 @@ jobs:
         run: |
           umask 077
           python -m ri3_rebuild.run --daily --private-db "$RUNNER_TEMP/ri3-rebuild-daily.sqlite" --run-id "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+      - name: Record successful daily phase independently
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.daily.outcome == 'success' }}
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_NOMINAL_SLOT: ${{ steps.slot.outputs.nominal_slot }}
+        run: python -m ri3_rebuild.scheduled record daily "$RI3_NOMINAL_SLOT"
       - name: Execute authorized research and independently reread
+        id: legacy
         if: >-
-          ${{ !cancelled() && (github.event_name == 'schedule' || contains(github.event.head_commit.message, 'RI3-RESEARCH-PRODUCTION:')) }}
+          ${{ !cancelled() && ((github.event_name == 'schedule' && steps.slot.outputs.legacy_needed == 'true') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'RI3-RESEARCH-PRODUCTION:'))) }}
         timeout-minutes: 20
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
         run: python ri3/full_history_production.py run
+      - name: Record successful legacy phase independently
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.legacy.outcome == 'success' }}
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
+          RI3_NOMINAL_SLOT: ${{ steps.slot.outputs.nominal_slot }}
+        run: python -m ri3_rebuild.scheduled record legacy "$RI3_NOMINAL_SLOT"

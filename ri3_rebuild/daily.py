@@ -8,7 +8,7 @@ from .formal import FormalWriter,make_row
 
 STAGE="rebuild_daily_receipt_v1"
 PREFIX="RI3-REBUILD-DAILY-"
-SCHEDULES={"30 14 * * *":"JRA","30 15 * * *":"NAR"}
+SCHEDULES={"30 14 * * *":"JRA","30 15 * * *":"NAR","10 18 * * *":"JRA","10 19 * * *":"NAR"}
 ACCEPTANCE="RI3-REBUILD-DAILY: ACCEPTANCE"
 
 def intent(env,event):
