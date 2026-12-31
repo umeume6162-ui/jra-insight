@@ -114,6 +114,12 @@
       "filename": "20261231_1798687693_race.zip",
       "observed_at": "2026-12-31T12:29:02.157889+09:00",
       "source_url": "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop"
+    },
+    "d4fa73cbf0c5092d4083e3df3d99fb04e32eefc6fd6dcc66423fc6134fedf7cd": {
+      "receipt": "RI3-20261231-NAR-DAILY-FINAL-OWNER-PROVENANCE",
+      "filename": "20261231_1798723214_race.zip",
+      "observed_at": "2026-12-31T22:20:55.298882+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop"
     }
   }
 }
