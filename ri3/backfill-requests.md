@@ -246,3 +246,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 2026-12-30 JST: continue official missing results and use the verified operational learning writer after PR 321. Existing scheduled route only.
 
 2026-12-30 JST: continue next missing official historical results, using the existing scheduled invocation and serialized handoff only.
+
+2026-12-31 JST: owner-directed continuation of uncollected JRA official results using the existing reviewed monthly backlog runner. Serialize behind the in-progress NAR intake through the existing shared writer; no schedule, scope, permissions or site change. Request only, not a save receipt.
