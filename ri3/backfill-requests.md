@@ -248,3 +248,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 2026-12-30 JST: continue next missing official historical results, using the existing scheduled invocation and serialized handoff only.
 
 2026-12-31 JST: owner-directed continuation of uncollected JRA official results using the existing reviewed monthly backlog runner. Serialize behind the in-progress NAR intake through the existing shared writer; no schedule, scope, permissions or site change. Request only, not a save receipt.
+
+2026-12-31 JST: owner-directed continuation of official uncollected JRA historical results via existing reviewed month backlog runner; original schedules and shared single writer unchanged. Request only, not a save receipt.
