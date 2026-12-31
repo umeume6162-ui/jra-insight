@@ -1,5 +1,5 @@
 {
-  "audited_at": "2026-12-31T22:25:23+09:00",
+  "audited_at": "2026-12-31T22:35:11+09:00",
   "jra_research": {
     "retrospective_features": {
       "audit_state": "VERIFIED",
@@ -488,8 +488,8 @@
     "results": {
       "audit_state": "VERIFIED",
       "counts": {
-        "verified_races": 15292,
-        "verified_runners": 157656
+        "verified_races": 15467,
+        "verified_runners": 159507
       }
     },
     "retrospective_join": {
@@ -514,13 +514,13 @@
             "cancelled_result_runners": 0,
             "identity_mismatch_runners": 0,
             "incomplete_join_races": 0,
-            "matched_races": 110,
-            "matched_runners": 1174,
-            "missing_result_races": 79,
-            "missing_result_runners": 829,
+            "matched_races": 189,
+            "matched_runners": 2003,
+            "missing_result_races": 0,
+            "missing_result_runners": 0,
             "races": 189,
             "runners": 2003,
-            "unmatched_runners": 829
+            "unmatched_runners": 0
           }
         },
         "usage": "RETROSPECTIVE_OWNER_RECEIPT_ONLY"
