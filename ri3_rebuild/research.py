@@ -116,11 +116,37 @@ def metrics(rows, weights):
             "top_rank_podium":sum(sorted(x,key=lambda a:(-a[0],a[1]))[0][2] for x in by_race.values()),
             "ties_for_top":sum(sum(z[0]==max(y[0] for y in x) for z in x)>1 for x in by_race.values())}
 
-def trial(path, run_id):
-    records,coverage=records_for_run(path,run_id)
+def select_common_split(records):
+    """Select one chronological cut with both domains on either side.
+
+    Preserve the existing 70% date cut if feasible. When one domain has
+    shorter coverage, choose a shared cut that minimizes the worst deviation
+    from the intended training date fraction across domains. All eligible
+    records still enter either training or holdout; no domain-specific cut
+    or future information is used.
+    """
+    from bisect import bisect_left
     dates=sorted({r["date"] for r in records})
     if len(dates)<4: raise ValueError("insufficient distinct dates")
-    split=dates[max(1,int(len(dates)*0.7))]
+    domain_dates={d:sorted({r["date"] for r in records if r["domain"]==d}) for d in DOMAINS}
+    if any(len(v)<2 for v in domain_dates.values()):
+        raise ValueError("insufficient independent domain samples")
+    def fractions(cut):
+        return [bisect_left(v,cut)/len(v) for v in domain_dates.values()]
+    def feasible(cut):
+        return all(0<f<1 for f in fractions(cut))
+    preferred=dates[max(1,int(len(dates)*0.7))]
+    if feasible(preferred): return preferred
+    candidates=[d for d in dates[1:] if feasible(d)]
+    if not candidates: raise ValueError("insufficient independent domain samples")
+    def loss(cut):
+        errors=[abs(f-0.7) for f in fractions(cut)]
+        return max(errors),sum(errors),cut
+    return min(candidates,key=loss)
+
+def trial(path, run_id):
+    records,coverage=records_for_run(path,run_id)
+    split=select_common_split(records)
     train=[r for r in records if r["date"]<split]
     holdout=[r for r in records if r["date"]>=split]
     if not train or not holdout or any(not any(r["domain"]==d for r in part) for part in (train,holdout) for d in DOMAINS):
