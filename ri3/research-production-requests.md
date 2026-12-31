@@ -74,3 +74,5 @@
 2026-12-31: daily acceptance retry after YAML parse repair.
 
 2026-12-31: owner-directed daily integration acceptance against the expanded full-year NAR results ledger; existing private writer, schedules and acceptance semantics unchanged.
+
+2026-12-31: repeat daily integration acceptance after PR 331 common chronological split correction; reuse verified prior checkpoint and preserve independently saved study.
