@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from full_history_model import score_saved_cards, standard_ticket_candidates, canonical, stamp
 from full_history_journal import roster
 from jra_research_prospective import checked_payload, PREDICTION_HEADER, VALIDATION_HEADER
-from full_history_reader import RESEARCH_HEADER, save_research_records
+from full_history_reader import RESEARCH_HEADER, save_research_records, validated_block
 from urllib.parse import quote
 
 PRED="レース予想"
@@ -338,6 +338,64 @@ def requires_forecast_revision(existing, proposed):
         return old!=new
     except (ValueError,KeyError,TypeError,IndexError,AttributeError):return False
 
+def pending_prediction_groups(existing, verified, legacy_done):
+    """Use the same reconciliation eligibility as the writer, before payload reads."""
+    pending={}
+    for key,rows in existing.items():
+        groups=defaultdict(list)
+        for q in rows:
+            try: pid=existing_prediction_id(q)
+            except (ValueError,TypeError,IndexError,KeyError,AttributeError):continue
+            if pid:groups[pid].append(q)
+        eligible={}
+        for pid,preds in groups.items():
+            if pid in verified:continue
+            try:d=json.loads(preds[0][12]); operational=d.get("schema")==SCHEMA
+            except (ValueError,TypeError,AttributeError):operational=False
+            if not operational and key in legacy_done:continue
+            eligible[pid]=(preds,operational)
+        if eligible:pending[key]=eligible
+    return pending
+
+def read_result_selection(adapter, tab, needed):
+    """Read every official race key; transfer result payloads only for pending forecasts.
+    Physical coordinates are transient and always checked against the full key index.
+    The full-history research reader remains unchanged.
+    """
+    params={"valueRenderOption":"FORMATTED_VALUE"}
+    def get(area):
+        return adapter.get("/values/"+quote(area,safe=""),params)
+    index=get(f"'{tab}'!A:A")
+    rows=index.get("values",[])
+    returned=index.get("range","")
+    if not re.fullmatch(r"(?:'"+re.escape(tab)+r"'|"+re.escape(tab)+r")!A(?:1)?:A(?:[1-9][0-9]*)?",returned):
+        raise ValueError("operation result index range")
+    if (index.get("majorDimension","ROWS")!="ROWS" or not rows or rows[0]!=["race_id"]
+        or any(not isinstance(r,list) or len(r)>1 or (r and not isinstance(r[0],str)) for r in rows)):
+        raise ValueError("operation result index schema")
+    positions=[(i,r[0]) for i,r in enumerate(rows[1:],2) if r and r[0]]
+    counts=Counter(key for _,key in positions)
+    selected=[(i,key) for i,key in positions if key in needed and counts[key]==1]
+    # Combine nearby positions without pulling intervening large payload ranges.
+    groups=[]
+    for i,key in selected:
+        if not groups or i-groups[-1][-1][0]>8 or i-groups[-1][0][0]>=200:
+            groups.append([])
+        groups[-1].append((i,key))
+    finals={}
+    read_count=0
+    for group in groups:
+        lo,hi=group[0][0],group[-1][0]
+        area=f"'{tab}'!A{lo}:I{hi}"
+        block=validated_block(area,get(area),row_limit=hi-lo+1,width=9)
+        read_count+=len(block)
+        for i,key in group:
+            offset=i-lo
+            if offset>=len(block) or not block[offset] or block[offset][0]!=key:
+                raise ValueError("operation result index changed")
+            finals[key]=block[offset]
+    return counts,finals,{"indexed_rows":len(positions),"selected_payloads":len(finals),"transferred_payload_rows":read_count}
+
 def run_operations(adapter, at):
     """Read private saved models and official ledgers. Save once, then separate readback."""
     at=stamp(at)
@@ -360,12 +418,11 @@ def run_operations(adapter, at):
             elif q:legacy_done.add(q[0])
         except (ValueError,TypeError,IndexError,AttributeError):
             if q:legacy_done.add(q[0])
-    cards=[]; metadata={}; finals={}; counts=Counter()
+    pending=pending_prediction_groups(existing,verified,legacy_done)
+    cards=[]; metadata={}; finals={}; counts=Counter(); result_read={}
     for domain in ("JRA","NAR"):
-        rr=read("RI3_"+domain+"_RESULTS","I")
-        result_ids=Counter(r[0] for r in rr[1:] if r)
-        for r in rr[1:]:
-            if r and r[0] in existing and result_ids[r[0]]==1:finals[r[0]]=r
+        result_ids,selected,stats=read_result_selection(adapter,"RI3_"+domain+"_RESULTS",pending)
+        finals.update(selected);result_read[domain]=stats
         cr=read("RI3_"+domain+"_PRERACE","I")
         card_ids=Counter(r[0] for r in cr[1:] if r)
         for r in cr[1:]:
@@ -382,17 +439,8 @@ def run_operations(adapter, at):
     validation_ids=[]
     verified_versions=[]
     for key,r in finals.items():
-        groups=defaultdict(list)
-        for q in existing[key]:
-            try: pid=existing_prediction_id(q)
-            except (ValueError,TypeError,IndexError):continue
-            if pid:groups[pid].append(q)
-        for pid,preds in groups.items():
-            if pid in verified:continue
+        for pid,(preds,operational) in pending[key].items():
             try:
-                try:d=json.loads(preds[0][12]); operational=d.get("schema")==SCHEMA
-                except (ValueError,TypeError,AttributeError):operational=False
-                if not operational and key in legacy_done:continue
                 rows=make_validation(preds,r,at) if operational else make_existing_validation(preds,r,at)
                 if rows:
                     checked.extend(rows);validation_ids.append(key);verified_versions.append(pid)
@@ -424,7 +472,7 @@ def run_operations(adapter, at):
         if new:adapter.append_operation(PRED,"A:S",new)
     result={"stage":"operations_saved_and_reread","forecast_races":len(forecast_ids),"forecast_runners":len(new),
         "verification_races":len(set(validation_ids)),"verification_versions":len(verified_versions),"verification_runners":len(checked),
-        "forecast_race_ids":forecast_ids,"forecast_revision_race_ids":revision_ids,"verification_race_ids":sorted(set(validation_ids)),"verified_prediction_ids":verified_versions,"counts":dict(counts),
+        "forecast_race_ids":forecast_ids,"forecast_revision_race_ids":revision_ids,"verification_race_ids":sorted(set(validation_ids)),"verified_prediction_ids":verified_versions,"counts":dict(counts),"result_read":result_read,
         "saved_model_reused":bool(new),"learning_receipts":learning_receipts,"learning_feedback":learning,
         "learning_applied_race_ids":applied_ids,"learning_applied_races":len(applied_ids),"delivery":"PRIVATE_SHEET_SAVED_AUTOMATION_NOTIFICATION_SEPARATE"}
     adapter.record_progress(result,verify=True)
@@ -461,6 +509,37 @@ def self_test():
     payload=canonical({"race_id":row[0],"runners":[{"horse_number":str(n),"horse_name":name,"csv":{"着順":str(n)}} for n,name in names.items()]})
     final=row[:];final[6]="2026-01-02T12:10:00+09:00";final[7]=payload;final[8]=hashlib.sha256(payload.encode()).hexdigest()
     validation=make_validation(explained,final,stamp("2026-01-02T13:00:00+09:00"))
+    # Confirm verified predictions never request payloads, and duplicate result
+    # keys and missing physical cells retain prior reconciliation exclusion.
+    pid=existing_prediction_id(explained[0])
+    assert pending_prediction_groups({row[0]:explained},{pid},set())=={}
+    assert list(pending_prediction_groups({row[0]:explained},set(),set())[row[0]])==[pid]
+    from urllib.parse import unquote
+    class SelectionAdapter:
+        def __init__(self):
+            self.rows=[["race_id"]]+[[str(i)]+[""]*8 for i in range(2,604)]
+            self.rows[4]=[]
+            self.rows[8]=self.rows[7][:]
+            self.calls=[]
+            self.stale=False
+        def get(self,path,params):
+            area=unquote(path[len("/values/"):]);self.calls.append(area)
+            if area.endswith("!A:A"):
+                return {"range":area,"majorDimension":"ROWS","values":[r[:1] for r in self.rows]}
+            lo,hi=map(int,re.search(r"!A([0-9]+):I([0-9]+)",area).groups())
+            rows=[r[:] for r in self.rows[lo-1:hi]]
+            if self.stale:rows[0][0]="changed"
+            return {"range":area,"majorDimension":"ROWS","values":rows}
+    a=SelectionAdapter()
+    idx,selected,counts=read_result_selection(a,"RI3_NAR_RESULTS",{"2","8","9","10","603"})
+    assert idx["8"]==2 and set(selected)=={"2","10","603"}
+    assert counts=={"indexed_rows":601,"selected_payloads":3,"transferred_payload_rows":10}
+    assert len(a.calls)==3 and a.calls[0].endswith("!A:A")
+    assert not read_result_selection(a,"RI3_NAR_RESULTS",set())[1]
+    a.stale=True
+    try: read_result_selection(a,"RI3_NAR_RESULTS",{"2"})
+    except ValueError: pass
+    else: raise AssertionError("changed result index accepted")
     assert len(validation)==5 and json.loads(validation[0][12])["frozen_evaluation_explanation"]["factor_logit"]=={"frame":0.1}
     assert json.loads(validation[0][12])["podium_residual"]==0.1
     feedback,_=feedback_rows(explained,validation,stamp("2026-01-03T12:00:00+09:00"),"")
