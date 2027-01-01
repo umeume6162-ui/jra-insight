@@ -17,6 +17,9 @@ def intent(env,event):
             and env.get("GITHUB_ACTOR")==env.get("GITHUB_REPOSITORY_OWNER") and env.get("GITHUB_ACTOR")
             and env.get("GITHUB_WORKFLOW_REF")==repo+"/.github/workflows/ri3-research-production.yml@refs/heads/main"):
         raise ValueError("owner production only")
+    if env.get("GITHUB_EVENT_NAME")=="workflow_run":
+        from .recovery import fallback_intent
+        return fallback_intent(env,event)
     if env.get("GITHUB_EVENT_NAME")=="schedule":
         return SCHEDULES[event["schedule"]]
     if env.get("GITHUB_EVENT_NAME")=="push" and event.get("ref")=="refs/heads/main" and event.get("after")==env.get("GITHUB_SHA"):
