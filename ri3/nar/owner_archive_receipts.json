@@ -126,6 +126,12 @@
       "filename": "202612_1798650106_race.zip",
       "observed_at": "2026-12-31T22:19:16.099459+09:00",
       "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2026&k_month=12"
+    },
+    "fefa356069a4160cfdc8fc36b38fb3824731aba90c918a8414ba47e899db818a": {
+      "receipt": "RI3-20270101-NAR-JANUARY-OWNER-PROVENANCE",
+      "filename": "202701_1798736419_race.zip",
+      "observed_at": "2027-01-01T21:17:39.054000+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2027&k_month=1"
     }
   }
 }
