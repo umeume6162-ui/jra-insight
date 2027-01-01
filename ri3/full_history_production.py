@@ -23,15 +23,19 @@ def now():
 
 def intent(env, event):
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main"
-            or env.get("GITHUB_EVENT_NAME") not in ("push", "schedule")
+            or env.get("GITHUB_EVENT_NAME") not in ("push", "schedule", "workflow_run")
             or not env.get("GITHUB_REPOSITORY_OWNER")
             or env.get("GITHUB_ACTOR") != env.get("GITHUB_REPOSITORY_OWNER")):
         raise ValueError("production authorization not established")
-    if env["GITHUB_EVENT_NAME"] == "schedule":
-        cron = event.get("schedule")
-        if cron not in ("30 14 * * *", "30 15 * * *", "10 18 * * *", "10 19 * * *"):
-            raise ValueError("unapproved production schedule")
-        domain = "JRA" if cron in ("30 14 * * *", "10 18 * * *") else "NAR"
+    if env["GITHUB_EVENT_NAME"] in ("schedule", "workflow_run"):
+        if env["GITHUB_EVENT_NAME"] == "workflow_run":
+            from ri3_rebuild.recovery import fallback_intent
+            domain = fallback_intent(env,event)
+        else:
+            cron = event.get("schedule")
+            if cron not in ("30 14 * * *", "30 15 * * *", "10 18 * * *", "10 19 * * *"):
+                raise ValueError("unapproved production schedule")
+            domain = "JRA" if cron in ("30 14 * * *", "10 18 * * *") else "NAR"
         # Rotate the supported factors, not the population. Each invocation reads
         # every source; JRA/NAR share the same methods and conditions. The initial
         # order is not a model weight. Keep a bounded workload in the existing job.
@@ -271,7 +275,7 @@ def last_domain_state(rows, domain):
     return None
 
 def resume_factors(adapter, default):
-    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+    if os.environ.get("GITHUB_EVENT_NAME") not in ("schedule","workflow_run"):
         return default
     rows = adapter.get(encoded(TAB,"A:E"), {"valueRenderOption":"UNFORMATTED_VALUE"}).get("values",[])
     previous = last_domain_state(rows,adapter.domain)
@@ -302,7 +306,7 @@ def execute():
         op=run_operations(adapter,now())
         return True, op["forecast_runners"]+op["verification_runners"], 0
     factors = resume_factors(adapter, factors)
-    if os.environ.get("GITHUB_EVENT_NAME")=="schedule":
+    if os.environ.get("GITHUB_EVENT_NAME") in ("schedule","workflow_run"):
         run_operations(adapter,now())
     result = run_private_research(get=adapter.get, batch_get=adapter.batch_get,
         record_progress=adapter.record_progress, clock=now,

@@ -51,11 +51,14 @@ class PhaseJournal:
             or (doc.get("slot"),doc.get("nominal_slot_utc"),doc.get("phase"))!=(slot,nominal,phase)
             or doc.get("status")!="SUCCESS_EXIT_VERIFIED"
             or not re.fullmatch(r"[0-9]+/[0-9]+",doc.get("run_id",""))
-            or SCHEDULES.get(doc.get("cron"))!=slot):
+            or not ((SCHEDULES.get(doc.get("cron"))==slot and doc.get("origin") in ("PRIMARY","RECOVERY"))
+                or (doc.get("cron") is None and doc.get("origin")=="INTAKE_FALLBACK"
+                    and type(doc.get("source_run_id")) is int and doc["source_run_id"]>0))):
             raise ValueError("scheduled marker content integrity")
         return doc
-    def save(self, slot, nominal, phase, run_id, cron):
-        if SCHEDULES.get(cron)!=slot or not re.fullmatch(r"[0-9]+/[0-9]+",run_id):
+    def save(self, slot, nominal, phase, run_id, cron, *, source_run_id=None):
+        fallback=cron is None and type(source_run_id) is int and source_run_id>0
+        if not (fallback or (SCHEDULES.get(cron)==slot and source_run_id is None)) or not re.fullmatch(r"[0-9]+/[0-9]+",run_id):
             raise ValueError("invalid scheduled marker origin")
         previous=self.find(slot,nominal,phase)
         if previous: return previous
@@ -63,7 +66,8 @@ class PhaseJournal:
              "nominal_slot_utc":nominal,"phase":phase,"run_id":run_id,
              "cron":cron,"status":"SUCCESS_EXIT_VERIFIED",
              "trigger_timestamp_basis":"latest nominal primary slot at gate start",
-             "origin":"RECOVERY" if cron in RECOVERY else "PRIMARY"}
+             "origin":"INTAKE_FALLBACK" if fallback else ("RECOVERY" if cron in RECOVERY else "PRIMARY")}
+        if fallback: doc["source_run_id"]=source_run_id
         key=marker_key(slot,nominal,phase)
         row=[key,datetime.now(timezone.utc).isoformat(),STAGE,"1/1",canonical(doc)]
         try:
