@@ -1,5 +1,6 @@
 name: RI3 owner production research
-run-name: ${{ github.event_name == 'schedule' && format('RI3 scheduled: {0}', github.event.schedule) || (github.event_name == 'workflow_run' && 'RI3 intake completion fallback' || 'RI3 explicit production request') }}
+run-name: >-
+  ${{ github.event_name == 'schedule' && format('RI3 scheduled: {0}', github.event.schedule) || (github.event_name == 'workflow_run' && 'RI3 intake completion fallback' || 'RI3 explicit production request') }}
 on:
   schedule:
     # Existing official JST times, delegated production execution.
