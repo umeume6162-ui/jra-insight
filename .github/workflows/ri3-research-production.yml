@@ -77,7 +77,7 @@ jobs:
           JRA_SHEET_ID: ${{ secrets.JRA_SHEET_ID }}
           RI3_NOMINAL_SLOT: ${{ steps.slot.outputs.nominal_slot }}
         run: python -m ri3_rebuild.scheduled record legacy "$RI3_NOMINAL_SLOT"
-  intake-fallback:
+  intake-fallback-preflight:
     if: >-
       github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
@@ -86,6 +86,25 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.actor.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      eligible: ${{ steps.gate.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests
+      - name: Check public intake and missing schedule runs before writer queue
+        id: gate
+        run: python -m ri3_rebuild.recovery preflight
+  intake-fallback:
+    needs: intake-fallback-preflight
+    if: needs.intake-fallback-preflight.outputs.eligible == 'true'
     concurrency:
       group: ri3-jra-single-writer
       cancel-in-progress: false

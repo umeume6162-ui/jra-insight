@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
-from ri3_rebuild.recovery import fallback_intent, fallback_window, scheduled_started, complete_list
+from ri3_rebuild.recovery import fallback_intent, fallback_window, scheduled_started, complete_list, public_candidates
 from ri3_rebuild.scheduled import PhaseJournal
 from ri3_rebuild.registry import Registry
 from test_registry import FakeReader
@@ -48,6 +49,25 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(scheduled_started([run("old generic title")],"JRA",N))
         self.assertFalse(scheduled_started([run("old title","2026-12-31T14:30:00Z")],"JRA",N))
         with self.assertRaises(ValueError): complete_list({"total_count":2,"workflow_runs":[{}]},"workflow_runs")
+    def test_public_gate_excludes_outside_window_without_api(self):
+        e=event(); e["workflow_run"]["updated_at"]="2027-01-01T19:39:00Z"
+        with patch("ri3_rebuild.recovery.public_get") as get:
+            self.assertEqual(public_candidates(env(),e,at(19,39)),())
+            get.assert_not_called()
+    def test_public_gate_excludes_already_started_and_incomplete_evidence(self):
+        e=event(); e["workflow_run"]["updated_at"]="2027-01-01T23:40:00Z"
+        jobs={"total_count":1,"jobs":[{"name":"scheduled","conclusion":"success"}]}
+        j=run("RI3 scheduled: 30 14 * * *")
+        n=run("RI3 scheduled: 30 15 * * *","2027-01-01T15:30:00Z")
+        both={"total_count":2,"workflow_runs":[j,n]}
+        only_n={"total_count":1,"workflow_runs":[n]}
+        with patch("ri3_rebuild.recovery.public_get",side_effect=[jobs,both,only_n]):
+            self.assertEqual(public_candidates(env(),e,at(23,50)),())
+        empty={"total_count":0,"workflow_runs":[]}
+        with patch("ri3_rebuild.recovery.public_get",side_effect=[jobs,empty,empty]):
+            self.assertEqual(public_candidates(env(),e,at(23,50)),("JRA","NAR"))
+        with patch("ri3_rebuild.recovery.public_get",side_effect=[jobs,{"total_count":1,"workflow_runs":[]}]):
+            with self.assertRaises(ValueError): public_candidates(env(),e,at(23,50))
     def test_same_marker_and_independent_recovery_origin(self):
         reader=FakeReader(); journal=PhaseJournal(Registry(reader))
         journal.save("JRA",N,"daily","123/1",None,source_run_id=99)

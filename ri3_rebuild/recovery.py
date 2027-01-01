@@ -78,24 +78,53 @@ def complete_list(data, key):
         raise ValueError("incomplete GitHub run evidence")
     return items
 
-def run():
-    from .scheduled import PhaseJournal, slot_at
-    from .registry import Registry
-    with open(os.environ["GITHUB_EVENT_PATH"],encoding="utf-8") as f:
-        event=json.load(f)
-    env={**os.environ,"RI3_RECOVERY_SLOT":"JRA"}
-    fallback_intent(env,event)
+def public_candidates(env, event, at):
+    """Public-only eligibility gate: never touches credentials, Sheets or writer."""
+    from .scheduled import slot_at
+    fallback_intent({**env,"RI3_RECOVERY_SLOT":"JRA"},event)
     repo=env["GITHUB_REPOSITORY"]
     upstream=event["workflow_run"]
-    if not fallback_window(datetime.now(timezone.utc),timestamp(upstream["updated_at"])):
-        print("RI3 intake fallback: OUTSIDE_WINDOW")
-        return 0
+    if not fallback_window(at,timestamp(upstream["updated_at"])):
+        return ()
     jobs=complete_list(public_get(repo,f"/actions/runs/{upstream['id']}/jobs",{"per_page":100}),"jobs")
     if not any(j.get("name")=="scheduled" and j.get("conclusion")=="success" for j in jobs):
         raise ValueError("successful scheduled intake job not verified")
+    eligible=[]
+    for slot in ("JRA","NAR"):
+        nominal=slot_at(slot,at)
+        runs=complete_list(public_get(repo,"/actions/workflows/ri3-research-production.yml/runs",
+             {"event":"schedule","branch":"main","created":nominal+".."+at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "per_page":100}),"workflow_runs")
+        if not scheduled_started(runs,slot,nominal):
+            eligible.append(slot)
+    return tuple(eligible)
+
+def read_event():
+    with open(os.environ["GITHUB_EVENT_PATH"],encoding="utf-8") as f:
+        return json.load(f)
+
+def preflight():
+    eligible=public_candidates(os.environ,read_event(),datetime.now(timezone.utc))
+    with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as f:
+        f.write("eligible="+str(bool(eligible)).lower()+"\n")
+    print("RI3 intake fallback preflight: "+("CANDIDATE" if eligible else "NOT_ELIGIBLE"))
+    return 0
+
+def run():
+    from .scheduled import PhaseJournal, slot_at
+    from .registry import Registry
+    event=read_event()
+    # Repeat public checks inside the existing writer group; a late schedule
+    # or next nominal window can invalidate an earlier preflight.
+    eligible=public_candidates(os.environ,event,datetime.now(timezone.utc))
+    if not eligible:
+        print("RI3 intake fallback: NOT_ELIGIBLE")
+        return 0
+    repo=os.environ["GITHUB_REPOSITORY"]
+    upstream=event["workflow_run"]
     journal=PhaseJournal(Registry.from_environment())
     failed=False
-    for slot in ("JRA","NAR"):
+    for slot in eligible:
         env={**os.environ,"RI3_RECOVERY_SLOT":slot,
              "PYTHONPATH":str(Path.cwd())+os.pathsep+os.environ.get("PYTHONPATH",""),
              "PYTHONUNBUFFERED":"1"}
@@ -141,6 +170,10 @@ def run():
 
 if __name__=="__main__":
     try:
+        if sys.argv[1:]==["preflight"]:
+            sys.exit(preflight())
+        if sys.argv[1:]:
+            raise ValueError("unknown recovery command")
         sys.exit(run())
     except Exception as exc:
         print("RI3 intake fallback blocked: "+type(exc).__name__)
