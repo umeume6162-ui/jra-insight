@@ -101,7 +101,7 @@ class Adapter:
         tab, first, last_col, last = match.groups()
         # The largest official ledger has already exhausted single-request
         # capacity in earlier runs. Management JSON is also payload-heavy.
-        heavy = tab in ("RI3_NAR_RESULTS", TAB, RESEARCH)
+        heavy = tab in ("RI3_NAR_RESULTS", TAB, RESEARCH) and last_col!="A"
         if not heavy:
             return self._get(path, params)
         start = int(first or "1")
