@@ -22,7 +22,10 @@ def main():
         scopes=["https://www.googleapis.com/auth/drive.readonly"])
     with AuthorizedSession(creds) as session:
         if selected:
-            name, raw = find_approved_archive(session, approved_name, expected)
+            name, raw = find_approved_archive(session, approved_name, expected,
+                                              direct_file_id=os.environ.get("RI3_NAR_DRIVE_FILE_ID"),
+                                              direct_sha=os.environ.get("RI3_NAR_ARCHIVE_SHA256"),
+                                              empty_retry_delays=(30,60,90))
         else:
             name, raw = download_archive(session, os.environ["RI3_NAR_DRIVE_FILE_ID"], expected)
     rows = build_rows(name, raw, expected, approval)
