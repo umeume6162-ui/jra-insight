@@ -250,3 +250,10 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 2026-12-31 JST: owner-directed continuation of uncollected JRA official results using the existing reviewed monthly backlog runner. Serialize behind the in-progress NAR intake through the existing shared writer; no schedule, scope, permissions or site change. Request only, not a save receipt.
 
 2026-12-31 JST: owner-directed continuation of official uncollected JRA historical results via existing reviewed month backlog runner; original schedules and shared single writer unchanged. Request only, not a save receipt.
+
+2027-01-01 JST: owner-directed continuation of unrecorded Kyoto R05–R09 on October 17. Reviewed official result URLs; existing serialized historical writer only. Request, not a save receipt.
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604060520261017%2F3E
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060620261017%2FD2
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060720261017%2F87
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060820261017%2F3C
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060920261017%2FF1
