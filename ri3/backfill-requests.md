@@ -257,3 +257,10 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060720261017%2F87
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060820261017%2F3C
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604060920261017%2FF1
+
+2027-01-01 JST: owner-directed continuation of unrecorded October 17 Kyoto R10–R12 and Tokyo R05–R06. Existing historical writer, reviewed official result URLs; request only.
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604061020261017%2F07
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1008202604061120261017%2F9B
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604061220261017%2F71
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604060520261017%2F60
+- https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604060620261017%2FF4
