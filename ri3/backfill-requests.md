@@ -268,3 +268,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 2027-01-02 JST: owner-directed next missing official historical results after verified completion of October 18 listed races (run 53262023573). Use existing bounded reviewed-month intake and serialized handoff; no schedule, scope, permission or site change. Request only, not a save receipt.
 
 2027-01-02 JST: owner-directed continuation of next missing reviewed historical results after run 53262836748 completed and reread (October 4 listed races complete). Existing bounded monthly intake and serialized handoff only. Request, not a save receipt.
+
+2027-01-02 JST: owner-directed next missing official results following independently verified run 53272742472 (September 26 Hanshin/Nakayama R01–06). Existing bounded monthly discovery and serialized intake/handoff only. Request, not a save receipt.
