@@ -51,6 +51,19 @@
           115
         ]
       }
+    },
+    "RI3-20270102-NAR-SAME-DAY-OWNER-APPROVAL": {
+      "archive_sha256": "6ba0e1422b0051dd47d9a3cfbc19f4fa681666eedefd5e71fb0fcca55a1e86df",
+      "days": {
+        "2027-01-02": [
+          2,
+          24
+        ]
+      },
+      "same_day_keys": [
+        "NAR|2027-01-02|27|02",
+        "NAR|2027-01-02|27|10"
+      ]
     }
   }
 }
