@@ -132,6 +132,18 @@
       "filename": "202701_1798736419_race.zip",
       "observed_at": "2027-01-01T21:17:39.054000+09:00",
       "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2027&k_month=1"
+    },
+    "0215cb4291039dfe049dfd413a0fc4a5d8a260eabb70a2aaf6f3980b2c755243": {
+      "receipt": "RI3-20270102-NAR-JANUARY-UPDATED-OWNER-PROVENANCE",
+      "filename": "202701_1798822829_race.zip",
+      "observed_at": "2027-01-02T10:22:13.446000+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/MonthlyConveneInfo/MonthlyConveneInfoTop?k_year=2027&k_month=1"
+    },
+    "6ba0e1422b0051dd47d9a3cfbc19f4fa681666eedefd5e71fb0fcca55a1e86df": {
+      "receipt": "RI3-20270102-NAR-DAILY-OWNER-PROVENANCE",
+      "filename": "20270102_1798852813_race.zip",
+      "observed_at": "2027-01-02T10:22:15.628000+09:00",
+      "source_url": "https://www.keiba.go.jp/KeibaWeb/TodayRaceInfo/TodayRaceInfoTop"
     }
   }
 }
