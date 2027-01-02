@@ -1,6 +1,7 @@
 """Prepare owner-attested prior-day NAR rows; no production writes."""
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from csv_intake import inspect_archive, validate_local_prerace_capture
@@ -18,20 +19,31 @@ def validate_approvals(manifest):
     identities, scopes, seen = {}, {}, set()
     for approval, entry in manifest["approvals"].items():
         if (not isinstance(approval, str) or not approval.strip()
-                or not isinstance(entry, dict) or set(entry) != {"archive_sha256", "days"}):
+                or not isinstance(entry, dict) or set(entry) not in ({"archive_sha256", "days"}, {"archive_sha256", "days", "same_day_keys"})):
             raise ValueError("invalid pre-race approval")
         sha = entry["archive_sha256"]
         receipt = receipt_for(sha)
         if sha in seen or not isinstance(entry["days"], dict) or not entry["days"]:
             raise ValueError("ambiguous or empty pre-race approval")
+        keys = entry.get("same_day_keys")
+        if "same_day_keys" in entry:
+            observed_day = receipt["observed_at"][:10]
+            if (not isinstance(keys,list) or not keys or not all(isinstance(k,str) and
+                    re.fullmatch(r"NAR\|" + re.escape(observed_day) + r"\|[0-9]{2}\|(0[1-9]|1[0-2])",k) for k in keys)
+                    or len(set(keys)) != len(keys)
+                    or set(entry["days"]) != {observed_day}
+                    or not receipt["filename"].startswith(observed_day.replace("-","")+"_")):
+                raise ValueError("invalid explicit same-day scope")
         days = {}
         for day, counts in entry["days"].items():
             if (datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day
-                    or day <= receipt["observed_at"][:10]
+                    or (day <= receipt["observed_at"][:10] if keys is None else day != receipt["observed_at"][:10])
                     or not isinstance(counts, list) or len(counts) != 2
                     or any(type(n) is not int for n in counts)
                     or not 0 < counts[0] <= counts[1] <= 18 * counts[0]):
                 raise ValueError("invalid approved day counts")
+            if keys is not None and counts[0] != len(keys):
+                raise ValueError("same-day key count mismatch")
             days[day] = tuple(counts)
         identities[approval] = (receipt["filename"], sha, receipt["observed_at"],
                                 receipt["source_url"], receipt["receipt"])
@@ -39,8 +51,9 @@ def validate_approvals(manifest):
         seen.add(sha)
     return identities, scopes
 
-APPROVAL_IDENTITIES, NAR_PRERACE_SCOPES = validate_approvals(
-    json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object))
+_MANIFEST = json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+APPROVAL_IDENTITIES, NAR_PRERACE_SCOPES = validate_approvals(_MANIFEST)
+SAME_DAY_KEYS = {a:set(e["same_day_keys"]) for a,e in _MANIFEST["approvals"].items() if "same_day_keys" in e}
 
 def receipt_identity(approval):
     if approval not in APPROVAL_IDENTITIES or approval not in NAR_PRERACE_SCOPES:
@@ -63,7 +76,8 @@ def matches_scope(rows, approval):
         seen.add(row[0])
         races, heads = days.get(row[1], (0, 0))
         days[row[1]] = (races + 1, heads + int(row[4]))
-    return approval in NAR_PRERACE_SCOPES and days == NAR_PRERACE_SCOPES[approval]
+    return (approval in NAR_PRERACE_SCOPES and days == NAR_PRERACE_SCOPES[approval]
+            and (approval not in SAME_DAY_KEYS or seen == SAME_DAY_KEYS[approval]))
 
 
 def check_prerace(row):
@@ -71,12 +85,13 @@ def check_prerace(row):
     data = json.loads(row[7])
     approval = data.get("acceptance_approval")
     name, sha, observed, source, receipt = receipt_identity(approval)
-    if row[1] not in NAR_PRERACE_SCOPES[approval]:
+    same_day = approval in SAME_DAY_KEYS
+    if row[1] not in NAR_PRERACE_SCOPES[approval] or (same_day and key not in SAME_DAY_KEYS[approval]):
         raise ValueError("unapproved receipt date")
     if (row[5] != source or row[6] != observed or
             data.get("owner_receipt") != receipt or
             data.get("research_eligible") is not False or
-            data.get("provenance") != "owner_attested_prior_day_receipt" or
+            data.get("provenance") != ("owner_attested_same_day_receipt" if same_day else "owner_attested_prior_day_receipt") or
             data.get("direct_provider_acquisition_proven") is not False or
             len(row[7].encode("utf-16-le")) > 100000):
         raise ValueError("owner receipt mismatch")
@@ -84,7 +99,7 @@ def check_prerace(row):
     p = record["payload"]
     if p["race_id"] != key or p["archive_filename"] != name:
         raise ValueError("capture identity")
-    verdict = validate_local_prerace_capture(record, sha, datetime.fromisoformat(observed))
+    verdict = validate_local_prerace_capture(record, sha, datetime.fromisoformat(observed), allow_same_day=same_day)
     expected = [{"horse_number":int(h["馬番"]), "horse_name":h["馬名"].strip()} for h in p["runners"]]
     if data["runners"] != expected or verdict["runners"] != int(row[4]):
         raise ValueError("capture roster mismatch")
@@ -99,20 +114,21 @@ def build_rows(name, raw, expected_sha, approval=None):
     observed = datetime.fromisoformat(observed_text)
     inspect_archive(name, raw, capture_sink=captures, observed_at=observed)
     rows = []
+    same_day = approval in SAME_DAY_KEYS
     for record in captures:
         p = record["payload"]
         key = p["race_id"]
         _, day, track, number = key.split("|")
-        if day <= observed_text[:10]:
+        if (key not in SAME_DAY_KEYS[approval] if same_day else day <= observed_text[:10]):
             continue
         try:
-            validate_local_prerace_capture(record, expected_sha, observed)
+            validate_local_prerace_capture(record, expected_sha, observed, allow_same_day=same_day)
         except ValueError:
             continue
         data = {"race_id":key, "owner_receipt":receipt,
                 "direct_provider_acquisition_proven":False,
                 "acceptance_approval":approval, "research_eligible":False,
-                "provenance":"owner_attested_prior_day_receipt",
+                "provenance":"owner_attested_same_day_receipt" if same_day else "owner_attested_prior_day_receipt",
                 "capture":record,
                 "runners":[{"horse_number":int(h["馬番"]), "horse_name":h["馬名"].strip()} for h in p["runners"]]}
         payload = json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"))
