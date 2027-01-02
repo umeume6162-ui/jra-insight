@@ -53,5 +53,32 @@ class ReceiptTests(unittest.TestCase):
                 a.check_prerace(altered)
             p["runners"][0]["着順"]="1"
             self.assertEqual(a.build_rows(a.NAME,raw,sha),[])
+    def test_explicit_same_day_clean_capture(self):
+        raw=b"fixture"; sha=hashlib.sha256(raw).hexdigest()
+        name="20261223_1234567890_race.zip"; observed="2026-12-23T10:00:00+09:00"
+        key="NAR|2026-12-23|03|01"
+        receipt={"filename":name,"observed_at":observed,"source_url":a.SOURCE,"receipt":"synthetic"}
+        entry={"archive_sha256":sha,"days":{"2026-12-23":[1,2]},"same_day_keys":[key]}
+        with patch.object(a,"receipt_for",return_value=receipt):
+            identities,scopes=a.validate_approvals({"schema":"ri3.nar.owner-prerace-receipts.v1","approvals":{"NEW":entry}})
+        def csv(kind,**kw):
+            return dict.fromkeys(HEADERS[kind],"") | {"競馬場":"帯広ば","競走年月日":"20261223","レース番号":"1"} | kw
+        p={"race_id":key,"archive_filename":name,"archive_sha256":sha,"received_at":observed,
+           "provenance":"local_archive_receipt","roster_complete":True,"official_finality_proven":False,
+           "prerace_observation_proven":False,"result_fields_present":False,"paybacks":[],
+           "race":csv("racelist",頭数="2",発走時刻="1200",天候="晴",馬場="良"),
+           "runners":[csv("horselist",馬番="1",馬名="甲",人気="1"),csv("horselist",馬番="2",馬名="乙",着差="出走取消")]}
+        def capture(*args,**kw):
+            kw["capture_sink"].append({"payload":p,"sha256":digest(p)})
+        with patch.dict(a.APPROVAL_IDENTITIES,identities),patch.dict(a.NAR_PRERACE_SCOPES,scopes),patch.dict(a.SAME_DAY_KEYS,{"NEW":{key}}),patch.object(a,"inspect_archive",capture):
+            rows=a.build_rows(name,raw,sha)
+            self.assertTrue(a.matches_scope(rows,"NEW"))
+            self.assertEqual(a.check_prerace(rows[0]),key)
+            self.assertEqual(json.loads(rows[0][7])["provenance"],"owner_attested_same_day_receipt")
+            p["runners"][0]["着順"]="1"
+            self.assertEqual(a.build_rows(name,raw,sha),[])
+            p["runners"][0]["着順"]=""
+            p["race"]["発走時刻"]="1000"
+            self.assertEqual(a.build_rows(name,raw,sha),[])
 if __name__=="__main__":
     unittest.main()

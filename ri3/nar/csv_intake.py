@@ -304,7 +304,7 @@ def prior_day_receipt(races, horses, payouts, observed_at):
             "formal_prerace_save_proven":False}
 
 
-def validate_local_prerace_capture(record, expected_archive_sha, trusted_received_at):
+def validate_local_prerace_capture(record, expected_archive_sha, trusted_received_at, *, allow_same_day=False):
     """Offline candidate gate only; caller must independently authenticate receipt.
     Never grants formal save or direct provider observation status.
     """
@@ -343,7 +343,23 @@ def validate_local_prerace_capture(record, expected_archive_sha, trusted_receive
         if not 1 <= n <= 18 or n in roster:
             raise ValueError("capture runner number")
         roster[n] = h
-    if prior_day_receipt({key:race},{key:roster},{},trusted_received_at)["candidate_races"] != 1:
+    if allow_same_day:
+        at = trusted_received_at.astimezone(ZoneInfo("Asia/Tokyo"))
+        day = date.fromisoformat(key.split("|")[1])
+        post_text = race[3].strip()
+        if not re.fullmatch(r"[0-9]{4}", post_text) or day != at.date():
+            raise ValueError("invalid same-day scheduled post")
+        post = datetime.strptime(day.isoformat() + post_text, "%Y-%m-%d%H%M").replace(tzinfo=ZoneInfo("Asia/Tokyo"))
+        count = race[26].strip()
+        if (post <= at or not count.isdecimal() or int(count) != len(roster)
+                or not roster or any(v.strip() for v in race[33:])
+                or any(h[31].strip() or h[32].strip()
+                       or h[33].strip() not in ("", "出走取消")
+                       or h[34].strip()
+                       or (h[35].strip() and not h[35].strip().isdecimal())
+                       for h in roster.values())):
+            raise ValueError("capture not same-day clean")
+    elif prior_day_receipt({key:race},{key:roster},{},trusted_received_at)["candidate_races"] != 1:
         raise ValueError("capture not prior-day clean")
     return {"status":"HOLD_LOCAL_RECEIPT_ONLY","race_id":key,"runners":len(roster),"writes":0}
 
