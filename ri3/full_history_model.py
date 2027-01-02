@@ -585,7 +585,8 @@ def score_saved_card(rows, validation_id, domain, card, observed, target_day):
         for h in card["runners"]:
             n=int(h["馬番"])
             if n in features: raise ValueError("duplicate runner")
-            features[n]=nar_features(h,race=card.get("race"))
+            # Preserve the declared roster, but never score a known cancelled runner.
+            features[n]={} if str(h.get("着差","")).strip()=="出走取消" else nar_features(h,race=card.get("race"))
     else:
         raise ValueError("domain/model mismatch")
     values=scores(model,features)
@@ -667,6 +668,9 @@ def self_test():
     ex=result["evaluation_explanations"][1]
     assert ex["factor_logit"]=={"sex":1.0} and round(sigmoid(ex["bias_logit"]+sum(ex["factor_logit"].values())),10)==result["scores"][1]
     assert result["evaluation_explanations"][2]["factor_logit"]=={}
+    cancelled={"runners":[{"馬番":"1","性":"牡","着差":"出走取消"},{"馬番":"2","性":"牡"}]}
+    cancelled_result=score_saved_card([vn,cn],vn[0],"NAR",cancelled,datetime.fromisoformat("2026-01-04T00:00:00+09:00"),date(2026,1,4))
+    assert cancelled_result["declared_runners"]==2 and cancelled_result["scores"][1] is None and cancelled_result["scores"][2]>0.5
     batch=score_saved_cards([vn,cn],[("NAR","future",date(2026,1,4),card),("NAR","past",date(2026,1,2),card)],datetime.fromisoformat("2026-01-04T00:00:00+09:00"))
     assert batch["future"]["state"]=="SCORED" and batch["past"]["state"]=="NO_ELIGIBLE_MODEL"
 
