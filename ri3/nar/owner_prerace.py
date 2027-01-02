@@ -19,7 +19,7 @@ def validate_approvals(manifest):
     identities, scopes, seen = {}, {}, set()
     for approval, entry in manifest["approvals"].items():
         if (not isinstance(approval, str) or not approval.strip()
-                or not isinstance(entry, dict) or set(entry) not in ({"archive_sha256", "days"}, {"archive_sha256", "days", "same_day_keys"})):
+                or not isinstance(entry, dict) or set(entry) not in ({"archive_sha256", "days"}, {"archive_sha256", "days", "same_day_keys"}, {"archive_sha256", "days", "future_keys"})):
             raise ValueError("invalid pre-race approval")
         sha = entry["archive_sha256"]
         receipt = receipt_for(sha)
@@ -34,6 +34,13 @@ def validate_approvals(manifest):
                     or set(entry["days"]) != {observed_day}
                     or not receipt["filename"].startswith(observed_day.replace("-","")+"_")):
                 raise ValueError("invalid explicit same-day scope")
+        future = entry.get("future_keys")
+        if "future_keys" in entry:
+            if (not isinstance(future,list) or not future or not all(isinstance(k,str) and
+                    re.fullmatch(r"NAR\|[0-9]{4}-[0-9]{2}-[0-9]{2}\|[0-9]{2}\|(0[1-9]|1[0-2])",k) for k in future)
+                    or len(set(future)) != len(future)
+                    or {k.split("|")[1] for k in future} != set(entry["days"])):
+                raise ValueError("invalid explicit future scope")
         days = {}
         for day, counts in entry["days"].items():
             if (datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day
@@ -44,6 +51,8 @@ def validate_approvals(manifest):
                 raise ValueError("invalid approved day counts")
             if keys is not None and counts[0] != len(keys):
                 raise ValueError("same-day key count mismatch")
+            if future is not None and counts[0] != sum(k.split("|")[1] == day for k in future):
+                raise ValueError("future key count mismatch")
             days[day] = tuple(counts)
         identities[approval] = (receipt["filename"], sha, receipt["observed_at"],
                                 receipt["source_url"], receipt["receipt"])
@@ -54,6 +63,7 @@ def validate_approvals(manifest):
 _MANIFEST = json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
 APPROVAL_IDENTITIES, NAR_PRERACE_SCOPES = validate_approvals(_MANIFEST)
 SAME_DAY_KEYS = {a:set(e["same_day_keys"]) for a,e in _MANIFEST["approvals"].items() if "same_day_keys" in e}
+FUTURE_KEYS = {a:set(e["future_keys"]) for a,e in _MANIFEST["approvals"].items() if "future_keys" in e}
 
 def receipt_identity(approval):
     if approval not in APPROVAL_IDENTITIES or approval not in NAR_PRERACE_SCOPES:
@@ -77,7 +87,8 @@ def matches_scope(rows, approval):
         races, heads = days.get(row[1], (0, 0))
         days[row[1]] = (races + 1, heads + int(row[4]))
     return (approval in NAR_PRERACE_SCOPES and days == NAR_PRERACE_SCOPES[approval]
-            and (approval not in SAME_DAY_KEYS or seen == SAME_DAY_KEYS[approval]))
+            and (approval not in SAME_DAY_KEYS or seen == SAME_DAY_KEYS[approval])
+            and (approval not in FUTURE_KEYS or seen == FUTURE_KEYS[approval]))
 
 
 def check_prerace(row):
@@ -86,7 +97,8 @@ def check_prerace(row):
     approval = data.get("acceptance_approval")
     name, sha, observed, source, receipt = receipt_identity(approval)
     same_day = approval in SAME_DAY_KEYS
-    if row[1] not in NAR_PRERACE_SCOPES[approval] or (same_day and key not in SAME_DAY_KEYS[approval]):
+    if (row[1] not in NAR_PRERACE_SCOPES[approval] or (same_day and key not in SAME_DAY_KEYS[approval])
+            or (approval in FUTURE_KEYS and key not in FUTURE_KEYS[approval])):
         raise ValueError("unapproved receipt date")
     if (row[5] != source or row[6] != observed or
             data.get("owner_receipt") != receipt or
@@ -120,6 +132,8 @@ def build_rows(name, raw, expected_sha, approval=None):
         key = p["race_id"]
         _, day, track, number = key.split("|")
         if (key not in SAME_DAY_KEYS[approval] if same_day else day <= observed_text[:10]):
+            continue
+        if approval in FUTURE_KEYS and key not in FUTURE_KEYS[approval]:
             continue
         try:
             validate_local_prerace_capture(record, expected_sha, observed, allow_same_day=same_day)
