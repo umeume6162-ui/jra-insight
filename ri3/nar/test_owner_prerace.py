@@ -80,5 +80,36 @@ class ReceiptTests(unittest.TestCase):
             p["runners"][0]["着順"]=""
             p["race"]["発走時刻"]="1000"
             self.assertEqual(a.build_rows(name,raw,sha),[])
+    def test_explicit_future_subset(self):
+        raw=b"fixture"; sha=hashlib.sha256(raw).hexdigest()
+        name="202612_1234567890_race.zip"; observed="2026-12-23T10:00:00+09:00"
+        key="NAR|2026-12-24|03|01"; other="NAR|2026-12-24|03|02"
+        receipt={"filename":name,"observed_at":observed,"source_url":a.SOURCE,"receipt":"synthetic"}
+        entry={"archive_sha256":sha,"days":{"2026-12-24":[1,1]},"future_keys":[key]}
+        manifest={"schema":"ri3.nar.owner-prerace-receipts.v1","approvals":{"NEW":entry}}
+        with patch.object(a,"receipt_for",return_value=receipt):
+            identities,scopes=a.validate_approvals(manifest)
+            for invalid in ([key,key], [key,other], ["NAR|2026-12-23|03|01"], []):
+                with self.assertRaises(ValueError):
+                    a.validate_approvals({**manifest,"approvals":{"NEW":{**entry,"future_keys":invalid}}})
+        def payload(number):
+            def csv(kind,**kw):
+                return dict.fromkeys(HEADERS[kind],"") | {"競馬場":"帯広ば","競走年月日":"20261224","レース番号":number} | kw
+            return {"race_id":"NAR|2026-12-24|03|"+number.zfill(2),"archive_filename":name,"archive_sha256":sha,
+                "received_at":observed,"provenance":"local_archive_receipt","roster_complete":True,
+                "official_finality_proven":False,"prerace_observation_proven":False,"result_fields_present":False,
+                "race":csv("racelist",頭数="1"),"runners":[csv("horselist",馬番="1",馬名="甲")],"paybacks":[]}
+        def capture(*args,**kw):
+            for p in [payload("1"),payload("2")]:
+                kw["capture_sink"].append({"payload":p,"sha256":digest(p)})
+        with patch.dict(a.APPROVAL_IDENTITIES,identities),patch.dict(a.NAR_PRERACE_SCOPES,scopes),patch.dict(a.FUTURE_KEYS,{"NEW":{key}}),patch.object(a,"inspect_archive",capture):
+            rows=a.build_rows(name,raw,sha)
+            self.assertEqual([row[0] for row in rows],[key])
+            self.assertTrue(a.matches_scope(rows,"NEW"))
+            self.assertEqual(a.check_prerace(rows[0]),key)
+            with patch.dict(a.FUTURE_KEYS,{"NEW":{other}}):
+                with self.assertRaises(ValueError):
+                    a.check_prerace(rows[0])
+                self.assertFalse(a.matches_scope(rows,"NEW"))
 if __name__=="__main__":
     unittest.main()
