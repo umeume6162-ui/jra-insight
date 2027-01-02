@@ -264,3 +264,5 @@ Reviewed missing official JRA results; request only, not a storage receipt. Prev
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0108202604061220261017%2F71
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde0105202604060520261017%2F60
 - https://www.jra.go.jp/JRADB/accessS.html?CNAME=pw01sde1005202604060620261017%2FF4
+
+2027-01-02 JST: owner-directed next missing official historical results after verified completion of October 18 listed races (run 53262023573). Use existing bounded reviewed-month intake and serialized handoff; no schedule, scope, permission or site change. Request only, not a save receipt.
